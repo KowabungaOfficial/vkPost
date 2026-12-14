@@ -1,0 +1,8 @@
+/* Only the Vulkan layer entry points are visible to the loader, everything else stays inside the library */
+{
+    global:
+        vkPost_GetInstanceProcAddr;
+        vkPost_GetDeviceProcAddr;
+    local:
+        *;
+};

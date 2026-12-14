@@ -52,9 +52,19 @@ configure_file(output: 'config_paths.hpp',
 # which conflicts with the rest codebase with with Meson --unity=on option
 keyboard_input_x11_lib = static_library('keyboard_input_x11', 'keyboard_input_x11.cpp')
 
-shared_library(meson.project_name().to_lower(), 
+# Only vkPost_GetInstanceProcAddr and vkPost_GetDeviceProcAddr are exported. Symbols of the static libraries
+# (ReShade compiler, libstdc++ when linked statically) stay local so they never mix with the game's own copies.
+version_script = meson.current_source_dir() / 'vkpost.map'
+vkPost_link_args = cpp.get_supported_link_arguments(['-Wl,--exclude-libs,ALL', '-Wl,--version-script=' + version_script])
+if get_option('static_libstdcxx')
+    vkPost_link_args += ['-static-libstdc++', '-static-libgcc']
+endif
+
+shared_library(meson.project_name().to_lower(),
     vkPost_src, shader_include,
     link_with: [keyboard_input_x11_lib],
+    link_args: vkPost_link_args,
+    link_depends: version_script,
     include_directories : vkPost_include_path,
     dependencies : [x11_dep, reshade_dep],
     gnu_symbol_visibility: 'hidden',

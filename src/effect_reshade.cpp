@@ -527,14 +527,33 @@ namespace vkPost
             subpassDescription.preserveAttachmentCount = 0;
             subpassDescription.pPreserveAttachments    = nullptr;
 
+            // Passes are only ordered by this dependency: earlier passes write render targets that this pass samples,
+            // loads (blending) or overwrites, and earlier passes may still sample what this pass writes.
+            const VkPipelineStageFlags passStages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                                    | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                                                    | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
             VkSubpassDependency subpassDependency;
             subpassDependency.srcSubpass      = VK_SUBPASS_EXTERNAL;
             subpassDependency.dstSubpass      = 0;
-            subpassDependency.srcStageMask    = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-            subpassDependency.dstStageMask    = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-            subpassDependency.srcAccessMask   = 0;
-            subpassDependency.dstAccessMask   = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            subpassDependency.srcStageMask    = passStages;
+            subpassDependency.dstStageMask    = passStages;
+            subpassDependency.srcAccessMask   = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            subpassDependency.dstAccessMask   = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT
+                                              | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                                              | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
             subpassDependency.dependencyFlags = 0;
+
+            // and the results must be visible to later passes, mip map generation and the next effect
+            VkSubpassDependency outgoingDependency;
+            outgoingDependency.srcSubpass      = 0;
+            outgoingDependency.dstSubpass      = VK_SUBPASS_EXTERNAL;
+            outgoingDependency.srcStageMask    = passStages;
+            outgoingDependency.dstStageMask    = passStages | VK_PIPELINE_STAGE_TRANSFER_BIT;
+            outgoingDependency.srcAccessMask   = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            outgoingDependency.dstAccessMask   = subpassDependency.dstAccessMask | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+            outgoingDependency.dependencyFlags = 0;
+
+            VkSubpassDependency subpassDependencies[] = {subpassDependency, outgoingDependency};
 
             VkRenderPassCreateInfo renderPassCreateInfo;
             renderPassCreateInfo.sType           = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
@@ -544,8 +563,8 @@ namespace vkPost
             renderPassCreateInfo.pAttachments    = attachmentDescriptions.data();
             renderPassCreateInfo.subpassCount    = 1;
             renderPassCreateInfo.pSubpasses      = &subpassDescription;
-            renderPassCreateInfo.dependencyCount = 1;
-            renderPassCreateInfo.pDependencies   = &subpassDependency;
+            renderPassCreateInfo.dependencyCount = 2;
+            renderPassCreateInfo.pDependencies   = subpassDependencies;
 
             VkRenderPass renderPass;
             VkResult     result = pLogicalDevice->vkd.CreateRenderPass(pLogicalDevice->device, &renderPassCreateInfo, nullptr, &renderPass);
