@@ -1,5 +1,5 @@
 project('vkPost', ['c', 'cpp'],
-    default_options: ['c_std=c11', 'cpp_std=c++2a'],
+    default_options: ['c_std=c11', 'cpp_std=c++2a', 'b_ndebug=if-release'],
     version: '0.4.6',
     license: 'Zlib'
 )
@@ -24,6 +24,10 @@ else
     if get_option('with_json')
         warning('with_json is enabled but with_so is disabled; JSON will be installed without a library.')
     endif
+endif
+
+if get_option('tests') and get_option('with_so')
+    subdir('tests')
 endif
 
 if get_option('with_json')

@@ -18,20 +18,33 @@ namespace vkPost
     // for each swapchain, we have the Images and the other stuff we need to execute the compute shader
     struct LogicalSwapchain
     {
-        LogicalDevice*                       pLogicalDevice;
-        VkSwapchainCreateInfoKHR             swapchainCreateInfo;
-        VkExtent2D                           imageExtent;
-        VkFormat                             format;
-        uint32_t                             imageCount;
-        std::vector<VkImage>                 images;
-        std::vector<VkImage>                 fakeImages;
+        LogicalDevice*           pLogicalDevice;
+        VkSwapchainCreateInfoKHR swapchainCreateInfo; // pNext is cleared, pQueueFamilyIndices points into queueFamilyIndices
+        std::vector<uint32_t>    queueFamilyIndices;
+        VkExtent2D               imageExtent;
+        VkFormat                 format;
+        bool                     mutableFormat = false; // the swapchain images themselves can be rendered to by the last effect
+        uint32_t                 imageCount    = 0;
+        std::vector<VkImage>     images;     // the real swapchain images
+        std::vector<VkImage>     fakeImages; // the images the application renders to, one per swapchain image
+        VkDeviceMemory           fakeImageMemory = VK_NULL_HANDLE;
+
+        // images between effects, recreated whenever the effect chain changes
+        std::vector<VkImage> intermediateImages;
+        VkDeviceMemory       intermediateImageMemory = VK_NULL_HANDLE;
+
+        std::vector<std::string>             effectNames;
+        std::vector<std::shared_ptr<Effect>> effects;
+        std::shared_ptr<Effect>              defaultTransfer;
         std::vector<VkCommandBuffer>         commandBuffersEffect;
         std::vector<VkCommandBuffer>         commandBuffersNoEffect;
         std::vector<VkSemaphore>             semaphores;
-        std::vector<std::shared_ptr<Effect>> effects;
-        std::shared_ptr<Effect>              defaultTransfer;
-        VkDeviceMemory                       fakeImageMemory;
+        std::vector<VkFence>                 fences; // signaled when the last submission for that image index finished
+        std::vector<bool>                    fenceSubmitted;
 
+        // waits until the GPU doesn't use any of our command buffers of this swapchain anymore
+        void waitForSubmissions();
+        void destroyEffectChain();
         void destroy();
     };
 } // namespace vkPost

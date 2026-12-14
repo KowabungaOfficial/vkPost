@@ -400,14 +400,11 @@ namespace vkPost
                 std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "pathname"; });
             pathnameAnnotation != uniformInfo.annotations.end())
         {
-            pathname = new char[pathnameAnnotation->value.string_data.length() + 1];
-            strcpy(pathname, pathnameAnnotation->value.string_data.c_str());
+            pathname = pathnameAnnotation->value.string_data;
         }
         else
         {
-            pathname = new char[defaultRuntimePathnamePrefix.length() + source->value.string_data.length() + 1];
-            std::string tmp_pathname = defaultRuntimePathnamePrefix + source->value.string_data;
-            strcpy(pathname, tmp_pathname.c_str());
+            pathname = defaultRuntimePathnamePrefix + source->value.string_data;
         }
 
         projId = 0;
@@ -417,7 +414,7 @@ namespace vkPost
         {
             projId = projIdAnnotation->value.as_int[0];
         }
-        shmKey = ftok(pathname, projId);
+        shmKey = ftok(pathname.c_str(), projId);
 
         if (auto defaultValueAnnotation =
                 std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "defaultValue"; });
@@ -426,20 +423,20 @@ namespace vkPost
             reshadefx::constant value = defaultValueAnnotation->value;
             if (type.is_floating_point()) {
                 defaultValue = std::vector<float>(value.as_float, value.as_float + type.components());
-                Logger::debug(std::string("Found float* runtime uniform: ") + pathname + " " + std::to_string(projId) +
+                Logger::debug("Found float* runtime uniform: " + pathname + " " + std::to_string(projId) +
                     " of size " + std::to_string(type.components()) + "\n");
             } else if (type.is_boolean()) {
                 defaultValue = std::vector<uint32_t>(value.as_uint, value.as_uint + type.components());
-                Logger::debug(std::string("Found bool* runtime uniform: ") + pathname + " " + std::to_string(projId) +
+                Logger::debug("Found bool* runtime uniform: " + pathname + " " + std::to_string(projId) +
                     " of size " + std::to_string(type.components()) + "\n");
             } else if (type.is_numeric()) {
                 if (type.is_signed()) {
                     defaultValue = std::vector<int32_t>(value.as_int, value.as_int + type.components());
-                    Logger::debug(std::string("Found int32_t* runtime uniform: ") + pathname + " " + std::to_string(projId) +
+                    Logger::debug("Found int32_t* runtime uniform: " + pathname + " " + std::to_string(projId) +
                         " of size " + std::to_string(type.components()) + "\n");
                 } else {
                     defaultValue = std::vector<uint32_t>(value.as_uint, value.as_uint + type.components());
-                    Logger::debug(std::string("Found uint32_t* runtime uniform: ") + pathname + " " + std::to_string(projId) +
+                    Logger::debug("Found uint32_t* runtime uniform: " + pathname + " " + std::to_string(projId) +
                         " of size " + std::to_string(type.components()) + "\n");
                 }
             } else {
@@ -451,14 +448,14 @@ namespace vkPost
     {
         std::variant<std::monostate, std::vector<float>, std::vector<int32_t>, std::vector<uint32_t>, bool> value;
         if (shmKey != -1) {
-            int shmId = shmget(shmKey,size,0444); // read-only
-            if (shmId != -1) {
+            int   shmId  = shmget(shmKey, size, 0444); // read-only
+            void* shmPtr = shmId != -1 ? shmat(shmId, nullptr, SHM_RDONLY) : (void*) -1;
+            if (shmPtr != (void*) -1) {
                 if (type.is_floating_point()) {
-                    float* raw_ptr = static_cast<float*>(shmat(shmId, nullptr, 0));
+                    float* raw_ptr = static_cast<float*>(shmPtr);
                     value = std::vector<float>(raw_ptr, raw_ptr + type.components());
-                    shmdt(raw_ptr);
                 } else if (type.is_boolean()) {
-                    bool* raw_ptr = static_cast<bool*>(shmat(shmId, nullptr, 0));
+                    bool* raw_ptr = static_cast<bool*>(shmPtr);
 
                     // convert to a uint32_t vector, that's how the reshade uniform code understands booleans
                     std::vector<uint32_t> bools_as_uint;
@@ -466,18 +463,16 @@ namespace vkPost
                         bools_as_uint.push_back(static_cast<uint32_t>(raw_ptr[i]));
                     }
                     value = bools_as_uint;
-                    shmdt(raw_ptr);
                 } else if (type.is_numeric()) {
                     if (type.is_signed()) {
-                        int32_t* raw_ptr = static_cast<int32_t*>(shmat(shmId, nullptr, 0));
+                        int32_t* raw_ptr = static_cast<int32_t*>(shmPtr);
                         value = std::vector<int32_t>(raw_ptr, raw_ptr + type.components());
-                        shmdt(raw_ptr);
                     } else {
-                        uint32_t* raw_ptr = static_cast<uint32_t*>(shmat(shmId, nullptr, 0));
+                        uint32_t* raw_ptr = static_cast<uint32_t*>(shmPtr);
                         value = std::vector<uint32_t>(raw_ptr, raw_ptr + type.components());
-                        shmdt(raw_ptr);
                     }
                 }
+                shmdt(shmPtr);
             }
         }
         if (std::holds_alternative<std::monostate>(value)) {

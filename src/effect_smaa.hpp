@@ -69,6 +69,12 @@ namespace vkPost
         VkDeviceMemory               searchMemory;
         VkSampler                    sampler;
         VkSampler                    depthSampler;
+        VkImage                      placeholderDepthImage;
+        VkImageView                  placeholderDepthImageView;
+        VkDeviceMemory               placeholderDepthMemory;
+        bool                         usesDepth = false;
+
+        static int parseEdgeDetection(std::string mode);
 
         Config* pConfig;
     };

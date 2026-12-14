@@ -161,6 +161,11 @@ namespace vkPost
     }
     SimpleEffect::~SimpleEffect()
     {
+        if (!pLogicalDevice)
+        {
+            // a subclass threw before init() was called (e.g. a missing LUT file), nothing was created
+            return;
+        }
         Logger::debug("destroying SimpleEffect " + convertToString(this));
         pLogicalDevice->vkd.DestroyPipeline(pLogicalDevice->device, graphicsPipeline, nullptr);
         pLogicalDevice->vkd.DestroyPipelineLayout(pLogicalDevice->device, pipelineLayout, nullptr);

@@ -10,54 +10,80 @@
 
 #include <unistd.h>
 #include <cstring>
+#include <cstdlib>
 
 namespace vkPost
 {
-    uint32_t convertToKeySymX11(std::string key)
+    namespace
     {
-        // TODO what if X11 isn't loaded?
-        uint32_t result = (uint32_t) XStringToKeysym(key.c_str());
-        if (!result)
+        Display* getDisplay()
         {
-            Logger::err("invalid key");
+            static int usesX11 = -1;
+
+            static std::unique_ptr<Display, std::function<void(Display*)>> display;
+
+            if (usesX11 < 0)
+            {
+                const char* disVar = getenv("DISPLAY");
+                if (!disVar || !std::strcmp(disVar, ""))
+                {
+                    usesX11 = 0;
+                    Logger::info("DISPLAY is not set, key bindings are not available (native Wayland is not supported for key input yet)");
+                }
+                else
+                {
+                    Display* d = XOpenDisplay(disVar);
+                    if (!d)
+                    {
+                        usesX11 = 0;
+                        Logger::warn(std::string("could not open X11 display ") + disVar + ", key bindings are not available");
+                    }
+                    else
+                    {
+                        display = std::unique_ptr<Display, std::function<void(Display*)>>(d, [](Display* d) { XCloseDisplay(d); });
+                        usesX11 = 1;
+                        Logger::debug("X11 support");
+                    }
+                }
+            }
+
+            return usesX11 ? display.get() : nullptr;
         }
-        return result;
+    } // namespace
+
+    uint32_t convertToKeySymX11(const std::string& key)
+    {
+        // XStringToKeysym only works on the static keysym table and doesn't need a display connection
+        return (uint32_t) XStringToKeysym(key.c_str());
     }
 
-    bool isKeyPressedX11(uint32_t ks)
+    bool queryKeymapX11(char keymap[32])
     {
-        static int usesX11 = -1;
-
-        static std::unique_ptr<Display, std::function<void(Display*)>> display;
-
-        if (usesX11 < 0)
-        {
-            const char* disVar = getenv("DISPLAY");
-            if (!disVar || !std::strcmp(disVar, ""))
-            {
-                usesX11 = 0;
-                Logger::debug("no X11 support");
-            }
-            else
-            {
-                display = std::unique_ptr<Display, std::function<void(Display*)>>(XOpenDisplay(disVar), [](Display* d) { XCloseDisplay(d); });
-                usesX11 = 1;
-                Logger::debug("X11 support");
-            }
-        }
-
-        if (!usesX11)
+        Display* display = getDisplay();
+        if (!display)
         {
             return false;
         }
 
-        char keys_return[32];
+        XQueryKeymap(display, keymap);
+        return true;
+    }
 
-        XQueryKeymap(display.get(), keys_return);
+    bool isKeySymPressedX11(const char keymap[32], uint32_t keySym)
+    {
+        Display* display = getDisplay();
+        if (!display)
+        {
+            return false;
+        }
 
-        KeyCode kc2 = XKeysymToKeycode(display.get(), (KeySym) ks);
+        KeyCode keyCode = XKeysymToKeycode(display, (KeySym) keySym);
+        if (!keyCode)
+        {
+            return false;
+        }
 
-        return !!(keys_return[kc2 >> 3] & (1 << (kc2 & 7)));
+        return !!(keymap[keyCode >> 3] & (1 << (keyCode & 7)));
     }
 
 } // namespace vkPost

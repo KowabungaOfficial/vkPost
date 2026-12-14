@@ -28,6 +28,7 @@
     FORVKFUNC(CreateCommandPool) \
     FORVKFUNC(CreateDescriptorPool) \
     FORVKFUNC(CreateDescriptorSetLayout) \
+    FORVKFUNC(CreateFence) \
     FORVKFUNC(CreateFramebuffer) \
     FORVKFUNC(CreateGraphicsPipelines) \
     FORVKFUNC(CreateImage) \
@@ -43,6 +44,7 @@
     FORVKFUNC(DestroyDescriptorPool) \
     FORVKFUNC(DestroyDescriptorSetLayout) \
     FORVKFUNC(DestroyDevice) \
+    FORVKFUNC(DestroyFence) \
     FORVKFUNC(DestroyFramebuffer) \
     FORVKFUNC(DestroyImage) \
     FORVKFUNC(DestroyImageView) \
@@ -66,5 +68,7 @@
     FORVKFUNC(QueuePresentKHR) \
     FORVKFUNC(QueueSubmit) \
     FORVKFUNC(QueueWaitIdle) \
+    FORVKFUNC(ResetFences) \
     FORVKFUNC(UnmapMemory) \
-    FORVKFUNC(UpdateDescriptorSets)
+    FORVKFUNC(UpdateDescriptorSets) \
+    FORVKFUNC(WaitForFences)

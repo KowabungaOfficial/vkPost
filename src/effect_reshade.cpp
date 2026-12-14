@@ -4,6 +4,8 @@
 #include <climits>
 #include <cstdlib>
 #include <cassert>
+#include <stdexcept>
+#include <filesystem>
 
 #include <set>
 #include <variant>
@@ -47,14 +49,38 @@ namespace vkPost
         inputOutputFormatUNORM = convertToUNORM(format);
         inputOutputFormatSRGB  = convertToSRGB(format);
 
+        // Compile first: if the shader can't be loaded or compiled this throws before any Vulkan object exists,
+        // and the effect chain replaces this effect with a pass-through instead of crashing the game.
+        createReshadeModule();
+
+        // like ReShade, refuse to run an effect whose textures are missing (checked before any Vulkan object is created)
+        for (auto& texture : module.textures)
+        {
+            auto source =
+                std::find_if(texture.annotations.begin(), texture.annotations.end(), [](const auto& a) { return a.name == "source"; });
+            if (source != texture.annotations.end() && findTextureFile(source->value.string_data).empty())
+            {
+                throw std::runtime_error("texture " + source->value.string_data + " not found, set reshadeTexturePath to the Textures folder");
+            }
+        }
+
+        VkShaderModuleCreateInfo shaderCreateInfo;
+        shaderCreateInfo.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        shaderCreateInfo.pNext    = nullptr;
+        shaderCreateInfo.flags    = 0;
+        shaderCreateInfo.codeSize = module.spirv.size() * sizeof(uint32_t);
+        shaderCreateInfo.pCode    = module.spirv.data();
+
+        VkResult shaderResult = pLogicalDevice->vkd.CreateShaderModule(pLogicalDevice->device, &shaderCreateInfo, nullptr, &shaderModule);
+        ASSERT_VULKAN(shaderResult);
+        Logger::debug("created reshade shaderModule");
+
         inputImageViewsSRGB  = createImageViews(pLogicalDevice, inputOutputFormatSRGB, inputImages);
         inputImageViewsUNORM = createImageViews(pLogicalDevice, inputOutputFormatUNORM, inputImages);
         Logger::debug("created input ImageViews");
         outputImageViewsSRGB  = createImageViews(pLogicalDevice, inputOutputFormatSRGB, outputImages);
         outputImageViewsUNORM = createImageViews(pLogicalDevice, inputOutputFormatUNORM, outputImages);
         Logger::debug("created ImageViews");
-
-        createReshadeModule();
 
         enumerateReshadeUniforms(module);
 
@@ -234,56 +260,57 @@ namespace vkPost
                         break;
                 }
 
-                std::string          filePath = pConfig->getOption<std::string>("reshadeTexturePath") + "/" + source->value.string_data;
-                stbi_uc*             pixels;
-                std::vector<stbi_uc> resizedPixels;
-                uint32_t             size;
-                int                  width;
-                int                  height;
+                std::string filePath = findTextureFile(source->value.string_data);
+                int         width    = 0;
+                int         height   = 0;
+                // RG textures are loaded as RGBA and packed afterwards
+                int      loadChannels = desiredChannels;
+                stbi_uc* pixels       = nullptr;
 
-                size = textureExtent.width * textureExtent.height * desiredChannels;
-
-                FILE* const file = fopen(filePath.c_str(), "rb");
-
-                if (file == nullptr)
-                {
-                    Logger::err("couldn't open texture: " + filePath);
-                }
-                if (stbi_dds_test_file(file))
+                FILE* const file = filePath.empty() ? nullptr : fopen(filePath.c_str(), "rb");
+                if (file)
                 {
                     int channels;
-                    pixels = stbi_dds_load_from_file(file, &width, &height, &channels, desiredChannels);
+                    if (stbi_dds_test_file(file))
+                        pixels = stbi_dds_load_from_file(file, &width, &height, &channels, loadChannels);
+                    else
+                        pixels = stbi_load_from_file(file, &width, &height, &channels, loadChannels);
+                    fclose(file);
+                }
+
+                const size_t         texelCount = (size_t) textureExtent.width * textureExtent.height;
+                std::vector<stbi_uc> textureData(texelCount * loadChannels, 0);
+                if (!pixels)
+                {
+                    Logger::err("couldn't load texture " + source->value.string_data + (filePath.empty() ? "" : " from " + filePath)
+                                + ", using a black texture");
+                }
+                else if (static_cast<uint32_t>(width) != textureExtent.width || static_cast<uint32_t>(height) != textureExtent.height)
+                {
+                    stbir_resize_uint8(
+                        pixels, width, height, 0, textureData.data(), textureExtent.width, textureExtent.height, 0, loadChannels);
                 }
                 else
                 {
-                    int channels;
-                    pixels = stbi_load_from_file(file, &width, &height, &channels, desiredChannels);
+                    std::memcpy(textureData.data(), pixels, textureData.size());
+                }
+                if (pixels)
+                {
+                    stbi_image_free(pixels);
                 }
 
                 // change RGBA to RG
                 if (textureFormatsUNORM[module.textures[i].unique_name] == VK_FORMAT_R8G8_UNORM)
                 {
-                    uint32_t pos = 0;
-                    for (uint32_t j = 0; j < size; j += 4)
+                    for (size_t j = 0; j < texelCount; j++)
                     {
-                        pixels[pos] = pixels[j];
-                        pos++;
-                        pixels[pos] = pixels[j + 1];
-                        pos++;
+                        textureData[j * 2]     = textureData[j * 4];
+                        textureData[j * 2 + 1] = textureData[j * 4 + 1];
                     }
-                    size /= 2;
-                    desiredChannels /= 2;
+                    textureData.resize(texelCount * 2);
                 }
 
-                if (static_cast<uint32_t>(width) != textureExtent.width || static_cast<uint32_t>(height) != textureExtent.height)
-                {
-                    resizedPixels.resize(size);
-                    stbir_resize_uint8(pixels, width, height, 0, resizedPixels.data(), textureExtent.width, textureExtent.height, 0, desiredChannels);
-                }
-
-                uploadToImage(
-                    pLogicalDevice, images[0], textureExtent, size, resizedPixels.size() ? resizedPixels.data() : pixels, module.textures[i].levels);
-                stbi_image_free(pixels);
+                uploadToImage(pLogicalDevice, images[0], textureExtent, textureData.size(), textureData.data(), module.textures[i].levels);
             }
         }
 
@@ -1116,15 +1143,43 @@ namespace vkPost
         }
     }
 
+    std::string ReshadeEffect::findTextureFile(const std::string& name)
+    {
+        // reshadeTexturePath, else the usual reshade-shaders layout (Shaders/ next to Textures/), else next to the shader
+        std::vector<std::filesystem::path> candidates;
+        const std::string                  texturePath = pConfig->getOption<std::string>("reshadeTexturePath");
+        const std::filesystem::path        shaderDir   = std::filesystem::path(pConfig->getOption<std::string>(effectName)).parent_path();
+        if (!texturePath.empty())
+            candidates.push_back(std::filesystem::path(texturePath) / name);
+        candidates.push_back(shaderDir.parent_path() / "Textures" / name);
+        candidates.push_back(shaderDir / name);
+
+        for (const auto& candidate : candidates)
+        {
+            std::error_code error;
+            if (std::filesystem::is_regular_file(candidate, error))
+            {
+                return candidate.string();
+            }
+        }
+        return std::string();
+    }
+
     void ReshadeEffect::createReshadeModule()
     {
-        std::string tempFile  = "/tmp/vkPost.spv";
-        std::string tempFile2 = "/tmp/vkPost.spv";
+        const std::string shaderFile = pConfig->getOption<std::string>(effectName);
+        if (shaderFile.empty())
+        {
+            throw std::runtime_error("unknown effect \"" + effectName
+                                     + "\": it is not a built-in effect and no shader file is set for it (add " + effectName
+                                     + " = /path/to/Shader.fx to the config)");
+        }
 
         reshadefx::preprocessor preprocessor;
         preprocessor.add_macro_definition("__RESHADE__", std::to_string(INT_MAX));
         preprocessor.add_macro_definition("__RESHADE_PERFORMANCE_MODE__", "1");
         preprocessor.add_macro_definition("__RENDERER__", "0x20000");
+        preprocessor.add_macro_definition("__VKPOST__", "1");
         // TODO add more macros
 
         preprocessor.add_macro_definition("BUFFER_WIDTH", std::to_string(imageExtent.width));
@@ -1132,11 +1187,22 @@ namespace vkPost
         preprocessor.add_macro_definition("BUFFER_RCP_WIDTH", "(1.0 / BUFFER_WIDTH)");
         preprocessor.add_macro_definition("BUFFER_RCP_HEIGHT", "(1.0 / BUFFER_HEIGHT)");
         preprocessor.add_macro_definition("BUFFER_COLOR_DEPTH", (inputOutputFormatUNORM == VK_FORMAT_A2R10G10B10_UNORM_PACK32) ? "10" : "8");
-        preprocessor.add_include_path(pConfig->getOption<std::string>("reshadeIncludePath"));
-        if (!preprocessor.append_file(pConfig->getOption<std::string>(effectName)))
+        // includes are searched in reshadeIncludePath and next to the shader, where ReShade.fxh usually is
+        const std::string includePath = pConfig->getOption<std::string>("reshadeIncludePath");
+        if (!includePath.empty())
         {
-            Logger::err("failed to load shader file: " + pConfig->getOption<std::string>(effectName));
-            Logger::err("Does the filepath exist and does it not include spaces?");
+            preprocessor.add_include_path(includePath);
+        }
+        const std::filesystem::path shaderDirectory = std::filesystem::path(shaderFile).parent_path();
+        if (!shaderDirectory.empty())
+        {
+            preprocessor.add_include_path(shaderDirectory);
+        }
+        if (!preprocessor.append_file(shaderFile))
+        {
+            std::string errors = preprocessor.errors();
+            throw std::runtime_error("failed to load shader file " + shaderFile + " for effect " + effectName
+                                     + " (paths with spaces must be put in \"quotes\")" + (errors.empty() ? "" : ":\n" + errors));
         }
 
         reshadefx::parser parser;
@@ -1144,31 +1210,29 @@ namespace vkPost
         std::string errors = preprocessor.errors();
         if (errors != "")
         {
-            Logger::err(errors);
+            Logger::warn(errors);
         }
 
         std::unique_ptr<reshadefx::codegen> codegen(reshadefx::create_codegen_spirv(
             true /* vulkan semantics */, true /* debug info */, true /* uniforms to spec constants */, true /*flip vertex shader*/));
-        parser.parse(std::move(preprocessor.output()), codegen.get());
+        bool parsed = parser.parse(std::move(preprocessor.output()), codegen.get());
 
         errors = parser.errors();
+        if (!parsed)
+        {
+            throw std::runtime_error("failed to compile " + shaderFile + " for effect " + effectName + ":\n" + errors);
+        }
         if (errors != "")
         {
-            Logger::err(errors);
+            Logger::warn(errors);
         }
         codegen->write_result(module);
 
-        VkShaderModuleCreateInfo shaderCreateInfo;
-        shaderCreateInfo.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-        shaderCreateInfo.pNext    = nullptr;
-        shaderCreateInfo.flags    = 0;
-        shaderCreateInfo.codeSize = module.spirv.size() * sizeof(uint32_t);
-        shaderCreateInfo.pCode    = module.spirv.data();
+        if (module.spirv.empty() || module.techniques.empty())
+        {
+            throw std::runtime_error("shader " + shaderFile + " for effect " + effectName + " does not contain a technique");
+        }
 
-        VkResult result = pLogicalDevice->vkd.CreateShaderModule(pLogicalDevice->device, &shaderCreateInfo, nullptr, &shaderModule);
-        ASSERT_VULKAN(result);
-
-        Logger::debug("created reshade shaderModule");
     }
 
     VkFormat ReshadeEffect::convertReshadeFormat(reshadefx::texture_format texFormat)

@@ -1,6 +1,8 @@
 #include "effect_lut.hpp"
 
 #include <cstring>
+#include <algorithm>
+#include <stdexcept>
 
 #include "image_view.hpp"
 #include "descriptor_set.hpp"
@@ -30,14 +32,21 @@ namespace vkPost
         fragmentCode = lut_frag;
 
         std::string lutFile = pConfig->getOption<std::string>("lutFile");
+        if (lutFile.empty())
+        {
+            throw std::runtime_error("the lut effect needs lutFile = /path/to/lut.cube (or a .png) in the config");
+        }
+
+        std::string lowerCaseFile = lutFile;
+        std::transform(lowerCaseFile.begin(), lowerCaseFile.end(), lowerCaseFile.begin(), [](unsigned char c) { return std::tolower(c); });
 
         int      height;
         LutCube  lutCube;
         stbi_uc* pixels;
-        int32_t  usingPNG = (int32_t)(lutFile.find(".cube") == std::string::npos && lutFile.find(".CUBE") == std::string::npos);
+        int32_t  usingPNG = (int32_t) (lowerCaseFile.size() < 5 || lowerCaseFile.substr(lowerCaseFile.size() - 5) != ".cube");
         if (!usingPNG)
         {
-            lutCube = LutCube(lutFile);
+            lutCube = LutCube(lutFile); // throws on invalid files
             pixels  = lutCube.colorCube.data();
             height  = lutCube.size;
         }
@@ -45,9 +54,15 @@ namespace vkPost
         {
             int channels, width;
             pixels = stbi_load(lutFile.c_str(), &width, &height, &channels, STBI_rgb_alpha);
+            if (!pixels)
+            {
+                throw std::runtime_error("could not load lut image " + lutFile + ": " + stbi_failure_reason());
+            }
             if (width != height * height)
             {
-                Logger::err("bad lut");
+                stbi_image_free(pixels);
+                throw std::runtime_error("bad lut image " + lutFile + ": the width must be height * height, e.g. 256x16 or 4096x64, but it is "
+                                         + std::to_string(width) + "x" + std::to_string(height));
             }
         }
 
