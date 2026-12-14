@@ -14,6 +14,9 @@
 
 #include "util.hpp"
 #include "keyboard_input.hpp"
+#if VKPOST_WAYLAND
+#include "keyboard_input_wayland.hpp"
+#endif
 
 #include "logical_device.hpp"
 #include "logical_swapchain.hpp"
@@ -66,6 +69,7 @@ namespace vkPost
     std::unordered_map<void*, uint32_t>                                   instanceVersionMap;
     std::unordered_map<void*, std::shared_ptr<LogicalDevice>>             deviceMap;
     std::unordered_map<VkSwapchainKHR, std::shared_ptr<LogicalSwapchain>> swapchainMap;
+    std::unordered_map<VkSurfaceKHR, wl_display*>                        waylandSurfaces; // for Wayland key input
 
     std::mutex globalLock;
 
@@ -174,8 +178,14 @@ namespace vkPost
         if (name == "color")
             return std::make_shared<ColorEffect>(pLogicalDevice, unormFormat, extent, inputImages, outputImages, config);
 
-        return std::make_shared<ReshadeEffect>(
-            pLogicalDevice, pLogicalSwapchain->format, extent, inputImages, outputImages, config, effectName);
+        return std::make_shared<ReshadeEffect>(pLogicalDevice,
+                                               pLogicalSwapchain->format,
+                                               extent,
+                                               inputImages,
+                                               outputImages,
+                                               config,
+                                               effectName,
+                                               pLogicalSwapchain->swapchainCreateInfo.imageColorSpace);
     }
 
     void getCurrentDepth(LogicalDevice* pLogicalDevice, VkImage& depthImage, VkImageView& depthImageView, VkFormat& depthFormat)
@@ -1073,6 +1083,73 @@ namespace vkPost
         pLogicalDevice->vkd.DestroyImage(pLogicalDevice->device, image, pAllocator);
     }
 
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateWaylandSurfaceKHR(VkInstance                           instance,
+                                                                  const VkWaylandSurfaceCreateInfoKHR* pCreateInfo,
+                                                                  const VkAllocationCallbacks*         pAllocator,
+                                                                  VkSurfaceKHR*                        pSurface)
+    {
+        InstanceDispatch dispatch;
+        {
+            scoped_lock l(globalLock);
+            dispatch = instanceDispatchMap[GetKey(instance)];
+        }
+        if (!dispatch.CreateWaylandSurfaceKHR)
+        {
+            return VK_ERROR_EXTENSION_NOT_PRESENT;
+        }
+
+        VkResult result = dispatch.CreateWaylandSurfaceKHR(instance, pCreateInfo, pAllocator, pSurface);
+#if VKPOST_WAYLAND
+        if (result == VK_SUCCESS)
+        {
+            {
+                scoped_lock l(globalLock);
+                waylandSurfaces[*pSurface] = pCreateInfo->display;
+            }
+            // outside of the global lock, this does two round trips to the compositor
+            setWaylandDisplay(pCreateInfo->display);
+        }
+#endif
+        return result;
+    }
+
+    VKAPI_ATTR void VKAPI_CALL vkPost_DestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface, const VkAllocationCallbacks* pAllocator)
+    {
+        InstanceDispatch dispatch;
+        wl_display*      releaseDisplay = nullptr;
+        {
+            scoped_lock l(globalLock);
+            dispatch = instanceDispatchMap[GetKey(instance)];
+            auto it  = waylandSurfaces.find(surface);
+            if (it != waylandSurfaces.end())
+            {
+                wl_display* display = it->second;
+                waylandSurfaces.erase(it);
+                releaseDisplay = display;
+                for (auto& other : waylandSurfaces)
+                {
+                    if (other.second == display)
+                    {
+                        releaseDisplay = nullptr; // still in use by another surface
+                    }
+                }
+            }
+        }
+#if VKPOST_WAYLAND
+        // the game disconnects the display after destroying its surfaces, stop using it before that
+        if (releaseDisplay)
+        {
+            releaseWaylandDisplay(releaseDisplay);
+        }
+#else
+        (void) releaseDisplay;
+#endif
+        if (dispatch.DestroySurfaceKHR)
+        {
+            dispatch.DestroySurfaceKHR(instance, surface, pAllocator);
+        }
+    }
+
     ///////////////////////////////////////////////////////////////////////////////////////////
     // Enumeration function
 
@@ -1177,6 +1254,8 @@ extern "C"
     GETPROCADDR(EnumerateInstanceExtensionProperties); \
     GETPROCADDR(CreateInstance); \
     GETPROCADDR(DestroyInstance); \
+    GETPROCADDR(CreateWaylandSurfaceKHR); \
+    GETPROCADDR(DestroySurfaceKHR); \
 \
     /* device chain functions we intercept*/ \
     if (!std::strcmp(pName, "vkGetDeviceProcAddr")) \

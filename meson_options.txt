@@ -3,5 +3,6 @@ option('with_json', type: 'boolean', value: true, description: 'Generate and ins
 option('append_libdir_vkpost', type: 'boolean', value: false, description: 'Append "vkpost" to libdir path (e.g., /usr/lib/vkpost)')
 option('tests', type: 'boolean', value: false, description: 'Build the unit tests (run them with meson test)')
 option('static_libstdcxx', type: 'boolean', value: false, description: 'Link libstdc++ and libgcc statically, for portable binaries that run on other distros and the Steam Deck')
+option('wayland', type: 'feature', value: 'auto', description: 'Native Wayland key input (needs wayland-client and xkbcommon)')
 option('system_stb', type: 'feature', value: 'disabled', description: 'Use the stb headers of the system (pkg-config stb) instead of the bundled ones')
 option('optimize_shaders', type: 'feature', value: 'auto', description: 'Optimize the built-in shaders with glslangValidator -Os (needs glslang with SPIRV-Tools)')

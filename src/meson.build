@@ -51,6 +51,19 @@ else
     stb_deps = [declare_dependency(include_directories: include_directories('stb'))]
 endif
 
+wayland_client_dep = dependency('wayland-client', required: get_option('wayland'))
+xkbcommon_dep      = dependency('xkbcommon', required: get_option('wayland'))
+wayland_deps       = []
+vkPost_cpp_args    = []
+if wayland_client_dep.found() and xkbcommon_dep.found()
+    vkPost_src += 'keyboard_input_wayland.cpp'
+    # only the headers: both libraries are loaded at run time (see keyboard_input_wayland.cpp)
+    wayland_deps = [wayland_client_dep.partial_dependency(compile_args: true, includes: true),
+                    xkbcommon_dep.partial_dependency(compile_args: true, includes: true),
+                    dependency('dl')]
+    vkPost_cpp_args += '-DVKPOST_WAYLAND=1'
+endif
+
 conf_paths = configuration_data()
 conf_paths.set_quoted('SYSCONFDIR', join_paths(get_option('prefix'), get_option('sysconfdir')))
 conf_paths.set_quoted('DATADIR', join_paths(get_option('prefix'), get_option('datadir')))
@@ -73,11 +86,12 @@ endif
 shared_library(meson.project_name().to_lower(),
     vkPost_src, shader_include,
     link_with: [keyboard_input_x11_lib],
+    cpp_args: vkPost_cpp_args,
     c_args: stb_c_args,
     link_args: vkPost_link_args,
     link_depends: version_script,
     include_directories : vkPost_include_path,
-    dependencies : [x11_dep, reshade_dep] + stb_deps,
+    dependencies : [x11_dep, reshade_dep] + wayland_deps + stb_deps,
     gnu_symbol_visibility: 'hidden',
     install : true,
     install_dir : lib_dir)
