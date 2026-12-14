@@ -2,30 +2,89 @@
 
 namespace vkPost
 {
+    void LogicalSwapchain::waitForSubmissions()
+    {
+        std::vector<VkFence> pending;
+        for (uint32_t i = 0; i < fences.size(); i++)
+        {
+            if (fenceSubmitted[i])
+            {
+                pending.push_back(fences[i]);
+            }
+        }
+        if (!pending.empty())
+        {
+            VkResult result = pLogicalDevice->vkd.WaitForFences(pLogicalDevice->device, pending.size(), pending.data(), VK_TRUE, UINT64_MAX);
+            ASSERT_VULKAN(result);
+        }
+    }
+
+    void LogicalSwapchain::destroyEffectChain()
+    {
+        effects.clear();
+        effectNames.clear();
+
+        if (commandBuffersEffect.size())
+        {
+            pLogicalDevice->vkd.FreeCommandBuffers(
+                pLogicalDevice->device, pLogicalDevice->commandPool, commandBuffersEffect.size(), commandBuffersEffect.data());
+            commandBuffersEffect.clear();
+        }
+
+        for (auto image : intermediateImages)
+        {
+            pLogicalDevice->vkd.DestroyImage(pLogicalDevice->device, image, nullptr);
+        }
+        intermediateImages.clear();
+
+        if (intermediateImageMemory != VK_NULL_HANDLE)
+        {
+            pLogicalDevice->vkd.FreeMemory(pLogicalDevice->device, intermediateImageMemory, nullptr);
+            intermediateImageMemory = VK_NULL_HANDLE;
+        }
+    }
+
     void LogicalSwapchain::destroy()
     {
         if (imageCount > 0)
         {
-            effects.clear();
+            waitForSubmissions();
+
+            destroyEffectChain();
             defaultTransfer.reset();
 
-            pLogicalDevice->vkd.FreeCommandBuffers(
-                pLogicalDevice->device, pLogicalDevice->commandPool, commandBuffersEffect.size(), commandBuffersEffect.data());
-            pLogicalDevice->vkd.FreeCommandBuffers(
-                pLogicalDevice->device, pLogicalDevice->commandPool, commandBuffersNoEffect.size(), commandBuffersNoEffect.data());
+            if (commandBuffersNoEffect.size())
+            {
+                pLogicalDevice->vkd.FreeCommandBuffers(
+                    pLogicalDevice->device, pLogicalDevice->commandPool, commandBuffersNoEffect.size(), commandBuffersNoEffect.data());
+                commandBuffersNoEffect.clear();
+            }
             Logger::debug("after free commandbuffer");
-
-            pLogicalDevice->vkd.FreeMemory(pLogicalDevice->device, fakeImageMemory, nullptr);
 
             for (uint32_t i = 0; i < fakeImages.size(); i++)
             {
                 pLogicalDevice->vkd.DestroyImage(pLogicalDevice->device, fakeImages[i], nullptr);
             }
+            fakeImages.clear();
 
-            for (unsigned int i = 0; i < imageCount; i++)
+            if (fakeImageMemory != VK_NULL_HANDLE)
             {
-                pLogicalDevice->vkd.DestroySemaphore(pLogicalDevice->device, semaphores[i], nullptr);
+                pLogicalDevice->vkd.FreeMemory(pLogicalDevice->device, fakeImageMemory, nullptr);
+                fakeImageMemory = VK_NULL_HANDLE;
             }
+
+            for (auto semaphore : semaphores)
+            {
+                pLogicalDevice->vkd.DestroySemaphore(pLogicalDevice->device, semaphore, nullptr);
+            }
+            semaphores.clear();
+
+            for (auto fence : fences)
+            {
+                pLogicalDevice->vkd.DestroyFence(pLogicalDevice->device, fence, nullptr);
+            }
+            fences.clear();
+            fenceSubmitted.clear();
             Logger::debug("after DestroySemaphore");
         }
     }

@@ -1,0 +1,144 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test (64-bit, lavapipe + validation layers)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
+            mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
+            xvfb xdotool x11-utils imagemagick locales
+          # the unit tests check that number parsing ignores a comma decimal separator locale
+          sudo locale-gen de_DE.UTF-8
+
+      - name: Build
+        run: |
+          meson setup --buildtype=debugoptimized -Dtests=true build
+          ninja -C build
+
+      - name: Unit tests
+        run: meson test -C build --print-errorlogs
+
+      - name: Get ReShade shaders
+        run: |
+          git clone --depth 1 -b slim https://github.com/crosire/reshade-shaders /tmp/reshade-shaders
+          git clone --depth 1 -b legacy https://github.com/crosire/reshade-shaders /tmp/reshade-legacy
+          cp /tmp/reshade-legacy/Shaders/*.fx /tmp/reshade-shaders/Shaders/
+          cp -n /tmp/reshade-legacy/Textures/* /tmp/reshade-shaders/Textures/ || true
+
+      - name: Runtime tests
+        env:
+          RESHADE_SHADERS: /tmp/reshade-shaders
+        run: tests/run-runtime-tests.sh build
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-test-logs
+          path: /tmp/vkpost-runtime-*/
+          if-no-files-found: ignore
+
+  build-32bit:
+    name: Build (32-bit)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build g++-multilib pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev:i386
+
+      - name: Build
+        run: |
+          ASFLAGS=--32 CFLAGS=-m32 CXXFLAGS=-m32 LDFLAGS=-m32 PKG_CONFIG_PATH=/usr/lib/i386-linux-gnu/pkgconfig \
+            meson setup --buildtype=release --libdir=lib/i386-linux-gnu -Dwith_json=false build32
+          ninja -C build32
+          file build32/src/libvkpost.so | grep -q 'ELF 32-bit'
+
+  package:
+    # Portable binaries: built on Debian 12 (glibc 2.36) with libstdc++ linked statically,
+    # so they run on the Steam Deck, in the Steam Runtime and on most distributions.
+    name: Package portable release
+    needs: [test, build-32bit]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    container: debian:bookworm
+    steps:
+      - name: Install dependencies
+        run: |
+          dpkg --add-architecture i386
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git meson ninja-build g++ g++-multilib pkg-config glslang-tools libvulkan-dev spirv-headers \
+            libx11-dev libx11-dev:i386 file
+
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          meson setup --buildtype=release -Dstatic_libstdcxx=true build64
+          ninja -C build64
+          ASFLAGS=--32 CFLAGS=-m32 CXXFLAGS=-m32 LDFLAGS=-m32 PKG_CONFIG_PATH=/usr/lib/i386-linux-gnu/pkgconfig \
+            meson setup --buildtype=release --libdir=lib/i386-linux-gnu -Dwith_json=false -Dstatic_libstdcxx=true build32
+          ninja -C build32
+
+      - name: Package
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            VERSION="${{ github.event.release.tag_name }}"
+          else
+            VERSION="$(git describe --tags --always 2>/dev/null || echo dev)"
+          fi
+          DIR="vkPost-$VERSION-linux"
+          mkdir -p "$DIR/lib" "$DIR/lib32"
+          cp build64/src/libvkpost.so "$DIR/lib/"
+          cp build32/src/libvkpost.so "$DIR/lib32/"
+          strip --strip-unneeded "$DIR/lib/libvkpost.so" "$DIR/lib32/libvkpost.so"
+          file "$DIR/lib/libvkpost.so" | grep -q 'ELF 64-bit'
+          file "$DIR/lib32/libvkpost.so" | grep -q 'ELF 32-bit'
+          cp config/vkPost.conf install.sh README.md LICENSE "$DIR/"
+          tar -czf "$DIR.tar.gz" "$DIR"
+          echo "ARCHIVE=$DIR.tar.gz" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vkPost-linux
+          path: ${{ env.ARCHIVE }}
+
+  publish:
+    name: Attach to release
+    needs: [package]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vkPost-linux
+
+      - name: Upload release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" vkPost-*-linux.tar.gz --repo "${{ github.repository }}" --clobber

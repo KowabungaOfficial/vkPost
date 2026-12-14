@@ -25,7 +25,7 @@ namespace vkPost
         virtual ~SimpleEffect();
 
     protected:
-        LogicalDevice*               pLogicalDevice;
+        LogicalDevice*               pLogicalDevice = nullptr;
         std::vector<VkImage>         inputImages;
         std::vector<VkImage>         outputImages;
         std::vector<VkImageView>     inputImageViews;

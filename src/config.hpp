@@ -7,6 +7,10 @@
 #include <vector>
 #include <unordered_map>
 #include <cstdlib>
+#include <ctime>
+
+#include <sys/types.h>
+#include <sys/stat.h>
 
 #include "vulkan_include.hpp"
 
@@ -26,8 +30,43 @@ namespace vkPost
             return result;
         }
 
+        bool hasOption(const std::string& option) const;
+
+        // Re-reads the config file and VKPOST_CONFIG. Searches the config locations again,
+        // so a config file created after the game started is picked up as well.
+        void reload();
+
+        // Cheap check (one stat call) whether the config file that is currently in use was
+        // modified, replaced or removed since it was read, or whether one was created when
+        // none existed at launch. Only the file is watched, VKPOST_CONFIG can't change at runtime.
+        bool fileChanged();
+
+        const std::string& getConfigFilePath() const
+        {
+            return configFilePath;
+        }
+
     private:
+        struct FileSignature
+        {
+            bool            exists = false;
+            dev_t           device = 0;
+            ino_t           inode  = 0;
+            off_t           size   = 0;
+            struct timespec modified = {};
+
+            bool operator==(const FileSignature& other) const;
+        };
+
         std::unordered_map<std::string, std::string> options;
+
+        std::string   configFilePath;
+        FileSignature configFileSignature;
+
+        void load();
+        std::vector<std::string> getConfigSearchPaths() const;
+
+        static FileSignature getFileSignature(const std::string& path);
 
         void readConfigLine(std::string line);
         void readConfigFile(std::ifstream& stream);

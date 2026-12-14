@@ -1,6 +1,7 @@
 #include "effect_smaa.hpp"
 
 #include <cstring>
+#include <algorithm>
 
 #include "image_view.hpp"
 #include "descriptor_set.hpp"
@@ -89,6 +90,20 @@ namespace vkPost
         searchImageView = createImageViews(pLogicalDevice, VK_FORMAT_R8_UNORM, std::vector<VkImage>(1, searchImage))[0];
         Logger::debug("created search ImageView");
 
+        // Placeholder for the depth binding until the game's depth buffer is known.
+        // A constant depth produces no edges, so SMAA simply does nothing until real depth arrives.
+        VkExtent3D          placeholderExtent = {1, 1, 1};
+        const unsigned char placeholderDepth  = 0;
+        placeholderDepthImage                 = createImages(pLogicalDevice,
+                                             1,
+                                             placeholderExtent,
+                                             VK_FORMAT_R8_UNORM,
+                                             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                             placeholderDepthMemory)[0];
+        uploadToImage(pLogicalDevice, placeholderDepthImage, placeholderExtent, 1, &placeholderDepth);
+        placeholderDepthImageView = createImageViews(pLogicalDevice, VK_FORMAT_R8_UNORM, std::vector<VkImage>(1, placeholderDepthImage))[0];
+
         imageSamplerDescriptorSetLayout = createImageSamplerDescriptorSetLayout(pLogicalDevice, 6);
         Logger::debug("created descriptorSetLayouts");
 
@@ -127,7 +142,13 @@ namespace vkPost
         smaaOptions.maxSearchSteps     = pConfig->getOption<int32_t>("smaaMaxSearchSteps", 32);
         smaaOptions.maxSearchStepsDiag = pConfig->getOption<int32_t>("smaaMaxSearchStepsDiag", 16);
         smaaOptions.cornerRounding     = pConfig->getOption<int32_t>("smaaCornerRounding", 25);
-        int detectionType              = pConfig->getOption<int32_t>("smaaEdgeDetection", 0);
+        int detectionType              = parseEdgeDetection(pConfig->getOption<std::string>("smaaEdgeDetection", "luma"));
+        if (detectionType == 2 && !pConfig->getOption<bool>("depthCapture", false))
+        {
+            Logger::warn("smaaEdgeDetection = depth needs depthCapture = on, falling back to luma edge detection");
+            detectionType = 0;
+        }
+        usesDepth = detectionType == 2;
 
         smaaOptions.depthInputIsUpsideDown      = pConfig->getOption<int32_t>("depthInputIsUpsideDown", 0);
         smaaOptions.depthInputIsReverse         = pConfig->getOption<int32_t>("depthInputIsReverse", 0);
@@ -233,6 +254,8 @@ namespace vkPost
                                                                          imageSamplerDescriptorSetLayout,
                                                                          std::vector<VkSampler>(imageViewsVector.size(), sampler),
                                                                          imageViewsVector);
+
+        useDepthImage(VK_NULL_HANDLE);
 
         edgeFramebuffers     = createFramebuffers(pLogicalDevice, unormRenderPass, imageExtent, {edgeImageViews});
         blendFramebuffers    = createFramebuffers(pLogicalDevice, unormRenderPass, imageExtent, {blendImageViews});
@@ -363,14 +386,34 @@ namespace vkPost
         Logger::debug("after the second pipeline barrier");
     }
 
+    int SmaaEffect::parseEdgeDetection(std::string mode)
+    {
+        std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) { return std::tolower(c); });
+        // vkBasalt used names, the first vkPost versions numbers. Accept both.
+        if (mode == "luma" || mode == "0")
+            return 0;
+        if (mode == "color" || mode == "colour" || mode == "1")
+            return 1;
+        if (mode == "depth" || mode == "2")
+            return 2;
+        Logger::warn("unknown smaaEdgeDetection \"" + mode + "\", using luma");
+        return 0;
+    }
+
     void SmaaEffect::useDepthImage(VkImageView depthImageView)
     {
-        Logger::debug("Using depth image in SMAA");
+        // only the depth edge detection shader reads binding 5
+        if (!usesDepth)
+        {
+            return;
+        }
+
+        Logger::debug(depthImageView ? "Using depth image in SMAA" : "Using placeholder depth image in SMAA");
 
         for (uint32_t i = 0; i < imageDescriptorSets.size(); ++i) {
             VkDescriptorImageInfo depthInfo{};
             depthInfo.sampler = depthSampler;
-            depthInfo.imageView = depthImageView;
+            depthInfo.imageView = depthImageView ? depthImageView : placeholderDepthImageView;
             depthInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
             VkWriteDescriptorSet write{};
@@ -427,6 +470,11 @@ namespace vkPost
         pLogicalDevice->vkd.DestroyImageView(pLogicalDevice->device, searchImageView, nullptr);
         pLogicalDevice->vkd.DestroyImage(pLogicalDevice->device, searchImage, nullptr);
 
+        pLogicalDevice->vkd.DestroyImageView(pLogicalDevice->device, placeholderDepthImageView, nullptr);
+        pLogicalDevice->vkd.DestroyImage(pLogicalDevice->device, placeholderDepthImage, nullptr);
+        pLogicalDevice->vkd.FreeMemory(pLogicalDevice->device, placeholderDepthMemory, nullptr);
+
         pLogicalDevice->vkd.DestroySampler(pLogicalDevice->device, sampler, nullptr);
+        pLogicalDevice->vkd.DestroySampler(pLogicalDevice->device, depthSampler, nullptr);
     }
 } // namespace vkPost

@@ -8,6 +8,9 @@
 #include <string>
 #include <memory>
 #include <cstring>
+#include <chrono>
+#include <algorithm>
+#include <stdexcept>
 
 #include "util.hpp"
 #include "keyboard_input.hpp"
@@ -36,6 +39,7 @@
 #include "effect_smaa.hpp"
 #include "effect_deband.hpp"
 #include "effect_lut.hpp"
+#include "effect_color.hpp"
 #include "effect_reshade.hpp"
 #include "effect_transfer.hpp"
 
@@ -51,6 +55,9 @@ namespace vkPost
 {
     std::shared_ptr<Config> pConfig = nullptr;
 
+    // depth capture hooks vkCreateImage & co, that can only be decided when the function pointers are handed out
+    bool depthCaptureEnabled = false;
+
     Logger Logger::s_instance;
 
     // layer book-keeping information, to store dispatch tables by key
@@ -62,12 +69,48 @@ namespace vkPost
 
     std::mutex globalLock;
 
-    VkExtent2D currentSwapchainExtent;
+    VkExtent2D currentSwapchainExtent = {0, 0};
 #ifdef _GCC_
     using scoped_lock __attribute__((unused)) = std::lock_guard<std::mutex>;
 #else
     using scoped_lock = std::lock_guard<std::mutex>;
 #endif
+
+    // State for runtime control: effect toggle, reload key and reloading when the config file changes
+    struct RuntimeControl
+    {
+        bool          initialized    = false;
+        bool          effectsEnabled = true;
+        bool          autoReload     = true;
+        KeyboardState keyboard;
+        KeyBinding    toggleKey;
+        KeyBinding    reloadKey;
+        bool          toggleHeld        = false;
+        bool          reloadHeld        = false;
+        uint64_t      lastConfigCheckNs = 0;
+
+        void applyConfig(Config* config)
+        {
+            toggleKey  = parseKeyBinding(config->getOption<std::string>("toggleKey", "Home"));
+            reloadKey  = parseKeyBinding(config->getOption<std::string>("reloadKey", ""));
+            autoReload = config->getOption<bool>("reloadOnConfigChange", true);
+        }
+    };
+    RuntimeControl control;
+
+    void initConfig()
+    {
+        static std::once_flag configOnce;
+        std::call_once(configOnce, []() {
+            pConfig             = std::make_shared<Config>();
+            depthCaptureEnabled = pConfig->getOption<bool>("depthCapture", false);
+        });
+    }
+
+    uint64_t nowNs()
+    {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
 
     template<typename DispatchableType>
     void* GetKey(DispatchableType inst)
@@ -75,9 +118,213 @@ namespace vkPost
         return *(void**) inst;
     }
 
+    LogicalDevice* findDevice(void* key)
+    {
+        auto it = deviceMap.find(key);
+        return it == deviceMap.end() ? nullptr : it->second.get();
+    }
+
+    LogicalSwapchain* findSwapchain(VkSwapchainKHR swapchain)
+    {
+        auto it = swapchainMap.find(swapchain);
+        return it == swapchainMap.end() ? nullptr : it->second.get();
+    }
+
+    std::string toLower(std::string text)
+    {
+        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+        return text;
+    }
+
+    std::vector<std::string> getConfiguredEffects()
+    {
+        std::vector<std::string> effectStrings = pConfig->getOption<std::vector<std::string>>("effects", {"cas"});
+        if (effectStrings.size() == 1 && (toLower(effectStrings[0]) == "none" || toLower(effectStrings[0]) == "off"))
+        {
+            effectStrings.clear();
+        }
+        return effectStrings;
+    }
+
+    std::shared_ptr<Effect> createEffect(const std::string&   effectName,
+                                         LogicalSwapchain*    pLogicalSwapchain,
+                                         std::vector<VkImage> inputImages,
+                                         std::vector<VkImage> outputImages)
+    {
+        LogicalDevice* pLogicalDevice = pLogicalSwapchain->pLogicalDevice;
+        VkFormat       unormFormat    = convertToUNORM(pLogicalSwapchain->format);
+        VkFormat       srgbFormat     = convertToSRGB(pLogicalSwapchain->format);
+        VkExtent2D     extent         = pLogicalSwapchain->imageExtent;
+        Config*        config         = pConfig.get();
+
+        // built-in effects are matched case-insensitively, everything else is a ReShade shader set in the config
+        const std::string name = toLower(effectName);
+        if (name == "fxaa")
+            return std::make_shared<FxaaEffect>(pLogicalDevice, srgbFormat, extent, inputImages, outputImages, config);
+        if (name == "cas")
+            return std::make_shared<CasEffect>(pLogicalDevice, unormFormat, extent, inputImages, outputImages, config);
+        if (name == "deband")
+            return std::make_shared<DebandEffect>(pLogicalDevice, unormFormat, extent, inputImages, outputImages, config);
+        if (name == "smaa")
+            return std::make_shared<SmaaEffect>(pLogicalDevice, unormFormat, extent, inputImages, outputImages, config);
+        if (name == "lut")
+            return std::make_shared<LutEffect>(pLogicalDevice, unormFormat, extent, inputImages, outputImages, config);
+        if (name == "dls")
+            return std::make_shared<DlsEffect>(pLogicalDevice, unormFormat, extent, inputImages, outputImages, config);
+        if (name == "color")
+            return std::make_shared<ColorEffect>(pLogicalDevice, unormFormat, extent, inputImages, outputImages, config);
+
+        return std::make_shared<ReshadeEffect>(
+            pLogicalDevice, pLogicalSwapchain->format, extent, inputImages, outputImages, config, effectName);
+    }
+
+    void getCurrentDepth(LogicalDevice* pLogicalDevice, VkImage& depthImage, VkImageView& depthImageView, VkFormat& depthFormat)
+    {
+        bool hasDepth  = pLogicalDevice->depthImageViews.size() > 0;
+        depthImageView = hasDepth ? pLogicalDevice->depthImageViews[0] : VK_NULL_HANDLE;
+        depthImage     = hasDepth ? pLogicalDevice->depthImages[0] : VK_NULL_HANDLE;
+        depthFormat    = hasDepth ? pLogicalDevice->depthFormats[0] : VK_FORMAT_UNDEFINED;
+    }
+
+    // (Re)records the command buffers that apply the effect chain. The caller must make sure that none of them is in use.
+    void recordEffectCommandBuffers(LogicalSwapchain* pLogicalSwapchain)
+    {
+        LogicalDevice* pLogicalDevice = pLogicalSwapchain->pLogicalDevice;
+
+        if (pLogicalSwapchain->commandBuffersEffect.size())
+        {
+            pLogicalDevice->vkd.FreeCommandBuffers(pLogicalDevice->device,
+                                                   pLogicalDevice->commandPool,
+                                                   pLogicalSwapchain->commandBuffersEffect.size(),
+                                                   pLogicalSwapchain->commandBuffersEffect.data());
+            pLogicalSwapchain->commandBuffersEffect.clear();
+        }
+        pLogicalSwapchain->commandBuffersEffect = allocateCommandBuffer(pLogicalDevice, pLogicalSwapchain->imageCount);
+
+        VkImage     depthImage;
+        VkImageView depthImageView;
+        VkFormat    depthFormat;
+        getCurrentDepth(pLogicalDevice, depthImage, depthImageView, depthFormat);
+
+        writeCommandBuffers(
+            pLogicalDevice, pLogicalSwapchain->effects, depthImage, depthImageView, depthFormat, pLogicalSwapchain->commandBuffersEffect);
+        Logger::debug("wrote effect command buffers");
+    }
+
+    // Creates the effects listed in the config, the images between them and the command buffers that apply them.
+    // An effect that fails to load (missing shader, bad LUT, ...) is replaced by a copy so that the game keeps running.
+    void buildEffectChain(LogicalSwapchain* pLogicalSwapchain)
+    {
+        LogicalDevice* pLogicalDevice = pLogicalSwapchain->pLogicalDevice;
+        const uint32_t imageCount     = pLogicalSwapchain->imageCount;
+
+        std::vector<std::string> effectStrings = getConfiguredEffects();
+        const size_t             effectCount   = effectStrings.size();
+
+        // images between effects; without mutable format support the last effect can't write the swapchain image directly
+        // and renders into one more set of images that is then copied
+        size_t intermediateSets = 0;
+        if (effectCount > 0)
+        {
+            intermediateSets = effectCount - 1 + (pLogicalSwapchain->mutableFormat ? 0 : 1);
+        }
+        pLogicalSwapchain->intermediateImages = createFakeSwapchainImages(pLogicalDevice,
+                                                                          pLogicalSwapchain->swapchainCreateInfo,
+                                                                          imageCount * intermediateSets,
+                                                                          pLogicalSwapchain->intermediateImageMemory);
+
+        auto imageSet = [&](size_t set) {
+            return std::vector<VkImage>(pLogicalSwapchain->intermediateImages.begin() + imageCount * set,
+                                        pLogicalSwapchain->intermediateImages.begin() + imageCount * (set + 1));
+        };
+
+        for (size_t i = 0; i < effectCount; i++)
+        {
+            Logger::debug("current effectString " + effectStrings[i]);
+            std::vector<VkImage> inputImages = i == 0 ? pLogicalSwapchain->fakeImages : imageSet(i - 1);
+            std::vector<VkImage> outputImages;
+            if (i == effectCount - 1 && pLogicalSwapchain->mutableFormat)
+            {
+                outputImages = pLogicalSwapchain->images;
+            }
+            else
+            {
+                outputImages = imageSet(i);
+            }
+
+            std::shared_ptr<Effect> effect;
+            try
+            {
+                effect = createEffect(effectStrings[i], pLogicalSwapchain, inputImages, outputImages);
+                Logger::debug("created effect " + effectStrings[i]);
+            }
+            catch (const std::exception& e)
+            {
+                Logger::err("effect \"" + effectStrings[i] + "\" could not be loaded and is skipped: " + e.what());
+                effect = std::make_shared<TransferEffect>(
+                    pLogicalDevice, pLogicalSwapchain->format, pLogicalSwapchain->imageExtent, inputImages, outputImages, pConfig.get());
+            }
+            pLogicalSwapchain->effects.push_back(effect);
+            pLogicalSwapchain->effectNames.push_back(effectStrings[i]);
+        }
+
+        if (effectCount == 0 || !pLogicalSwapchain->mutableFormat)
+        {
+            std::vector<VkImage> lastImages = effectCount == 0 ? pLogicalSwapchain->fakeImages : imageSet(intermediateSets - 1);
+            pLogicalSwapchain->effects.push_back(std::make_shared<TransferEffect>(pLogicalDevice,
+                                                                                  pLogicalSwapchain->format,
+                                                                                  pLogicalSwapchain->imageExtent,
+                                                                                  lastImages,
+                                                                                  pLogicalSwapchain->images,
+                                                                                  pConfig.get()));
+        }
+
+        Logger::debug("effect string count: " + std::to_string(effectCount));
+        Logger::debug("effect count: " + std::to_string(pLogicalSwapchain->effects.size()));
+
+        recordEffectCommandBuffers(pLogicalSwapchain);
+    }
+
+    // Re-reads the config and rebuilds the effects of every swapchain.
+    // Called from vkQueuePresentKHR, presentQueue is the queue the application presents on and is safe to use here.
+    void reloadConfig(LogicalDevice* pPresentDevice, VkQueue presentQueue)
+    {
+        auto start = std::chrono::steady_clock::now();
+
+        pConfig->reload();
+        control.applyConfig(pConfig.get());
+
+        for (auto& it : swapchainMap)
+        {
+            LogicalSwapchain* pLogicalSwapchain = it.second.get();
+            LogicalDevice*    pLogicalDevice    = pLogicalSwapchain->pLogicalDevice;
+            if (pLogicalSwapchain->fakeImages.empty())
+            {
+                // the effects of this swapchain are created when the application gets its images
+                continue;
+            }
+
+            // uploads (SMAA textures, LUTs, ReShade textures) must not race with the application's own submissions
+            auto queueFamily            = pLogicalDevice->queueFamilies.find(presentQueue);
+            pLogicalDevice->uploadQueue = (pLogicalDevice == pPresentDevice && queueFamily != pLogicalDevice->queueFamilies.end()
+                                           && queueFamily->second == pLogicalDevice->queueFamilyIndex)
+                                              ? presentQueue
+                                              : pLogicalDevice->queue;
+
+            pLogicalSwapchain->waitForSubmissions();
+            pLogicalSwapchain->destroyEffectChain();
+            buildEffectChain(pLogicalSwapchain);
+
+            pLogicalDevice->uploadQueue = pLogicalDevice->queue;
+        }
+
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        Logger::info("config reloaded in " + std::to_string(ms) + " ms");
+    }
+
     VkResult VKAPI_CALL vkPost_CreateInstance(const VkInstanceCreateInfo*  pCreateInfo,
-                                                const VkAllocationCallbacks* pAllocator,
-                                                VkInstance*                  pInstance)
+                                              const VkAllocationCallbacks* pAllocator,
+                                              VkInstance*                  pInstance)
     {
         VkLayerInstanceCreateInfo* layerCreateInfo = (VkLayerInstanceCreateInfo*) pCreateInfo->pNext;
 
@@ -125,6 +372,10 @@ namespace vkPost
 
         modifiedCreateInfo.pApplicationInfo = &appInfo;
         VkResult ret                        = createFunc(&modifiedCreateInfo, pAllocator, pInstance);
+        if (ret != VK_SUCCESS)
+        {
+            return ret;
+        }
 
         // fetch our own dispatch table for the functions we need, into the next layer
         InstanceDispatch dispatchTable;
@@ -160,9 +411,9 @@ namespace vkPost
     }
 
     VkResult VKAPI_CALL vkPost_CreateDevice(VkPhysicalDevice             physicalDevice,
-                                              const VkDeviceCreateInfo*    pCreateInfo,
-                                              const VkAllocationCallbacks* pAllocator,
-                                              VkDevice*                    pDevice)
+                                            const VkDeviceCreateInfo*    pCreateInfo,
+                                            const VkAllocationCallbacks* pAllocator,
+                                            VkDevice*                    pDevice)
     {
         scoped_lock l(globalLock);
         Logger::trace("vkCreateDevice");
@@ -188,13 +439,14 @@ namespace vkPost
 
         PFN_vkCreateDevice createFunc = (PFN_vkCreateDevice) gipa(VK_NULL_HANDLE, "vkCreateDevice");
 
+        InstanceDispatch& vki = instanceDispatchMap[GetKey(physicalDevice)];
+
         // check and activate extentions
         uint32_t extensionCount = 0;
 
-        instanceDispatchMap[GetKey(physicalDevice)].EnumerateDeviceExtensionProperties(physicalDevice, nullptr, &extensionCount, nullptr);
+        vki.EnumerateDeviceExtensionProperties(physicalDevice, nullptr, &extensionCount, nullptr);
         std::vector<VkExtensionProperties> extensionProperties(extensionCount);
-        instanceDispatchMap[GetKey(physicalDevice)].EnumerateDeviceExtensionProperties(
-            physicalDevice, nullptr, &extensionCount, extensionProperties.data());
+        vki.EnumerateDeviceExtensionProperties(physicalDevice, nullptr, &extensionCount, extensionProperties.data());
 
         bool supportsMutableFormat = false;
         for (VkExtensionProperties properties : extensionProperties)
@@ -206,9 +458,16 @@ namespace vkPost
                 break;
             }
         }
+        // debug switch for drivers with broken mutable format swapchains, also used to test the copy path
+        const char* disableMutable = std::getenv("VKPOST_DISABLE_MUTABLE_FORMAT");
+        if (supportsMutableFormat && disableMutable && std::strcmp(disableMutable, "0") != 0)
+        {
+            Logger::info("VKPOST_DISABLE_MUTABLE_FORMAT is set, not using VK_KHR_swapchain_mutable_format");
+            supportsMutableFormat = false;
+        }
 
         VkPhysicalDeviceProperties deviceProps;
-        instanceDispatchMap[GetKey(physicalDevice)].GetPhysicalDeviceProperties(physicalDevice, &deviceProps);
+        vki.GetPhysicalDeviceProperties(physicalDevice, &deviceProps);
 
         VkDeviceCreateInfo       modifiedCreateInfo = *pCreateInfo;
         std::vector<const char*> enabledExtensionNames;
@@ -245,11 +504,12 @@ namespace vkPost
             return ret;
 
         std::shared_ptr<LogicalDevice> pLogicalDevice(new LogicalDevice());
-        pLogicalDevice->vki                   = instanceDispatchMap[GetKey(physicalDevice)];
+        pLogicalDevice->vki                   = vki;
         pLogicalDevice->device                = *pDevice;
         pLogicalDevice->physicalDevice        = physicalDevice;
         pLogicalDevice->instance              = instanceMap[GetKey(physicalDevice)];
         pLogicalDevice->queue                 = VK_NULL_HANDLE;
+        pLogicalDevice->uploadQueue           = VK_NULL_HANDLE;
         pLogicalDevice->queueFamilyIndex      = 0;
         pLogicalDevice->commandPool           = VK_NULL_HANDLE;
         pLogicalDevice->supportsMutableFormat = supportsMutableFormat;
@@ -266,7 +526,25 @@ namespace vkPost
         for (uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; i++)
         {
             auto& queueInfo = pCreateInfo->pQueueCreateInfos[i];
-            if ((queueProperties[queueInfo.queueFamilyIndex].queueFlags & VK_QUEUE_GRAPHICS_BIT))
+            if (queueInfo.flags != 0)
+            {
+                // e.g. protected queues, they can only be retrieved with vkGetDeviceQueue2 and are no use for us
+                continue;
+            }
+
+            // remember every queue and its family, so that vkQueuePresentKHR knows whether it can use the present queue
+            for (uint32_t j = 0; j < queueInfo.queueCount; j++)
+            {
+                VkQueue queue = VK_NULL_HANDLE;
+                pLogicalDevice->vkd.GetDeviceQueue(pLogicalDevice->device, queueInfo.queueFamilyIndex, j, &queue);
+                if (queue)
+                {
+                    initializeDispatchTable(queue, pLogicalDevice->device);
+                    pLogicalDevice->queueFamilies[queue] = queueInfo.queueFamilyIndex;
+                }
+            }
+
+            if (!pLogicalDevice->queue && (queueProperties[queueInfo.queueFamilyIndex].queueFlags & VK_QUEUE_GRAPHICS_BIT))
             {
                 pLogicalDevice->vkd.GetDeviceQueue(pLogicalDevice->device, queueInfo.queueFamilyIndex, 0, &pLogicalDevice->queue);
 
@@ -277,17 +555,16 @@ namespace vkPost
                 commandPoolCreateInfo.queueFamilyIndex = queueInfo.queueFamilyIndex;
 
                 Logger::debug("Found graphics capable queue");
-                pLogicalDevice->vkd.CreateCommandPool(pLogicalDevice->device, &commandPoolCreateInfo, nullptr, &pLogicalDevice->commandPool);
+                VkResult result = pLogicalDevice->vkd.CreateCommandPool(
+                    pLogicalDevice->device, &commandPoolCreateInfo, nullptr, &pLogicalDevice->commandPool);
+                ASSERT_VULKAN(result);
                 pLogicalDevice->queueFamilyIndex = queueInfo.queueFamilyIndex;
-
-                initializeDispatchTable(pLogicalDevice->queue, pLogicalDevice->device);
-
-                break;
+                pLogicalDevice->uploadQueue      = pLogicalDevice->queue;
             }
         }
 
-        if (!pLogicalDevice->queue)
-            Logger::err("Did not find a graphics queue!");
+        if (!pLogicalDevice->queue || !pLogicalDevice->commandPool)
+            Logger::err("Did not find a graphics queue, vkPost is disabled for this device");
 
         deviceMap[GetKey(*pDevice)] = pLogicalDevice;
 
@@ -303,11 +580,34 @@ namespace vkPost
 
         Logger::trace("vkDestroyDevice");
 
-        LogicalDevice* pLogicalDevice = deviceMap[GetKey(device)].get();
+        LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
+        if (!pLogicalDevice)
+            return;
+
+        // swapchains must be destroyed before the device, clean up in case the application didn't
+        for (auto it = swapchainMap.begin(); it != swapchainMap.end();)
+        {
+            if (it->second->pLogicalDevice == pLogicalDevice)
+            {
+                Logger::warn("swapchain wasn't destroyed before its device");
+                it->second->destroy();
+                it = swapchainMap.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+
+        for (auto imageView : pLogicalDevice->depthImageViews)
+        {
+            pLogicalDevice->vkd.DestroyImageView(device, imageView, nullptr);
+        }
+
         if (pLogicalDevice->commandPool != VK_NULL_HANDLE)
         {
             Logger::debug("DestroyCommandPool");
-            pLogicalDevice->vkd.DestroyCommandPool(device, pLogicalDevice->commandPool, pAllocator);
+            pLogicalDevice->vkd.DestroyCommandPool(device, pLogicalDevice->commandPool, nullptr);
         }
 
         pLogicalDevice->vkd.DestroyDevice(device, pAllocator);
@@ -316,15 +616,21 @@ namespace vkPost
     }
 
     VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateSwapchainKHR(VkDevice                        device,
-                                                               const VkSwapchainCreateInfoKHR* pCreateInfo,
-                                                               const VkAllocationCallbacks*    pAllocator,
-                                                               VkSwapchainKHR*                 pSwapchain)
+                                                             const VkSwapchainCreateInfoKHR* pCreateInfo,
+                                                             const VkAllocationCallbacks*    pAllocator,
+                                                             VkSwapchainKHR*                 pSwapchain)
     {
         scoped_lock l(globalLock);
 
         Logger::trace("vkCreateSwapchainKHR");
 
-        LogicalDevice* pLogicalDevice = deviceMap[GetKey(device)].get();
+        LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
+
+        if (!pLogicalDevice->queue || !pLogicalDevice->commandPool)
+        {
+            // no graphics queue, we can't do anything for this swapchain
+            return pLogicalDevice->vkd.CreateSwapchainKHR(device, pCreateInfo, pAllocator, pSwapchain);
+        }
 
         VkSwapchainCreateInfoKHR modifiedCreateInfo = *pCreateInfo;
 
@@ -336,33 +642,77 @@ namespace vkPost
 
         VkFormat formats[] = {unormFormat, srgbFormat};
 
-        VkImageFormatListCreateInfoKHR imageFormatListCreateInfo;
-        if (pLogicalDevice->supportsMutableFormat)
+        // Only one VkImageFormatListCreateInfo may be in the chain. If the application already brings one we can only use
+        // the mutable format path if it already contains the formats we need.
+        const VkImageFormatListCreateInfo* appFormatList = nullptr;
+        for (auto pNext = (const VkBaseInStructure*) pCreateInfo->pNext; pNext; pNext = pNext->pNext)
         {
-            modifiedCreateInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-                                            | VK_IMAGE_USAGE_SAMPLED_BIT; // we want to use the swapchain images as output of the graphics pipeline
-            modifiedCreateInfo.flags |= VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR;
-            // TODO what if the application already uses multiple formats for the swapchain?
+            if (pNext->sType == VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO)
+            {
+                appFormatList = (const VkImageFormatListCreateInfo*) pNext;
+            }
+        }
 
-            imageFormatListCreateInfo.sType           = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO_KHR;
-            imageFormatListCreateInfo.pNext           = modifiedCreateInfo.pNext;
-            imageFormatListCreateInfo.viewFormatCount = (srgbFormat == unormFormat) ? 1 : 2;
-            imageFormatListCreateInfo.pViewFormats    = formats;
+        bool useMutableFormat = pLogicalDevice->supportsMutableFormat;
+        if (useMutableFormat && appFormatList)
+        {
+            auto contains = [&](VkFormat f) {
+                return std::find(appFormatList->pViewFormats, appFormatList->pViewFormats + appFormatList->viewFormatCount, f)
+                       != appFormatList->pViewFormats + appFormatList->viewFormatCount;
+            };
+            useMutableFormat = contains(unormFormat) && contains(srgbFormat);
+            Logger::debug(useMutableFormat ? "application format list contains the needed formats"
+                                           : "application format list misses formats, not using mutable format");
+        }
 
-            modifiedCreateInfo.pNext = &imageFormatListCreateInfo;
+        VkImageFormatListCreateInfoKHR imageFormatListCreateInfo;
+        if (useMutableFormat)
+        {
+            // we want to use the swapchain images as output of the graphics pipeline
+            modifiedCreateInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+            if (srgbFormat != unormFormat)
+            {
+                modifiedCreateInfo.flags |= VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR;
+            }
+
+            if (!appFormatList)
+            {
+                imageFormatListCreateInfo.sType           = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO_KHR;
+                imageFormatListCreateInfo.pNext           = modifiedCreateInfo.pNext;
+                imageFormatListCreateInfo.viewFormatCount = (srgbFormat == unormFormat) ? 1 : 2;
+                imageFormatListCreateInfo.pViewFormats    = formats;
+
+                modifiedCreateInfo.pNext = &imageFormatListCreateInfo;
+            }
         }
 
         modifiedCreateInfo.imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
         Logger::debug("format " + std::to_string(modifiedCreateInfo.imageFormat));
+
+        VkResult result = pLogicalDevice->vkd.CreateSwapchainKHR(device, &modifiedCreateInfo, pAllocator, pSwapchain);
+        if (result != VK_SUCCESS)
+        {
+            return result;
+        }
+
         std::shared_ptr<LogicalSwapchain> pLogicalSwapchain(new LogicalSwapchain());
         pLogicalSwapchain->pLogicalDevice      = pLogicalDevice;
         pLogicalSwapchain->swapchainCreateInfo = *pCreateInfo;
-        pLogicalSwapchain->imageExtent         = modifiedCreateInfo.imageExtent;
-        pLogicalSwapchain->format              = modifiedCreateInfo.imageFormat;
-        pLogicalSwapchain->imageCount          = 0;
-
-        VkResult result = pLogicalDevice->vkd.CreateSwapchainKHR(device, &modifiedCreateInfo, pAllocator, pSwapchain);
+        // the application's pNext chain and queue family array don't outlive this call
+        pLogicalSwapchain->swapchainCreateInfo.pNext = nullptr;
+        if (pCreateInfo->imageSharingMode == VK_SHARING_MODE_CONCURRENT && pCreateInfo->pQueueFamilyIndices)
+        {
+            pLogicalSwapchain->queueFamilyIndices = std::vector<uint32_t>(
+                pCreateInfo->pQueueFamilyIndices, pCreateInfo->pQueueFamilyIndices + pCreateInfo->queueFamilyIndexCount);
+        }
+        pLogicalSwapchain->swapchainCreateInfo.pQueueFamilyIndices =
+            pLogicalSwapchain->queueFamilyIndices.empty() ? nullptr : pLogicalSwapchain->queueFamilyIndices.data();
+        pLogicalSwapchain->swapchainCreateInfo.queueFamilyIndexCount = pLogicalSwapchain->queueFamilyIndices.size();
+        pLogicalSwapchain->imageExtent                               = modifiedCreateInfo.imageExtent;
+        pLogicalSwapchain->format                                    = modifiedCreateInfo.imageFormat;
+        pLogicalSwapchain->mutableFormat                             = useMutableFormat;
+        pLogicalSwapchain->imageCount                                = 0;
 
         swapchainMap[*pSwapchain] = pLogicalSwapchain;
 
@@ -372,21 +722,20 @@ namespace vkPost
     }
 
     VKAPI_ATTR VkResult VKAPI_CALL vkPost_GetSwapchainImagesKHR(VkDevice       device,
-                                                                  VkSwapchainKHR swapchain,
-                                                                  uint32_t*      pCount,
-                                                                  VkImage*       pSwapchainImages)
+                                                                VkSwapchainKHR swapchain,
+                                                                uint32_t*      pCount,
+                                                                VkImage*       pSwapchainImages)
     {
         scoped_lock l(globalLock);
         Logger::trace("vkGetSwapchainImagesKHR " + std::to_string(*pCount));
 
-        LogicalDevice* pLogicalDevice = deviceMap[GetKey(device)].get();
+        LogicalDevice*    pLogicalDevice    = findDevice(GetKey(device));
+        LogicalSwapchain* pLogicalSwapchain = findSwapchain(swapchain);
 
-        if (pSwapchainImages == nullptr)
+        if (pSwapchainImages == nullptr || !pLogicalSwapchain)
         {
             return pLogicalDevice->vkd.GetSwapchainImagesKHR(device, swapchain, pCount, pSwapchainImages);
         }
-
-        LogicalSwapchain* pLogicalSwapchain = swapchainMap[swapchain].get();
 
         // If the images got already requested once, return them again instead of creating new images
         if (pLogicalSwapchain->fakeImages.size())
@@ -400,131 +749,25 @@ namespace vkPost
         pLogicalSwapchain->images.resize(pLogicalSwapchain->imageCount);
         pLogicalDevice->vkd.GetSwapchainImagesKHR(device, swapchain, &pLogicalSwapchain->imageCount, pLogicalSwapchain->images.data());
 
-        std::vector<std::string> effectStrings = pConfig->getOption<std::vector<std::string>>("effects", {"cas"});
-
-        // create 1 more set of images when we can't use the swapchain it self
-        uint32_t fakeImageCount = pLogicalSwapchain->imageCount * (effectStrings.size() + !pLogicalDevice->supportsMutableFormat);
-
-        pLogicalSwapchain->fakeImages =
-            createFakeSwapchainImages(pLogicalDevice, pLogicalSwapchain->swapchainCreateInfo, fakeImageCount, pLogicalSwapchain->fakeImageMemory);
+        // the images the application renders into
+        pLogicalSwapchain->fakeImages = createFakeSwapchainImages(
+            pLogicalDevice, pLogicalSwapchain->swapchainCreateInfo, pLogicalSwapchain->imageCount, pLogicalSwapchain->fakeImageMemory);
         Logger::debug("created fake swapchain images");
 
-        VkFormat unormFormat = convertToUNORM(pLogicalSwapchain->format);
-        VkFormat srgbFormat  = convertToSRGB(pLogicalSwapchain->format);
+        pLogicalSwapchain->semaphores     = createSemaphores(pLogicalDevice, pLogicalSwapchain->imageCount);
+        pLogicalSwapchain->fences         = createFences(pLogicalDevice, pLogicalSwapchain->imageCount, false);
+        pLogicalSwapchain->fenceSubmitted = std::vector<bool>(pLogicalSwapchain->imageCount, false);
+        Logger::debug("created semaphores and fences");
 
-        for (uint32_t i = 0; i < effectStrings.size(); i++)
-        {
-            Logger::debug("current effectString " + effectStrings[i]);
-            std::vector<VkImage> firstImages(pLogicalSwapchain->fakeImages.begin() + pLogicalSwapchain->imageCount * i,
-                                             pLogicalSwapchain->fakeImages.begin() + pLogicalSwapchain->imageCount * (i + 1));
-            Logger::debug(std::to_string(firstImages.size()) + " images in firstImages");
-            std::vector<VkImage> secondImages;
-            if (i == effectStrings.size() - 1)
-            {
-                secondImages = pLogicalDevice->supportsMutableFormat
-                                   ? pLogicalSwapchain->images
-                                   : std::vector<VkImage>(pLogicalSwapchain->fakeImages.end() - pLogicalSwapchain->imageCount,
-                                                          pLogicalSwapchain->fakeImages.end());
-                Logger::debug("using swapchain images as second images");
-            }
-            else
-            {
-                secondImages = std::vector<VkImage>(pLogicalSwapchain->fakeImages.begin() + pLogicalSwapchain->imageCount * (i + 1),
-                                                    pLogicalSwapchain->fakeImages.begin() + pLogicalSwapchain->imageCount * (i + 2));
-                Logger::debug("not using swapchain images as second images");
-            }
-            Logger::debug(std::to_string(secondImages.size()) + " images in secondImages");
-            if (effectStrings[i] == std::string("fxaa"))
-            {
-                pLogicalSwapchain->effects.push_back(std::shared_ptr<Effect>(
-                    new FxaaEffect(pLogicalDevice, srgbFormat, pLogicalSwapchain->imageExtent, firstImages, secondImages, pConfig.get())));
-                Logger::debug("created FxaaEffect");
-            }
-            else if (effectStrings[i] == std::string("cas"))
-            {
-                pLogicalSwapchain->effects.push_back(std::shared_ptr<Effect>(
-                    new CasEffect(pLogicalDevice, unormFormat, pLogicalSwapchain->imageExtent, firstImages, secondImages, pConfig.get())));
-                Logger::debug("created CasEffect");
-            }
-            else if (effectStrings[i] == std::string("deband"))
-            {
-                pLogicalSwapchain->effects.push_back(std::shared_ptr<Effect>(
-                    new DebandEffect(pLogicalDevice, unormFormat, pLogicalSwapchain->imageExtent, firstImages, secondImages, pConfig.get())));
-                Logger::debug("created DebandEffect");
-            }
-            else if (effectStrings[i] == std::string("smaa"))
-            {
-                pLogicalSwapchain->effects.push_back(std::shared_ptr<Effect>(
-                    new SmaaEffect(pLogicalDevice, unormFormat, pLogicalSwapchain->imageExtent, firstImages, secondImages, pConfig.get())));
-                Logger::debug("created SmaaEffect");
-            }
-            else if (effectStrings[i] == std::string("lut"))
-            {
-                pLogicalSwapchain->effects.push_back(std::shared_ptr<Effect>(
-                    new LutEffect(pLogicalDevice, unormFormat, pLogicalSwapchain->imageExtent, firstImages, secondImages, pConfig.get())));
-                Logger::debug("created LutEffect");
-            }
-            else if (effectStrings[i] == std::string("dls"))
-            {
-                pLogicalSwapchain->effects.push_back(std::shared_ptr<Effect>(
-                    new DlsEffect(pLogicalDevice, unormFormat, pLogicalSwapchain->imageExtent, firstImages, secondImages, pConfig.get())));
-                Logger::debug("created DlsEffect");
-            }
-            else
-            {
-                pLogicalSwapchain->effects.push_back(std::shared_ptr<Effect>(new ReshadeEffect(pLogicalDevice,
-                                                                                               pLogicalSwapchain->format,
-                                                                                               pLogicalSwapchain->imageExtent,
-                                                                                               firstImages,
-                                                                                               secondImages,
-                                                                                               pConfig.get(),
-                                                                                               effectStrings[i])));
-                Logger::debug("created ReshadeEffect");
-            }
-        }
+        buildEffectChain(pLogicalSwapchain);
 
-        if (!pLogicalDevice->supportsMutableFormat)
-        {
-            pLogicalSwapchain->effects.push_back(std::shared_ptr<Effect>(new TransferEffect(
-                pLogicalDevice,
-                pLogicalSwapchain->format,
-                pLogicalSwapchain->imageExtent,
-                std::vector<VkImage>(pLogicalSwapchain->fakeImages.end() - pLogicalSwapchain->imageCount, pLogicalSwapchain->fakeImages.end()),
-                pLogicalSwapchain->images,
-                pConfig.get())));
-        }
-
-        VkImageView depthImageView = pLogicalDevice->depthImageViews.size() ? pLogicalDevice->depthImageViews[0] : VK_NULL_HANDLE;
-        VkImage     depthImage     = pLogicalDevice->depthImageViews.size() ? pLogicalDevice->depthImages[0] : VK_NULL_HANDLE;
-        VkFormat    depthFormat    = pLogicalDevice->depthImageViews.size() ? pLogicalDevice->depthFormats[0] : VK_FORMAT_UNDEFINED;
-
-        Logger::debug("effect string count: " + std::to_string(effectStrings.size()));
-        Logger::debug("effect count: " + std::to_string(pLogicalSwapchain->effects.size()));
-
-        pLogicalSwapchain->commandBuffersEffect = allocateCommandBuffer(pLogicalDevice, pLogicalSwapchain->imageCount);
-        Logger::debug("allocated ComandBuffers " + std::to_string(pLogicalSwapchain->commandBuffersEffect.size()) + " for swapchain "
-                      + convertToString(swapchain));
-
-        writeCommandBuffers(
-            pLogicalDevice, pLogicalSwapchain->effects, depthImage, depthImageView, depthFormat, pLogicalSwapchain->commandBuffersEffect);
-        Logger::debug("wrote CommandBuffers");
-
-        pLogicalSwapchain->semaphores = createSemaphores(pLogicalDevice, pLogicalSwapchain->imageCount);
-        Logger::debug("created semaphores");
-        for (unsigned int i = 0; i < pLogicalSwapchain->imageCount; i++)
-        {
-            Logger::debug(std::to_string(i) + " written commandbuffer " + convertToString(pLogicalSwapchain->commandBuffersEffect[i]));
-        }
-        Logger::trace("vkGetSwapchainImagesKHR");
-
-        pLogicalSwapchain->defaultTransfer = std::shared_ptr<Effect>(new TransferEffect(
-            pLogicalDevice,
-            pLogicalSwapchain->format,
-            pLogicalSwapchain->imageExtent,
-            std::vector<VkImage>(pLogicalSwapchain->fakeImages.begin(), pLogicalSwapchain->fakeImages.begin() + pLogicalSwapchain->imageCount),
-            pLogicalSwapchain->images,
-            pConfig.get()));
-
+        // used while effects are toggled off
+        pLogicalSwapchain->defaultTransfer        = std::make_shared<TransferEffect>(pLogicalDevice,
+                                                                              pLogicalSwapchain->format,
+                                                                              pLogicalSwapchain->imageExtent,
+                                                                              pLogicalSwapchain->fakeImages,
+                                                                              pLogicalSwapchain->images,
+                                                                              pConfig.get());
         pLogicalSwapchain->commandBuffersNoEffect = allocateCommandBuffer(pLogicalDevice, pLogicalSwapchain->imageCount);
 
         writeCommandBuffers(pLogicalDevice,
@@ -534,81 +777,160 @@ namespace vkPost
                             VK_FORMAT_UNDEFINED,
                             pLogicalSwapchain->commandBuffersNoEffect);
 
-        for (unsigned int i = 0; i < pLogicalSwapchain->imageCount; i++)
-        {
-            Logger::debug(std::to_string(i) + " written commandbuffer " + convertToString(pLogicalSwapchain->commandBuffersNoEffect[i]));
-        }
+        Logger::trace("vkGetSwapchainImagesKHR done");
 
         *pCount = std::min<uint32_t>(*pCount, pLogicalSwapchain->imageCount);
         std::memcpy(pSwapchainImages, pLogicalSwapchain->fakeImages.data(), sizeof(VkImage) * (*pCount));
         return *pCount < pLogicalSwapchain->imageCount ? VK_INCOMPLETE : VK_SUCCESS;
     }
 
-    VKAPI_ATTR VkResult VKAPI_CALL vkPost_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
+    // Toggle key, reload key and reload on config change. Runs at the start of every present.
+    void handleRuntimeControl(LogicalDevice* pLogicalDevice, VkQueue queue)
     {
-        scoped_lock l(globalLock);
-
-        static uint32_t keySymbol = convertToKeySym(pConfig->getOption<std::string>("toggleKey", "Home"));
-
-        static bool pressed       = false;
-        static bool presentEffect = pConfig->getOption<bool>("enableOnLaunch", true);
-
-        if (isKeyPressed(keySymbol))
+        if (!control.initialized)
         {
-            if (!pressed)
+            control.initialized    = true;
+            control.effectsEnabled = pConfig->getOption<bool>("enableOnLaunch", true);
+            control.applyConfig(pConfig.get());
+            control.lastConfigCheckNs = nowNs();
+        }
+
+        control.keyboard.update();
+
+        bool toggleDown = control.keyboard.isPressed(control.toggleKey);
+        if (toggleDown && !control.toggleHeld)
+        {
+            control.effectsEnabled = !control.effectsEnabled;
+            Logger::info(control.effectsEnabled ? "effects enabled" : "effects disabled");
+        }
+        control.toggleHeld = toggleDown;
+
+        bool reloadDown = control.keyboard.isPressed(control.reloadKey);
+        bool reload     = reloadDown && !control.reloadHeld;
+        control.reloadHeld = reloadDown;
+
+        if (!reload && control.autoReload)
+        {
+            uint64_t now = nowNs();
+            // checking the file costs a stat() call, twice a second is plenty
+            if (now - control.lastConfigCheckNs > 500000000)
             {
-                presentEffect = !presentEffect;
-                pressed       = true;
+                control.lastConfigCheckNs = now;
+                if (pConfig->fileChanged())
+                {
+                    Logger::info("config file changed");
+                    reload = true;
+                }
             }
         }
-        else
+
+        if (reload)
         {
-            pressed = false;
+            reloadConfig(pLogicalDevice, queue);
+        }
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
+    {
+        std::unique_lock<std::mutex> lock(globalLock);
+
+        LogicalDevice* pLogicalDevice = findDevice(GetKey(queue));
+
+        // the swapchains of this present that we manage
+        std::vector<LogicalSwapchain*> logicalSwapchains;
+        std::vector<uint32_t>          imageIndices;
+        for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++)
+        {
+            LogicalSwapchain* pLogicalSwapchain = findSwapchain(pPresentInfo->pSwapchains[i]);
+            if (pLogicalSwapchain && pLogicalSwapchain->imageCount > 0)
+            {
+                logicalSwapchains.push_back(pLogicalSwapchain);
+                imageIndices.push_back(pPresentInfo->pImageIndices[i]);
+            }
         }
 
-        LogicalDevice* pLogicalDevice = deviceMap[GetKey(queue)].get();
-
-        std::vector<VkSemaphore> presentSemaphores;
-        presentSemaphores.reserve(pPresentInfo->swapchainCount);
-
-        std::vector<VkPipelineStageFlags> waitStages(pPresentInfo->waitSemaphoreCount, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-
-        for (unsigned int i = 0; i < (*pPresentInfo).swapchainCount; i++)
+        if (logicalSwapchains.empty())
         {
-            uint32_t          index             = (*pPresentInfo).pImageIndices[i];
-            VkSwapchainKHR    swapchain         = (*pPresentInfo).pSwapchains[i];
-            LogicalSwapchain* pLogicalSwapchain = swapchainMap[swapchain].get();
+            lock.unlock();
+            return pLogicalDevice->vkd.QueuePresentKHR(queue, pPresentInfo);
+        }
+
+        handleRuntimeControl(pLogicalDevice, queue);
+
+        // Submit on the queue the application presents on whenever our command buffers are allowed to run there.
+        // The application synchronizes access to that queue for this call, a different queue could be in use by another thread.
+        VkQueue submitQueue = pLogicalDevice->queue;
+        auto    queueFamily = pLogicalDevice->queueFamilies.find(queue);
+        if (queueFamily != pLogicalDevice->queueFamilies.end() && queueFamily->second == pLogicalDevice->queueFamilyIndex)
+        {
+            submitQueue = queue;
+        }
+
+        std::vector<VkCommandBuffer> commandBuffers;
+        std::vector<VkSemaphore>     presentSemaphores;
+        std::vector<VkFence>         fences;
+        for (size_t i = 0; i < logicalSwapchains.size(); i++)
+        {
+            LogicalSwapchain* pLogicalSwapchain = logicalSwapchains[i];
+            uint32_t          index             = imageIndices[i];
 
             for (auto& effect : pLogicalSwapchain->effects)
             {
                 effect->updateEffect();
             }
 
-            VkSubmitInfo submitInfo;
-            submitInfo.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-            submitInfo.pNext              = nullptr;
-            submitInfo.waitSemaphoreCount = i == 0 ? pPresentInfo->waitSemaphoreCount : 0;
-            submitInfo.pWaitSemaphores    = i == 0 ? pPresentInfo->pWaitSemaphores : nullptr;
-            submitInfo.pWaitDstStageMask  = i == 0 ? waitStages.data() : nullptr;
-            submitInfo.commandBufferCount = 1;
-            submitInfo.pCommandBuffers =
-                presentEffect ? &(pLogicalSwapchain->commandBuffersEffect[index]) : &(pLogicalSwapchain->commandBuffersNoEffect[index]);
-            submitInfo.signalSemaphoreCount = 1;
-            submitInfo.pSignalSemaphores    = &(pLogicalSwapchain->semaphores[index]);
-
-            presentSemaphores.push_back(pLogicalSwapchain->semaphores[index]);
-
-            VkResult vr = pLogicalDevice->vkd.QueueSubmit(pLogicalDevice->queue, 1, &submitInfo, VK_NULL_HANDLE);
-
-            if (vr != VK_SUCCESS)
+            // usually already signaled: the presentation engine released the image, so our last submission for it is done
+            if (pLogicalSwapchain->fenceSubmitted[index])
             {
-                return vr;
+                VkResult result =
+                    pLogicalDevice->vkd.WaitForFences(pLogicalDevice->device, 1, &pLogicalSwapchain->fences[index], VK_TRUE, UINT64_MAX);
+                ASSERT_VULKAN(result);
             }
+            pLogicalDevice->vkd.ResetFences(pLogicalDevice->device, 1, &pLogicalSwapchain->fences[index]);
+            pLogicalSwapchain->fenceSubmitted[index] = true;
+
+            commandBuffers.push_back(control.effectsEnabled ? pLogicalSwapchain->commandBuffersEffect[index]
+                                                            : pLogicalSwapchain->commandBuffersNoEffect[index]);
+            presentSemaphores.push_back(pLogicalSwapchain->semaphores[index]);
+            fences.push_back(pLogicalSwapchain->fences[index]);
+        }
+
+        // One batch for all swapchains: all of them have to wait for the application's semaphores
+        std::vector<VkPipelineStageFlags> waitStages(pPresentInfo->waitSemaphoreCount, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+
+        VkSubmitInfo submitInfo;
+        submitInfo.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submitInfo.pNext                = nullptr;
+        submitInfo.waitSemaphoreCount   = pPresentInfo->waitSemaphoreCount;
+        submitInfo.pWaitSemaphores      = pPresentInfo->pWaitSemaphores;
+        submitInfo.pWaitDstStageMask    = waitStages.data();
+        submitInfo.commandBufferCount   = commandBuffers.size();
+        submitInfo.pCommandBuffers      = commandBuffers.data();
+        submitInfo.signalSemaphoreCount = presentSemaphores.size();
+        submitInfo.pSignalSemaphores    = presentSemaphores.data();
+
+        VkResult vr = pLogicalDevice->vkd.QueueSubmit(submitQueue, 1, &submitInfo, fences[0]);
+        // a submission without batches signals its fence once all previous work on the queue is done
+        for (size_t i = 1; i < fences.size() && vr == VK_SUCCESS; i++)
+        {
+            vr = pLogicalDevice->vkd.QueueSubmit(submitQueue, 0, nullptr, fences[i]);
+        }
+
+        if (vr != VK_SUCCESS)
+        {
+            for (size_t i = 0; i < logicalSwapchains.size(); i++)
+            {
+                logicalSwapchains[i]->fenceSubmitted[imageIndices[i]] = false;
+            }
+            return vr;
         }
 
         VkPresentInfoKHR presentInfo   = *pPresentInfo;
         presentInfo.waitSemaphoreCount = presentSemaphores.size();
         presentInfo.pWaitSemaphores    = presentSemaphores.data();
+
+        // vkQueuePresentKHR can block for a long time with vsync, don't keep other threads waiting meanwhile
+        lock.unlock();
 
         return pLogicalDevice->vkd.QueuePresentKHR(queue, &presentInfo);
     }
@@ -622,36 +944,56 @@ namespace vkPost
         // we need to delete the infos of the oldswapchain
 
         Logger::trace("vkDestroySwapchainKHR " + convertToString(swapchain));
-        swapchainMap[swapchain]->destroy();
-        swapchainMap.erase(swapchain);
-        LogicalDevice* pLogicalDevice = deviceMap[GetKey(device)].get();
+        LogicalSwapchain* pLogicalSwapchain = findSwapchain(swapchain);
+        if (pLogicalSwapchain)
+        {
+            pLogicalSwapchain->destroy();
+            swapchainMap.erase(swapchain);
+        }
+        LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
 
         pLogicalDevice->vkd.DestroySwapchainKHR(device, swapchain, pAllocator);
     }
 
+    // Re-records the effect command buffers of every swapchain of the device after the depth image changed
+    void updateDepthForSwapchains(LogicalDevice* pLogicalDevice)
+    {
+        for (auto& it : swapchainMap)
+        {
+            LogicalSwapchain* pLogicalSwapchain = it.second.get();
+            if (pLogicalSwapchain->pLogicalDevice == pLogicalDevice && pLogicalSwapchain->commandBuffersEffect.size())
+            {
+                // the command buffers could still be executing, they must not be freed before they are done
+                pLogicalSwapchain->waitForSubmissions();
+                recordEffectCommandBuffers(pLogicalSwapchain);
+                Logger::debug("updated depth for swapchain " + convertToString(it.first));
+            }
+        }
+    }
+
     VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateImage(VkDevice                     device,
-                                                        const VkImageCreateInfo*     pCreateInfo,
-                                                        const VkAllocationCallbacks* pAllocator,
-                                                        VkImage*                     pImage)
+                                                      const VkImageCreateInfo*     pCreateInfo,
+                                                      const VkAllocationCallbacks* pAllocator,
+                                                      VkImage*                     pImage)
     {
         scoped_lock l(globalLock);
 
-        LogicalDevice* pLogicalDevice = deviceMap[GetKey(device)].get();
+        LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
         if (isDepthFormat(pCreateInfo->format) && pCreateInfo->samples == VK_SAMPLE_COUNT_1_BIT
             && ((pCreateInfo->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) == VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT))
         {
             Logger::debug("detected depth image with format: " + convertToString(pCreateInfo->format));
             Logger::debug(std::to_string(pCreateInfo->extent.width) + "x" + std::to_string(pCreateInfo->extent.height));
-            Logger::debug(
-                std::to_string((pCreateInfo->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) == VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT));
 
             VkImageCreateInfo modifiedCreateInfo = *pCreateInfo;
             modifiedCreateInfo.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
             VkResult result = pLogicalDevice->vkd.CreateImage(device, &modifiedCreateInfo, pAllocator, pImage);
-            if (pCreateInfo->extent.width == currentSwapchainExtent.width) {
-            Logger::debug("depth image matches swapchain width of " + std::to_string(pCreateInfo->extent.width) + ", adding to depth image list");
-            pLogicalDevice->depthImages.push_back(*pImage);
-            pLogicalDevice->depthFormats.push_back(pCreateInfo->format);
+            if (result == VK_SUCCESS && pCreateInfo->extent.width == currentSwapchainExtent.width
+                && pCreateInfo->extent.height == currentSwapchainExtent.height)
+            {
+                Logger::debug("depth image matches the swapchain size, adding to depth image list");
+                pLogicalDevice->depthImages.push_back(*pImage);
+                pLogicalDevice->depthFormats.push_back(pCreateInfo->format);
             }
 
             return result;
@@ -666,20 +1008,16 @@ namespace vkPost
     {
         scoped_lock l(globalLock);
 
-        LogicalDevice* pLogicalDevice = deviceMap[GetKey(device)].get();
+        LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
 
         VkResult result = pLogicalDevice->vkd.BindImageMemory(device, image, memory, memoryOffset);
         // TODO what if the application creates more than one image before binding memory?
-        if (pLogicalDevice->depthImages.size() && image == pLogicalDevice->depthImages.back())
+        if (result == VK_SUCCESS && pLogicalDevice->depthImages.size() && image == pLogicalDevice->depthImages.back()
+            && pLogicalDevice->depthImageViews.size() < pLogicalDevice->depthImages.size())
         {
             Logger::debug("before creating depth image view");
-            VkImageView depthImageView = createImageViews(pLogicalDevice,
-                                                          pLogicalDevice->depthFormats[pLogicalDevice->depthImages.size() - 1],
-                                                          {image},
-                                                          VK_IMAGE_VIEW_TYPE_2D,
-                                                          VK_IMAGE_ASPECT_DEPTH_BIT)[0];
-
-            VkFormat depthFormat = pLogicalDevice->depthFormats[pLogicalDevice->depthImages.size() - 1];
+            VkFormat    depthFormat    = pLogicalDevice->depthFormats[pLogicalDevice->depthImages.size() - 1];
+            VkImageView depthImageView = createImageViews(pLogicalDevice, depthFormat, {image}, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT)[0];
 
             Logger::debug("created depth image view");
             pLogicalDevice->depthImageViews.push_back(depthImageView);
@@ -688,27 +1026,7 @@ namespace vkPost
                 return result;
             }
 
-            for (auto& it : swapchainMap)
-            {
-                LogicalSwapchain* pLogicalSwapchain = it.second.get();
-                if (pLogicalSwapchain->pLogicalDevice == pLogicalDevice)
-                {
-                    if (pLogicalSwapchain->commandBuffersEffect.size())
-                    {
-                        pLogicalDevice->vkd.FreeCommandBuffers(pLogicalDevice->device,
-                                                               pLogicalDevice->commandPool,
-                                                               pLogicalSwapchain->commandBuffersEffect.size(),
-                                                               pLogicalSwapchain->commandBuffersEffect.data());
-                        pLogicalSwapchain->commandBuffersEffect.clear();
-                        pLogicalSwapchain->commandBuffersEffect = allocateCommandBuffer(pLogicalDevice, pLogicalSwapchain->imageCount);
-                        Logger::debug("allocated CommandBuffers for swapchain " + convertToString(it.first));
-
-                        writeCommandBuffers(
-                            pLogicalDevice, pLogicalSwapchain->effects, image, depthImageView, depthFormat, pLogicalSwapchain->commandBuffersEffect);
-                        Logger::debug("wrote CommandBuffers");
-                    }
-                }
-            }
+            updateDepthForSwapchains(pLogicalDevice);
         }
         return result;
     }
@@ -720,49 +1038,35 @@ namespace vkPost
 
         scoped_lock l(globalLock);
 
-        LogicalDevice* pLogicalDevice = deviceMap[GetKey(device)].get();
+        LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
 
         for (uint32_t i = 0; i < pLogicalDevice->depthImages.size(); i++)
         {
             if (pLogicalDevice->depthImages[i] == image)
             {
+                // the effect command buffers may reference the image, wait for them and stop using it first
+                if (i < pLogicalDevice->depthImageViews.size())
+                {
+                    for (auto& it : swapchainMap)
+                    {
+                        if (it.second->pLogicalDevice == pLogicalDevice)
+                        {
+                            it.second->waitForSubmissions();
+                        }
+                    }
+                }
+
                 pLogicalDevice->depthImages.erase(pLogicalDevice->depthImages.begin() + i);
                 // TODO what if a image gets destroyed before binding memory?
-                if (pLogicalDevice->depthImageViews.size() - 1 >= i)
+                if (i < pLogicalDevice->depthImageViews.size())
                 {
                     pLogicalDevice->vkd.DestroyImageView(pLogicalDevice->device, pLogicalDevice->depthImageViews[i], nullptr);
                     pLogicalDevice->depthImageViews.erase(pLogicalDevice->depthImageViews.begin() + i);
                 }
                 pLogicalDevice->depthFormats.erase(pLogicalDevice->depthFormats.begin() + i);
 
-                VkImageView depthImageView = pLogicalDevice->depthImageViews.size() ? pLogicalDevice->depthImageViews[0] : VK_NULL_HANDLE;
-                VkImage     depthImage     = pLogicalDevice->depthImageViews.size() ? pLogicalDevice->depthImages[0] : VK_NULL_HANDLE;
-                VkFormat    depthFormat    = pLogicalDevice->depthImageViews.size() ? pLogicalDevice->depthFormats[0] : VK_FORMAT_UNDEFINED;
-                for (auto& it : swapchainMap)
-                {
-                    LogicalSwapchain* pLogicalSwapchain = it.second.get();
-                    if (pLogicalSwapchain->pLogicalDevice == pLogicalDevice)
-                    {
-                        if (pLogicalSwapchain->commandBuffersEffect.size())
-                        {
-                            pLogicalDevice->vkd.FreeCommandBuffers(pLogicalDevice->device,
-                                                                   pLogicalDevice->commandPool,
-                                                                   pLogicalSwapchain->commandBuffersEffect.size(),
-                                                                   pLogicalSwapchain->commandBuffersEffect.data());
-                            pLogicalSwapchain->commandBuffersEffect.clear();
-                            pLogicalSwapchain->commandBuffersEffect = allocateCommandBuffer(pLogicalDevice, pLogicalSwapchain->imageCount);
-                            Logger::debug("allocated CommandBuffers for swapchain " + convertToString(it.first));
-
-                            writeCommandBuffers(pLogicalDevice,
-                                                pLogicalSwapchain->effects,
-                                                depthImage,
-                                                depthImageView,
-                                                depthFormat,
-                                                pLogicalSwapchain->commandBuffersEffect);
-                            Logger::debug("wrote CommandBuffers");
-                        }
-                    }
-                }
+                updateDepthForSwapchains(pLogicalDevice);
+                break;
             }
         }
 
@@ -774,30 +1078,39 @@ namespace vkPost
 
     VkResult VKAPI_CALL vkPost_EnumerateInstanceLayerProperties(uint32_t* pPropertyCount, VkLayerProperties* pProperties)
     {
-        if (pPropertyCount)
-            *pPropertyCount = 1;
-
-        if (pProperties)
+        if (pProperties == nullptr)
         {
-            std::strcpy(pProperties->layerName, VKPOST_NAME);
-            std::strcpy(pProperties->description, "a post processing layer");
-            pProperties->implementationVersion = 1;
-            pProperties->specVersion           = VK_MAKE_VERSION(1, 2, 0);
+            if (pPropertyCount)
+                *pPropertyCount = 1;
+            return VK_SUCCESS;
         }
+
+        if (!pPropertyCount || *pPropertyCount < 1)
+        {
+            if (pPropertyCount)
+                *pPropertyCount = 0;
+            return VK_INCOMPLETE;
+        }
+
+        *pPropertyCount = 1;
+        std::strcpy(pProperties->layerName, VKPOST_NAME);
+        std::strcpy(pProperties->description, "A Post Processing Layer");
+        pProperties->implementationVersion = 1;
+        pProperties->specVersion           = VK_MAKE_VERSION(1, 2, 0);
 
         return VK_SUCCESS;
     }
 
     VkResult VKAPI_CALL vkPost_EnumerateDeviceLayerProperties(VkPhysicalDevice   physicalDevice,
-                                                                uint32_t*          pPropertyCount,
-                                                                VkLayerProperties* pProperties)
+                                                              uint32_t*          pPropertyCount,
+                                                              VkLayerProperties* pProperties)
     {
         return vkPost_EnumerateInstanceLayerProperties(pPropertyCount, pProperties);
     }
 
     VkResult VKAPI_CALL vkPost_EnumerateInstanceExtensionProperties(const char*            pLayerName,
-                                                                      uint32_t*              pPropertyCount,
-                                                                      VkExtensionProperties* pProperties)
+                                                                    uint32_t*              pPropertyCount,
+                                                                    VkExtensionProperties* pProperties)
     {
         if (pLayerName == NULL || std::strcmp(pLayerName, VKPOST_NAME))
         {
@@ -813,15 +1126,17 @@ namespace vkPost
     }
 
     VkResult VKAPI_CALL vkPost_EnumerateDeviceExtensionProperties(VkPhysicalDevice       physicalDevice,
-                                                                    const char*            pLayerName,
-                                                                    uint32_t*              pPropertyCount,
-                                                                    VkExtensionProperties* pProperties)
+                                                                  const char*            pLayerName,
+                                                                  uint32_t*              pPropertyCount,
+                                                                  VkExtensionProperties* pProperties)
     {
         // pass through any queries that aren't to us
         if (pLayerName == NULL || std::strcmp(pLayerName, VKPOST_NAME))
         {
             if (physicalDevice == VK_NULL_HANDLE)
             {
+                if (pPropertyCount)
+                    *pPropertyCount = 0;
                 return VK_SUCCESS;
             }
 
@@ -875,7 +1190,7 @@ extern "C"
     GETPROCADDR(QueuePresentKHR); \
     GETPROCADDR(DestroySwapchainKHR); \
 \
-    if (vkPost::pConfig->getOption<std::string>("depthCapture", "off") == "on") \
+    if (vkPost::depthCaptureEnabled) \
     { \
         GETPROCADDR(CreateImage); \
         GETPROCADDR(DestroyImage); \
@@ -884,31 +1199,37 @@ extern "C"
 
     VK_POST_EXPORT PFN_vkVoidFunction VKAPI_CALL vkPost_GetDeviceProcAddr(VkDevice device, const char* pName)
     {
-        if (vkPost::pConfig == nullptr)
-        {
-            vkPost::pConfig = std::shared_ptr<vkPost::Config>(new vkPost::Config());
-        }
+        vkPost::initConfig();
 
         INTERCEPT_CALLS
 
+        if (device == VK_NULL_HANDLE)
         {
-            vkPost::scoped_lock l(vkPost::globalLock);
-            return vkPost::deviceMap[vkPost::GetKey(device)]->vkd.GetDeviceProcAddr(device, pName);
+            return nullptr;
+        }
+
+        {
+            vkPost::scoped_lock    l(vkPost::globalLock);
+            vkPost::LogicalDevice* pLogicalDevice = vkPost::findDevice(vkPost::GetKey(device));
+            return pLogicalDevice ? pLogicalDevice->vkd.GetDeviceProcAddr(device, pName) : nullptr;
         }
     }
 
     VK_POST_EXPORT PFN_vkVoidFunction VKAPI_CALL vkPost_GetInstanceProcAddr(VkInstance instance, const char* pName)
     {
-        if (vkPost::pConfig == nullptr)
-        {
-            vkPost::pConfig = std::shared_ptr<vkPost::Config>(new vkPost::Config());
-        }
+        vkPost::initConfig();
 
         INTERCEPT_CALLS
 
+        if (instance == VK_NULL_HANDLE)
+        {
+            return nullptr;
+        }
+
         {
             vkPost::scoped_lock l(vkPost::globalLock);
-            return vkPost::instanceDispatchMap[vkPost::GetKey(instance)].GetInstanceProcAddr(instance, pName);
+            auto                it = vkPost::instanceDispatchMap.find(vkPost::GetKey(instance));
+            return it != vkPost::instanceDispatchMap.end() ? it->second.GetInstanceProcAddr(instance, pName) : nullptr;
         }
     }
 

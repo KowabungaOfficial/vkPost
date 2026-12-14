@@ -5,6 +5,7 @@
 #include <string>
 #include <iostream>
 #include <vector>
+#include <unordered_map>
 
 #include "vulkan_include.hpp"
 #include "vkdispatch.hpp"
@@ -18,8 +19,10 @@ namespace vkPost
         VkDevice                 device;
         VkPhysicalDevice         physicalDevice;
         VkInstance               instance;
-        VkQueue                  queue;
-        uint32_t                 queueFamilyIndex;
+        VkQueue                  queue;            // a graphics queue of the device, used if nothing better is known
+        uint32_t                 queueFamilyIndex; // family of queue and commandPool
+        VkQueue                  uploadQueue;      // queue for one-off uploads, the present queue while inside vkQueuePresentKHR
+        std::unordered_map<VkQueue, uint32_t> queueFamilies; // every queue the application created, to its family
         VkCommandPool            commandPool;
         bool                     supportsMutableFormat;
         std::vector<VkImage>     depthImages;

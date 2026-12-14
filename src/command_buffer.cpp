@@ -57,7 +57,7 @@ namespace vkPost
             memoryBarrier.image               = depthImage;
             memoryBarrier.oldLayout           = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             memoryBarrier.newLayout           = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            memoryBarrier.srcAccessMask       = 0;
+            memoryBarrier.srcAccessMask       = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
             memoryBarrier.dstAccessMask       = VK_ACCESS_SHADER_READ_BIT;
             memoryBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             memoryBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -70,9 +70,10 @@ namespace vkPost
 
             if (depthImageView)
             {
+                // wait for the game's depth writes before reading the depth buffer
                 pLogicalDevice->vkd.CmdPipelineBarrier(commandBuffers[i],
-                                                       VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                                                       VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                                       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                                                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                                        0,
                                                        0,
                                                        nullptr,
@@ -90,12 +91,14 @@ namespace vkPost
 
             memoryBarrier.oldLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             memoryBarrier.newLayout     = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-            memoryBarrier.dstAccessMask = 0;
+            memoryBarrier.srcAccessMask = 0; // write after read only needs an execution dependency
+            memoryBarrier.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
             if (depthImageView)
             {
+                // the layout transition back must not start while the effects still sample the depth buffer
                 pLogicalDevice->vkd.CmdPipelineBarrier(commandBuffers[i],
-                                                       VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                                                       VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                                       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                                                        0,
                                                        0,
                                                        nullptr,
@@ -120,9 +123,42 @@ namespace vkPost
 
         for (uint32_t i = 0; i < count; i++)
         {
-            pLogicalDevice->vkd.CreateSemaphore(pLogicalDevice->device, &info, nullptr, &semaphores[i]);
+            VkResult result = pLogicalDevice->vkd.CreateSemaphore(pLogicalDevice->device, &info, nullptr, &semaphores[i]);
+            ASSERT_VULKAN(result);
         }
         return semaphores;
+    }
+
+    std::vector<VkFence> createFences(LogicalDevice* pLogicalDevice, uint32_t count, bool signaled)
+    {
+        std::vector<VkFence> fences(count);
+        VkFenceCreateInfo    info;
+        info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        info.pNext = nullptr;
+        info.flags = signaled ? VK_FENCE_CREATE_SIGNALED_BIT : 0;
+
+        for (uint32_t i = 0; i < count; i++)
+        {
+            VkResult result = pLogicalDevice->vkd.CreateFence(pLogicalDevice->device, &info, nullptr, &fences[i]);
+            ASSERT_VULKAN(result);
+        }
+        return fences;
+    }
+
+    void submitAndWait(LogicalDevice* pLogicalDevice, const VkSubmitInfo& submitInfo)
+    {
+        VkFence fence = createFences(pLogicalDevice, 1, false)[0];
+
+        VkQueue  queue  = pLogicalDevice->uploadQueue ? pLogicalDevice->uploadQueue : pLogicalDevice->queue;
+        VkResult result = pLogicalDevice->vkd.QueueSubmit(queue, 1, &submitInfo, fence);
+        ASSERT_VULKAN(result);
+        if (result == VK_SUCCESS)
+        {
+            result = pLogicalDevice->vkd.WaitForFences(pLogicalDevice->device, 1, &fence, VK_TRUE, UINT64_MAX);
+            ASSERT_VULKAN(result);
+        }
+
+        pLogicalDevice->vkd.DestroyFence(pLogicalDevice->device, fence, nullptr);
     }
 
 } // namespace vkPost

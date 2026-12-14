@@ -9,6 +9,10 @@ namespace vkPost
 #include "cas.frag.h"
     };
 
+    const std::vector<uint32_t> color_frag = {
+#include "color.frag.h"
+    };
+
     const std::vector<uint32_t> deband_frag = {
 #include "deband.frag.h"
     };
