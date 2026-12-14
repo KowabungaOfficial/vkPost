@@ -1,29 +1,49 @@
-# <img style="width: 50px; height: 50px;" src="https://github.com/KowabungaOfficial/vkPost/blob/main/misc/vkPostLogo.svg">vkPost
-vkPost is a Vulkan post processing layer to enhance the visuals of games.
+# <img style="width: 50px; height: 50px;" src="misc/vkPostLogo.svg">vkPost
+vkPost is a Vulkan post processing layer to enhance the visuals of games. It works with native Vulkan games and with DirectX games through DXVK and VKD3D-Proton (Proton, Wine, Lutris, Heroic).
 
-Currently, the built in effects are:
-- Contrast Adaptive Sharpening
-- Denoised Luma Sharpening
-- Fast Approximate Anti-Aliasing
-- Enhanced Subpixel Morphological Anti-Aliasing
-- 3D Color LookUp Table
+Built in effects:
+- Contrast Adaptive Sharpening (`cas`)
+- Denoised Luma Sharpening (`dls`)
+- Fast Approximate Anti-Aliasing (`fxaa`)
+- Enhanced Subpixel Morphological Anti-Aliasing (`smaa`), with luma, color or depth edge detection
+- 3D Color LookUp Table (`lut`), `.cube` and `.png`
+- Debanding (`deband`)
+- Color correction (`color`): brightness, contrast, gamma, saturation, vibrance and temperature
+
+Plus [ReShade FX shaders](#reshade-fx-shaders).
 
 ---------------------------------------------------------
 
-## <img style="width: 18px; height: 18px;" src="https://github.com/KowabungaOfficial/vkPost/blob/main/misc/vkPostRightArrow.svg"> Disclaimer
-This project was originally created by [DadSchoorse](https://github.com/DadSchoorse/).
+## <img style="width: 18px; height: 18px;" src="misc/vkPostRightArrow.svg"> Disclaimer
+This project was originally created by [DadSchoorse](https://github.com/DadSchoorse/) as vkBasalt.
 
 vkPost is a continuation of where vkBasalt left off.
 
+### What vkPost does better than vkBasalt
+
+| | vkBasalt | vkPost |
+|---|---|---|
+| Change settings while the game runs | Restart the game | Save the config, effects reload instantly |
+| A missing shader, texture or LUT, or a typo in `effects` | Game crashes | The effect is skipped with a clear error, the game keeps running |
+| `reshadeIncludePath` not set | Game aborts | Includes and textures are found next to the shader |
+| SMAA edge detection | luma, color | luma, color, **depth** (doesn't touch the UI) |
+| Color correction without ReShade | No | `color` effect |
+| Key bindings | One key | Key combinations, e.g. `Control_L+F12`, and a reload key |
+| Steam Deck / distros without a package | Build it yourself | [`install.sh`](#-steam-deck-and-other-distros), no root needed |
+| Existing `vkBasalt.conf` (e.g. from GOverlay) | | Used automatically if there is no `vkPost.conf` |
+| Validation | | Tested in CI with the Vulkan validation and synchronization validation layers |
+
+vkPost also fixes Vulkan synchronization bugs inherited from vkBasalt (depth buffer, multiple swapchains, ReShade passes and mipmaps), no longer blocks other game threads while waiting for vsync, and submits its work on the game's own present queue.
+
 ---------------------------------------------------------
 
-## <img style="width: 18px; height: 18px;" src="https://github.com/KowabungaOfficial/vkPost/blob/main/misc/vkPostRightArrow.svg"> How To Install
-
-### <img style="width: 30px; height: 30px;" src="https://github.com/KowabungaOfficial/vkPost/blob/main/misc/ArchLinuxLogo.svg"> Arch/Arch Based Distros:
-*It is recommended to install both the 32-bit and 64-bit versions*
+## <img style="width: 18px; height: 18px;" src="misc/vkPostRightArrow.svg"> How To Install
 
 > [!IMPORTANT]
-> Download [vkPost.conf](https://github.com/KowabungaOfficial/vkPost/releases/download/v0.4.6/vkPost.conf) and place it in any of these [locations](https://github.com/KowabungaOfficial/vkPost/tree/main#-configure).
+> Get the default config [vkPost.conf](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) and place it in any of these [locations](#-configure). The Steam Deck installer does this for you.
+
+### <img style="width: 30px; height: 30px;" src="misc/ArchLinuxLogo.svg"> Arch/Arch Based Distros:
+*It is recommended to install both the 32-bit and 64-bit versions*
 
 #### AUR
 Both the [64-bit](https://aur.archlinux.org/packages/vkpost) and [32-bit](https://aur.archlinux.org/packages/lib32-vkpost) versions can be installed via the [AUR](https://aur.archlinux.org/packages/vkpost)
@@ -34,12 +54,11 @@ yay -S vkpost
 ```
 
 32bit Version:
-```
+```sh
 yay -S lib32-vkpost
 ```
 
-Don't forget to copy the [default config](https://github.com/KowabungaOfficial/vkPost/releases/download/v0.4.6/vkPost.conf) to [here](https://github.com/KowabungaOfficial/vkPost/tree/main#-configure).
-
+Don't forget to copy the [default config](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) to [here](#-configure).
 
 #### Pacman from binary
 64bit Version:
@@ -54,13 +73,27 @@ wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.4.6/lib32-
 sudo pacman -U lib32-vkpost-0.4.6-2-x86_64.pkg.tar.zst
 ```
 
-### Other Linux Distros Coming Soon (Need others who can publish to different distros):
+### <img style="width: 30px; height: 30px;" src="misc/SteamLogo.svg"> Steam Deck And Other Distros
+The installer puts vkPost into your home folder (`~/.local`), for both 32 and 64-bit games. It needs no root and survives SteamOS updates.
+
+On the Steam Deck switch to Desktop Mode, open Konsole and run:
+```sh
+curl -fsSL https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/install.sh | bash
+```
+Or download `vkPost-<version>-linux.tar.gz` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases), extract it and run `./install.sh`.
+
+Then add `ENABLE_VKPOST=1 %command%` to the launch options of a game (see [Steam](#-steam) below). The config is in `~/.config/vkPost/vkPost.conf`.
+
+To remove it again: `./install.sh --uninstall` (your config is kept).
+
+### Other Distros
+Build it [from source](#-building-from-source-and-debugging) or use the installer above. Packagers for other distributions are very welcome.
 
 ---------------------------------------------------------
 
-## <img style="width: 18px; height: 18px;" src="https://github.com/KowabungaOfficial/vkPost/blob/main/misc/vkPostRightArrow.svg"> How To Enable
+## <img style="width: 18px; height: 18px;" src="misc/vkPostRightArrow.svg"> How To Enable
 
-### <img style="width: 30px; height: 30px;" src="https://github.com/KowabungaOfficial/vkPost/blob/main/misc/TerminalLogo.svg"> Standard
+### <img style="width: 30px; height: 30px;" src="misc/TerminalLogo.svg"> Standard
 When using the terminal or an application (.desktop) file, execute:
 ```ini
 ENABLE_VKPOST=1 yourgame
@@ -72,55 +105,79 @@ If you've enabled vkPost globally, you can disable it for a specific application
 DISABLE_VKPOST=1 yourgame
 ```
 
-### <img style="width: 30px; height: 30px;" src="https://github.com/KowabungaOfficial/vkPost/blob/main/misc/SteamLogo.svg">  Steam
+### <img style="width: 30px; height: 30px;" src="misc/SteamLogo.svg"> Steam
 With Steam, edit your launch options and add:
 ```ini
-ENABLE_VKPOST=1 %command% 
+ENABLE_VKPOST=1 %command%
 ```
 
-### <img style="width: 30px; height: 30px;" src="https://github.com/KowabungaOfficial/vkPost/blob/main/misc/LutrisLogo.svg"> Lutris
+### <img style="width: 30px; height: 30px;" src="misc/LutrisLogo.svg"> Lutris
 With Lutris, follow these steps below:
 1. Right click on a game, and press `configure`.
 2. Go to the `System options` tab and scroll down to `Environment variables`.
 3. Press on `Add`, and add `ENABLE_VKPOST` under `Key`, and add `1` under `Value`.
 
-### <img style="width: 35px; height: 35px;" src="https://github.com/KowabungaOfficial/vkPost/blob/main/misc/HeroicGamesLauncherLogo.svg">Heroic Games Launcher
+### <img style="width: 35px; height: 35px;" src="misc/HeroicGamesLauncherLogo.svg">Heroic Games Launcher
 With Heroic Games Launcher, follow these steps below:
 
 For All Games:
 1. Go to `Settings` tab, then click `Game Defaults`
 2. Go to `ADVANCED` tab and scroll down to `Environment Variables`
 3. Add `ENABLE_VKPOST` to `Variable Name` and `1` to `Value`
-   
+
 Per Game Basis
 1. Right click on a game, then click on `Settings`
 2. Go to `ADVANCED` tab and scroll down to `Environment Variables`
 3. Add `ENABLE_VKPOST` to `Variable Name` and `1` to `Value`
 
 ### Configuration Environment Variable
-To override some default config options use `VKPOST_CONFIG`,
+To override config options for one game use `VKPOST_CONFIG`. Options are separated by `;` and effects by `:`, for example:
 
-Here is an example, along with how to seperate effects by adding `;` 
- 
-`VKPOST_CONFIG='effects=smaa:cas;casSharpness=1.0'`
+```ini
+VKPOST_CONFIG="effects=smaa:cas;casSharpness=1.0" %command%
+```
 
 ---------------------------------------------------------
 
-## <img style="width: 18px; height: 18px;" src="https://github.com/KowabungaOfficial/vkPost/blob/main/misc/vkPostRightArrow.svg"> Configure
+## <img style="width: 18px; height: 18px;" src="misc/vkPostRightArrow.svg"> Configure
 
-Settings like the CAS sharpening strength can be changed in the config file.
-The config file will be searched for in the following locations:
-* a file set with the environment variable`VKPOST_CONFIG_FILE=/path/to/vkPost.conf`
-* `vkPost.conf` in the working directory of the game  (Useful For Per Game Configs)
+Settings like the CAS sharpening strength are set in the config file. Every option is explained in the [default config](config/vkPost.conf).
+
+**Changes apply while the game is running**: save the file and vkPost reloads it and rebuilds the effects, usually in a few milliseconds. This works with editors that save by replacing the file too. It can be turned off with `reloadOnConfigChange = False`, and `reloadKey` sets a key to reload by hand.
+
+The config file is searched for in the following locations, the first one found is used:
+* a file set with the environment variable `VKPOST_CONFIG_FILE=/path/to/vkPost.conf`
+* `vkPost.conf` in the working directory of the game (useful for per game configs)
 * `$XDG_CONFIG_HOME/vkPost/vkPost.conf` or `~/.config/vkPost/vkPost.conf` if `XDG_CONFIG_HOME` is not set
 * `$XDG_DATA_HOME/vkPost/vkPost.conf` or `~/.local/share/vkPost/vkPost.conf` if `XDG_DATA_HOME` is not set
 * `/etc/vkPost.conf`
 * `/etc/vkPost/vkPost.conf`
 * `/usr/share/vkPost/vkPost.conf`
+* if none of these exist, a vkBasalt config in the same places (`vkBasalt.conf`, `~/.config/vkBasalt/vkBasalt.conf`, `VKBASALT_CONFIG_FILE`, ...)
+
+### Effects
+
+Effects are applied in the order they are listed, the same effect can be used several times:
+```ini
+effects = smaa:cas
+```
+`effects = none` disables all effects. If an effect can't be loaded (unknown name, missing file, shader that doesn't compile) it is skipped and the reason is printed, the other effects keep working.
+
+| Effect | Options |
+|---|---|
+| `cas` | `casSharpness` |
+| `dls` | `dlsSharpness`, `dlsDenoise` |
+| `fxaa` | `fxaaQualitySubpix`, `fxaaQualityEdgeThreshold`, `fxaaQualityEdgeThresholdMin` |
+| `smaa` | `smaaEdgeDetection` (`luma`, `color`, `depth`), `smaaThreshold`, `smaaDepthThreshold`, `smaaMaxSearchSteps`, `smaaMaxSearchStepsDiag`, `smaaCornerRounding`, `depthInput...` |
+| `lut` | `lutFile`: a 3D `.cube` file or a `.png` with width = height × height |
+| `deband` | `debandAvgdiff`, `debandMaxdiff`, `debandMiddiff`, `debandRange`, `debandIterations` |
+| `color` | `colorBrightness`, `colorContrast`, `colorGamma`, `colorSaturation`, `colorVibrance`, `colorTemperature` |
+
+SMAA with `smaaEdgeDetection = depth` and ReShade shaders that use depth need `depthCapture = on`, which needs a game restart and is still experimental.
 
 #### Reshade Fx Shaders
 
-To run reshade fx shaders e.g. shaders from the [reshade repo](https://github.com/crosire/reshade-shaders), you have to set `reshadeTexturePath` and `reshadeIncludePath` to the matching dirctories from the repo. To then use a specific shader you need to set a custom effect name to the shader path and then add that effect name to `effects` like every other effect.
+To run ReShade FX shaders, e.g. shaders from the [reshade repo](https://github.com/crosire/reshade-shaders), give a shader a name, set the name to the shader path and add the name to `effects` like every other effect:
 
 ```ini
 effects = colorfulness:denoise
@@ -131,16 +188,27 @@ reshadeTexturePath = /home/user/reshade-shaders/Textures
 reshadeIncludePath = /home/user/reshade-shaders/Shaders
 ```
 
+`reshadeIncludePath` and `reshadeTexturePath` are optional when the `Shaders` and `Textures` folders are next to each other, like in the reshade-shaders repo. The built in ReShade compiler is from ReShade 4.x, shaders that need newer ReShade features are skipped with a compile error.
+
 #### In-Game Input
 
-The [HOME](https://en.wikipedia.org/wiki/Home_key) key can be used to toggle effects on/off, the key can also be changed in the config file. This is based on X11 so it won't work on pure wayland, yet.
+The [HOME](https://en.wikipedia.org/wiki/Home_key) key toggles the effects on and off, change it with `toggleKey`. Combinations like `toggleKey = Control_L+F12` work too. `reloadKey` re-reads the config.
+
+##### Key Names
+Keys use X11 names, for example `Home`, `End`, `Insert`, `Delete`, `Prior` (Page Up), `Next` (Page Down), `F1` to `F12`, `Scroll_Lock`, `Pause`, `Control_L`, `Shift_L`, `Alt_L`, letters (`a`) and digits (`1`). The full list is in `/usr/include/X11/keysymdef.h` (without the `XK_` prefix).
+
+Key input works through X11, which includes XWayland and therefore all Proton/Wine games. Native Wayland games can't use the keys yet, but live config reload works everywhere.
+
+### Switching From vkBasalt
+vkPost reads vkBasalt configs as they are: if you have no `vkPost.conf`, your `vkBasalt.conf` is used. Use `ENABLE_VKPOST=1` instead of `ENABLE_VKBASALT=1` and don't enable both layers at the same time, or the effects are applied twice.
 
 ---------------------------------------------------------
-## <img style="width: 18px; height: 18px;" src="https://github.com/KowabungaOfficial/vkPost/blob/main/misc/vkPostRightArrow.svg"> Building From Source And Debugging
+## <img style="width: 18px; height: 18px;" src="misc/vkPostRightArrow.svg"> Building From Source And Debugging
 
 ### Dependencies
 Before building, you will need:
 - GCC >= 9
+- Meson and Ninja
 - X11 development files
 - glslang
 - SPIR-V Headers
@@ -148,7 +216,7 @@ Before building, you will need:
 
 ### Building
 
-**These instructions use `--prefix=/usr`, which is generally not recommened since vkPost will be installed in directories that are meant for the package manager. The alternative is not setting the prefix, it will then be installed in `/usr/local`. But you need to make sure that `ld` finds the library since /usr/local is very likely not in the default path.** 
+**These instructions use `--prefix=/usr`, which is generally not recommended since vkPost will be installed in directories that are meant for the package manager. The alternative is not setting the prefix, it will then be installed in `/usr/local`. But you need to make sure that `ld` finds the library since /usr/local is very likely not in the default path.**
 
 In general, prefer using distro provided packages.
 
@@ -173,20 +241,31 @@ ninja -C builddir install
 
 Make sure that `PKG_CONFIG_PATH=/usr/lib32/pkgconfig` and `--libdir=lib32` are correct for your distro and change them if needed. On Debian based distros you need to replace `lib32` with `lib/i386-linux-gnu`, for example.
 ```
-ASFLAGS=--32 CFLAGS=-m32 CXXFLAGS=-m32 PKG_CONFIG_PATH=/usr/lib32/pkgconfig meson setup --prefix=/usr --buildtype=release --libdir=lib32 -Dwith_json=false builddir.32
+ASFLAGS=--32 CFLAGS=-m32 CXXFLAGS=-m32 LDFLAGS=-m32 PKG_CONFIG_PATH=/usr/lib32/pkgconfig meson setup --prefix=/usr --buildtype=release --libdir=lib32 -Dwith_json=false builddir.32
 ninja -C builddir.32 install
 ```
+
+#### Build Options
+- `-Dstatic_libstdcxx=true` links libstdc++ statically, for binaries that run on other distributions and the Steam Deck (the release tarballs are built like this)
+- `-Dtests=true` builds the unit tests, run them with `meson test -C builddir`
+- `-Dappend_libdir_vkpost=true` installs the library to `<libdir>/vkpost`
+
+#### Tests
+`tests/run-runtime-tests.sh builddir` runs vkcube with vkPost under the Vulkan validation layer (with synchronization validation) for every effect, broken configs, live reload, the toggle key and window resizes. It works on a real GPU or with Mesa's software renderer lavapipe, and starts Xvfb if there is no display. Set `RESHADE_SHADERS=/path/to/reshade-shaders` to also test every ReShade shader. CI runs all of it on every push.
+
 #### Debug Output
 
-The amount of debug output can be set with the `VKPOST_LOG_LEVEL` environment variable, e.g. `VKPOST_LOG_LEVEL=debug`. 
+The amount of debug output can be set with the `VKPOST_LOG_LEVEL` environment variable, e.g. `VKPOST_LOG_LEVEL=debug`.
 
 Possible values are: `trace, debug, info, warn, error, none`.
 
 By default the logger outputs to stderr, a file as output location can be set with the `VKPOST_LOG_FILE` env var, e.g. `VKPOST_LOG_FILE="vkPost.log"`.
 
+If colors look wrong or the game shows garbage with vkPost, try `VKPOST_DISABLE_MUTABLE_FORMAT=1`. It makes vkPost copy the final image instead of rendering into the swapchain directly, which avoids driver bugs with `VK_KHR_swapchain_mutable_format`.
+
 ---------------------------------------------------------
 
-## <img style="width: 18px; height: 18px;" src="https://github.com/KowabungaOfficial/vkPost/blob/main/misc/vkPostRightArrow.svg"> FAQ
+## <img style="width: 18px; height: 18px;" src="misc/vkPostRightArrow.svg"> FAQ
 
 #### Where can I see what's being worked on?
 Here you go my friend: [To Do List](https://github.com/KowabungaOfficial/vkPost/discussions/5)
@@ -194,15 +273,13 @@ Here you go my friend: [To Do List](https://github.com/KowabungaOfficial/vkPost/
 Based on vkBasalt, but takes the word Basalt out for Post, which hints at Post-Processing.
 #### Does vkPost work with dxvk and vkd3d?
 Yes.
+#### Does it work on the Steam Deck?
+Yes, see [Steam Deck And Other Distros](#-steam-deck-and-other-distros).
 #### Will there be a openGl version?
 I will look into it. In the meantime if anyone wants to add it I will happily include it.
-#### Will you support the Steam Deck
-Yes, I am working on a way to get it to work on steam deck. Check for updates in releases.
-#### Will you add  Wayland support?
-If anyone would like to add it, they are free to contribute.
+#### Will you add Wayland support?
+Effects work on Wayland. Key bindings need X11 or XWayland (all Proton/Wine games use XWayland). For native Wayland games use live config reload to change effects. Contributions for native Wayland key input are welcome.
 #### Will there be a GUI in the future?
-Not for this project, but if anyone wants to make one they are free to.
+Not for this project, but if anyone wants to make one they are free to. Since the config reloads live, any text editor works as a GUI, and tools that write a `vkBasalt.conf` such as GOverlay work too.
 #### Can you make reshade shaders work?
-If someone wants to add it they are free to.
-
----------------------------------------------------------
+They work, see [Reshade Fx Shaders](#reshade-fx-shaders). Updating the built in compiler to a newer ReShade version to support more shaders is a good first contribution.

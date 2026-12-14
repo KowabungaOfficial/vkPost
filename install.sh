@@ -20,7 +20,7 @@ LIB32_DIR="$HOME/.local/lib32/vkpost"
 LAYER_DIR="$DATA_HOME/vulkan/implicit_layer.d"
 CONFIG_DIR="$CONFIG_HOME/vkPost"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)" # "." when piped into bash
 VERSION=""
 ACTION="install"
 
