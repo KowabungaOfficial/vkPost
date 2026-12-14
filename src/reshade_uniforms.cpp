@@ -7,6 +7,8 @@
 #include <sys/shm.h>
 
 #include <algorithm>
+#include <locale>
+#include <sstream>
 #include <variant>
 
 #include "logger.hpp"
@@ -15,27 +17,34 @@ const std::string defaultRuntimePathnamePrefix = "/tmp/shader_runtime_";
 
 namespace vkPost
 {
-    void enumerateReshadeUniforms(reshadefx::module module)
+    std::string getUniformSource(const reshadefx::uniform& uniformInfo)
+    {
+        auto source =
+            std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
+        return source == uniformInfo.annotations.end() ? std::string() : source->value.string_data;
+    }
+
+    void enumerateReshadeUniforms(reshadefx::effect_module module)
     {
         for (auto& uniform : module.uniforms)
         {
-            auto source = std::find_if(uniform.annotations.begin(), uniform.annotations.end(), [](const auto& a) {
-                              return a.name == "source";
-                          })->value.string_data;
-            Logger::debug(source);
+            Logger::debug(uniform.name + " source: " + getUniformSource(uniform));
             Logger::debug("size: " + std::to_string(uniform.size));
             Logger::debug("offset: " + std::to_string(uniform.offset));
         }
     }
 
-    std::vector<std::shared_ptr<ReshadeUniform>> createReshadeUniforms(reshadefx::module module)
+    std::vector<std::shared_ptr<ReshadeUniform>> createReshadeUniforms(reshadefx::effect_module module, Config* pConfig)
     {
         std::vector<std::shared_ptr<ReshadeUniform>> uniforms;
         for (auto& uniform : module.uniforms)
         {
-            auto source = std::find_if(uniform.annotations.begin(), uniform.annotations.end(), [](const auto& a) {
-                              return a.name == "source";
-                          })->value.string_data;
+            const std::string source = getUniformSource(uniform);
+            if (source.empty())
+            {
+                uniforms.push_back(std::shared_ptr<ReshadeUniform>(new StaticUniform(uniform, pConfig)));
+                continue;
+            }
             if (source == "frametime")
             {
                 uniforms.push_back(std::shared_ptr<ReshadeUniform>(new FrameTimeUniform(uniform)));
@@ -89,7 +98,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    FrameTimeUniform::FrameTimeUniform(reshadefx::uniform_info uniformInfo)
+    FrameTimeUniform::FrameTimeUniform(reshadefx::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "frametime")
@@ -113,7 +122,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    FrameCountUniform::FrameCountUniform(reshadefx::uniform_info uniformInfo)
+    FrameCountUniform::FrameCountUniform(reshadefx::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "framecount")
@@ -133,7 +142,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    DateUniform::DateUniform(reshadefx::uniform_info uniformInfo)
+    DateUniform::DateUniform(reshadefx::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "date")
@@ -160,7 +169,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    TimerUniform::TimerUniform(reshadefx::uniform_info uniformInfo)
+    TimerUniform::TimerUniform(reshadefx::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "timer")
@@ -183,7 +192,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    PingPongUniform::PingPongUniform(reshadefx::uniform_info uniformInfo)
+    PingPongUniform::PingPongUniform(reshadefx::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "pingpong")
@@ -258,7 +267,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    RandomUniform::RandomUniform(reshadefx::uniform_info uniformInfo)
+    RandomUniform::RandomUniform(reshadefx::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "random")
@@ -290,7 +299,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    KeyUniform::KeyUniform(reshadefx::uniform_info uniformInfo)
+    KeyUniform::KeyUniform(reshadefx::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "key")
@@ -310,7 +319,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    MouseButtonUniform::MouseButtonUniform(reshadefx::uniform_info uniformInfo)
+    MouseButtonUniform::MouseButtonUniform(reshadefx::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "mousebutton")
@@ -330,7 +339,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    MousePointUniform::MousePointUniform(reshadefx::uniform_info uniformInfo)
+    MousePointUniform::MousePointUniform(reshadefx::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "mousepoint")
@@ -350,7 +359,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    MouseDeltaUniform::MouseDeltaUniform(reshadefx::uniform_info uniformInfo)
+    MouseDeltaUniform::MouseDeltaUniform(reshadefx::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "mousedelta")
@@ -370,7 +379,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    DepthUniform::DepthUniform(reshadefx::uniform_info uniformInfo)
+    DepthUniform::DepthUniform(reshadefx::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "bufready_depth")
@@ -390,7 +399,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    RuntimeUniform::RuntimeUniform(reshadefx::uniform_info uniformInfo)
+    RuntimeUniform::RuntimeUniform(reshadefx::uniform uniformInfo)
     {
         offset = uniformInfo.offset;
         size   = uniformInfo.size;
@@ -490,6 +499,105 @@ namespace vkPost
         }
     }
     RuntimeUniform::~RuntimeUniform()
+    {
+    }
+
+    //////////////////////////////////////////////////////////////////////////////////////////////////////////
+    StaticUniform::StaticUniform(reshadefx::uniform uniformInfo, Config* pConfig)
+    {
+        offset = uniformInfo.offset;
+        size   = uniformInfo.size;
+        data   = std::vector<uint8_t>(size, 0);
+
+        const reshadefx::type& type        = uniformInfo.type;
+        const uint32_t         components  = type.components();
+        const uint32_t         arrayLength = type.is_bounded_array() ? std::max<uint32_t>(type.array_length, 1u) : 1u;
+
+        // the values as 32 bit words, components() per array element
+        std::vector<uint32_t> values(components * arrayLength, 0);
+        if (uniformInfo.has_initializer_value)
+        {
+            for (uint32_t a = 0; a < arrayLength; a++)
+            {
+                const reshadefx::constant& value =
+                    type.is_array() ? (a < uniformInfo.initializer_value.array_data.size() ? uniformInfo.initializer_value.array_data[a]
+                                                                                           : reshadefx::constant())
+                                    : uniformInfo.initializer_value;
+                for (uint32_t c = 0; c < components && c < 16; c++)
+                {
+                    values[a * components + c] = value.as_uint[c];
+                }
+            }
+        }
+
+        // the config can set scalars and vectors: name = 1.0 or name = 0.5,0.5,1.0
+        const std::string configValue = pConfig ? pConfig->getOption<std::string>(uniformInfo.name) : std::string();
+        if (!configValue.empty() && !type.is_array() && !type.is_matrix())
+        {
+            std::stringstream stream(configValue);
+            stream.imbue(std::locale::classic());
+            std::string item;
+            for (uint32_t c = 0; c < components && std::getline(stream, item, ','); c++)
+            {
+                std::stringstream itemStream(item);
+                itemStream.imbue(std::locale::classic());
+                if (type.is_floating_point())
+                {
+                    float f = 0.0f;
+                    itemStream >> f;
+                    std::memcpy(&values[c], &f, sizeof(f));
+                }
+                else if (type.is_boolean())
+                {
+                    std::string lower = item;
+                    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch) { return std::tolower(ch); });
+                    lower.erase(0, lower.find_first_not_of(" \t"));
+                    lower.erase(lower.find_last_not_of(" \t") + 1);
+                    values[c] = (lower == "true" || lower == "1" || lower == "on" || lower == "yes") ? 1 : 0;
+                }
+                else
+                {
+                    int64_t i = 0;
+                    itemStream >> i;
+                    values[c] = static_cast<uint32_t>(i);
+                }
+            }
+        }
+
+        // same layout as ReShade: rows of matrices and elements of arrays are 16 byte aligned
+        auto write = [&](size_t byteOffset, uint32_t value) {
+            if (byteOffset + sizeof(uint32_t) <= data.size())
+            {
+                std::memcpy(data.data() + byteOffset, &value, sizeof(uint32_t));
+            }
+        };
+        for (uint32_t a = 0; a < arrayLength; a++)
+        {
+            if (type.is_matrix())
+            {
+                for (uint32_t row = 0; row < type.rows; row++)
+                    for (uint32_t col = 0; col < type.cols; col++)
+                        write((a * type.rows * 4 + row * 4 + col) * 4, values[a * components + row * type.cols + col]);
+            }
+            else if (arrayLength > 1)
+            {
+                for (uint32_t c = 0; c < components; c++)
+                    write((a * 4 + c) * 4, values[a * components + c]);
+            }
+            else
+            {
+                for (uint32_t c = 0; c < components; c++)
+                    write(c * 4, values[c]);
+            }
+        }
+    }
+
+    void StaticUniform::update(void* mapedBuffer)
+    {
+        std::memcpy((uint8_t*) mapedBuffer + offset, data.data(), data.size());
+    }
+
+    StaticUniform::~StaticUniform()
     {
     }
 } // namespace vkPost

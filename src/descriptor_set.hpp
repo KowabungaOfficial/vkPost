@@ -28,7 +28,8 @@ namespace vkPost
                                                                             VkDescriptorPool                      descriptorPool,
                                                                             VkDescriptorSetLayout                 descriptorSetLayout,
                                                                             std::vector<VkSampler>                samplers,
-                                                                            std::vector<std::vector<VkImageView>> imageViewsVectors);
+                                                                            std::vector<std::vector<VkImageView>> imageViewsVectors,
+                                                                            size_t setCount = 0);
 } // namespace vkPost
 
 #endif // DESCRIPTOR_SET_HPP_INCLUDED

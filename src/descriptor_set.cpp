@@ -124,9 +124,15 @@ namespace vkPost
                                                                             VkDescriptorPool                      descriptorPool,
                                                                             VkDescriptorSetLayout                 descriptorSetLayout,
                                                                             std::vector<VkSampler>                samplers,
-                                                                            std::vector<std::vector<VkImageView>> imageViewsVectors)
+                                                                            std::vector<std::vector<VkImageView>> imageViewsVectors,
+                                                                            size_t                                setCount)
     {
-        std::vector<VkDescriptorSet> descriptorSets(imageViewsVectors[0].size());
+        // a shader without samplers still needs one (empty) set per swapchain image, setCount says how many
+        std::vector<VkDescriptorSet> descriptorSets(imageViewsVectors.empty() ? setCount : imageViewsVectors[0].size());
+        if (descriptorSets.empty())
+        {
+            return descriptorSets;
+        }
 
         std::vector<VkDescriptorSetLayout> layouts(descriptorSets.size(), descriptorSetLayout);
         VkDescriptorSetAllocateInfo        descriptorSetAllocateInfo;
@@ -171,6 +177,10 @@ namespace vkPost
                 writeDescriptorSets[j].dstBinding = j;
                 writeDescriptorSets[j].pImageInfo = &imageInfos[j];
                 writeDescriptorSets[j].dstSet     = descriptorSets[i];
+            }
+            if (writeDescriptorSets.empty())
+            {
+                continue;
             }
             Logger::debug("before writing descriptor Sets");
             pLogicalDevice->vkd.UpdateDescriptorSets(pLogicalDevice->device, writeDescriptorSets.size(), writeDescriptorSets.data(), 0, nullptr);

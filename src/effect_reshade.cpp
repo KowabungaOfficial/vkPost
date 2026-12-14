@@ -1,11 +1,14 @@
 #include "effect_reshade.hpp"
 
 #include <cstring>
+#include <locale>
+#include <optional>
 #include <climits>
 #include <cstdlib>
 #include <cassert>
 #include <stdexcept>
 #include <filesystem>
+#include <sstream>
 
 #include <set>
 #include <variant>
@@ -26,18 +29,56 @@
 
 #include "stb_image.h"
 #include "stb_image_dds.h"
-#include "stb_image_resize.h"
+#include "image_resize.h"
 
 namespace vkPost
 {
+    namespace
+    {
+        // true, 1, on and yes in any case, like Config::getOption<bool>
+        bool configBool(std::string value)
+        {
+            std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return std::tolower(c); });
+            return value == "true" || value == "1" || value == "on" || value == "yes";
+        }
+
+        // the index-th comma separated value of a config option, without surrounding spaces
+        std::optional<std::string> specConstantComponent(Config* pConfig, const std::string& name, uint32_t index)
+        {
+            const std::string value = pConfig ? pConfig->getOption<std::string>(name) : std::string();
+            if (value.empty())
+            {
+                return std::nullopt;
+            }
+            std::istringstream stream(value);
+            std::string        item;
+            for (uint32_t i = 0; std::getline(stream, item, ','); i++)
+            {
+                if (i == index)
+                {
+                    const size_t first = item.find_first_not_of(" \t");
+                    const size_t last  = item.find_last_not_of(" \t");
+                    if (first == std::string::npos)
+                    {
+                        return std::nullopt;
+                    }
+                    return item.substr(first, last - first + 1);
+                }
+            }
+            return std::nullopt;
+        }
+    } // namespace
+
     ReshadeEffect::ReshadeEffect(LogicalDevice*       pLogicalDevice,
                                  VkFormat             format,
                                  VkExtent2D           imageExtent,
                                  std::vector<VkImage> inputImages,
                                  std::vector<VkImage> outputImages,
                                  Config*              pConfig,
-                                 std::string          effectName)
+                                 std::string          effectName,
+                                 VkColorSpaceKHR      colorSpace)
     {
+        this->colorSpace = colorSpace;
         Logger::debug("in creating ReshadeEffect");
 
         this->pLogicalDevice   = pLogicalDevice;
@@ -68,8 +109,8 @@ namespace vkPost
         shaderCreateInfo.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
         shaderCreateInfo.pNext    = nullptr;
         shaderCreateInfo.flags    = 0;
-        shaderCreateInfo.codeSize = module.spirv.size() * sizeof(uint32_t);
-        shaderCreateInfo.pCode    = module.spirv.data();
+        shaderCreateInfo.codeSize = spirvCode.size() * sizeof(uint32_t);
+        shaderCreateInfo.pCode    = spirvCode.data();
 
         VkResult shaderResult = pLogicalDevice->vkd.CreateShaderModule(pLogicalDevice->device, &shaderCreateInfo, nullptr, &shaderModule);
         ASSERT_VULKAN(shaderResult);
@@ -84,7 +125,7 @@ namespace vkPost
 
         enumerateReshadeUniforms(module);
 
-        uniforms = createReshadeUniforms(module);
+        uniforms = createReshadeUniforms(module, pConfig);
 
         bufferSize = module.total_uniform_size;
         if (bufferSize)
@@ -287,8 +328,7 @@ namespace vkPost
                 }
                 else if (static_cast<uint32_t>(width) != textureExtent.width || static_cast<uint32_t>(height) != textureExtent.height)
                 {
-                    stbir_resize_uint8(
-                        pixels, width, height, 0, textureData.data(), textureExtent.width, textureExtent.height, 0, loadChannels);
+                    vkpost_resize_uint8(pixels, width, height, textureData.data(), textureExtent.width, textureExtent.height, loadChannels);
                 }
                 else
                 {
@@ -316,7 +356,7 @@ namespace vkPost
 
         for (size_t i = 0; i < module.samplers.size(); i++)
         {
-            reshadefx::sampler_info info = module.samplers[i];
+            reshadefx::sampler info = module.samplers[i];
 
             VkSampler sampler = createReshadeSampler(pLogicalDevice, info);
 
@@ -331,7 +371,8 @@ namespace vkPost
 
         VkDescriptorPoolSize imagePoolSize;
         imagePoolSize.type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        imagePoolSize.descriptorCount = inputImages.size() * module.samplers.size() * 3;
+        // at least 1: a pool size can't be 0, and the pool's set count is derived from it
+        imagePoolSize.descriptorCount = inputImages.size() * std::max<size_t>(module.samplers.size(), 1) * 3;
 
         VkDescriptorPoolSize bufferPoolSize;
         bufferPoolSize.type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -355,7 +396,7 @@ namespace vkPost
         }
 
         inputDescriptorSets =
-            allocateAndWriteImageSamplerDescriptorSets(pLogicalDevice, descriptorPool, imageSamplerDescriptorSetLayout, samplers, imageViewVector);
+            allocateAndWriteImageSamplerDescriptorSets(pLogicalDevice, descriptorPool, imageSamplerDescriptorSetLayout, samplers, imageViewVector, inputImages.size());
 
         // count the back buffer writes
         for (auto& pass : module.techniques[0].passes)
@@ -385,14 +426,14 @@ namespace vkPost
             std::replace(imageViewVector.begin(), imageViewVector.end(), inputImageViewsUNORM, backBufferImageViewsUNORM);
 
             backBufferDescriptorSets = allocateAndWriteImageSamplerDescriptorSets(
-                pLogicalDevice, descriptorPool, imageSamplerDescriptorSetLayout, samplers, imageViewVector);
+                pLogicalDevice, descriptorPool, imageSamplerDescriptorSetLayout, samplers, imageViewVector, inputImages.size());
         }
         if (outputWrites > 2)
         {
             std::replace(imageViewVector.begin(), imageViewVector.end(), backBufferImageViewsSRGB, outputImageViewsSRGB);
             std::replace(imageViewVector.begin(), imageViewVector.end(), backBufferImageViewsUNORM, outputImageViewsUNORM);
             outputDescriptorSets = allocateAndWriteImageSamplerDescriptorSets(
-                pLogicalDevice, descriptorPool, imageSamplerDescriptorSetLayout, samplers, imageViewVector);
+                pLogicalDevice, descriptorPool, imageSamplerDescriptorSetLayout, samplers, imageViewVector, inputImages.size());
         }
 
         Logger::debug("after writing ImageSamplerDescriptorSets");
@@ -417,7 +458,7 @@ namespace vkPost
                 attachmentDescription.format  = pass.srgb_write_enable ? textureFormatsSRGB[target] : textureFormatsUNORM[target];
                 attachmentDescription.samples = VK_SAMPLE_COUNT_1_BIT;
                 attachmentDescription.loadOp  = pass.clear_render_targets ? VK_ATTACHMENT_LOAD_OP_CLEAR
-                                                : pass.blend_enable       ? VK_ATTACHMENT_LOAD_OP_LOAD
+                                                : pass.blend_enable[i]    ? VK_ATTACHMENT_LOAD_OP_LOAD
                                                                           : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 
                 attachmentDescription.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
@@ -448,14 +489,15 @@ namespace vkPost
                 attachmentReferences.push_back(attachmentReference);
 
                 VkPipelineColorBlendAttachmentState colorBlendAttachment;
-                colorBlendAttachment.blendEnable         = pass.blend_enable;
-                colorBlendAttachment.srcColorBlendFactor = convertReshadeBlendFactor(pass.src_blend);
-                colorBlendAttachment.dstColorBlendFactor = convertReshadeBlendFactor(pass.dest_blend);
-                colorBlendAttachment.colorBlendOp        = convertReshadeBlendOp(pass.blend_op);
-                colorBlendAttachment.srcAlphaBlendFactor = convertReshadeBlendFactor(pass.src_blend_alpha);
-                colorBlendAttachment.dstAlphaBlendFactor = convertReshadeBlendFactor(pass.dest_blend_alpha);
-                colorBlendAttachment.alphaBlendOp        = convertReshadeBlendOp(pass.blend_op_alpha);
-                colorBlendAttachment.colorWriteMask      = pass.color_write_mask;
+                // since ReShade 5 the blend state is set per render target
+                colorBlendAttachment.blendEnable         = pass.blend_enable[i];
+                colorBlendAttachment.srcColorBlendFactor = convertReshadeBlendFactor(pass.source_color_blend_factor[i]);
+                colorBlendAttachment.dstColorBlendFactor = convertReshadeBlendFactor(pass.dest_color_blend_factor[i]);
+                colorBlendAttachment.colorBlendOp        = convertReshadeBlendOp(pass.color_blend_op[i]);
+                colorBlendAttachment.srcAlphaBlendFactor = convertReshadeBlendFactor(pass.source_alpha_blend_factor[i]);
+                colorBlendAttachment.dstAlphaBlendFactor = convertReshadeBlendFactor(pass.dest_alpha_blend_factor[i]);
+                colorBlendAttachment.alphaBlendOp        = convertReshadeBlendOp(pass.alpha_blend_op[i]);
+                colorBlendAttachment.colorWriteMask      = pass.render_target_write_mask[i];
 
                 attachmentBlendStates.push_back(colorBlendAttachment);
 
@@ -609,46 +651,42 @@ namespace vkPost
             std::vector<VkSpecializationMapEntry> specMapEntrys;
             std::vector<char>                     specData;
 
-            for (uint32_t specId = 0, offset = 0; auto &opt : module.spec_constants)
+            for (uint32_t specId = 0; auto& opt : module.spec_constants)
             {
-                if (!opt.name.empty())
+                // ReShade splits vectors and matrices into one specialization constant per component, all with the
+                // uniform's name and opt.offset as the component index: "name = 1.0,0.5,0.0" sets them in order
+                const std::optional<std::string> value = opt.name.empty() ? std::nullopt : specConstantComponent(pConfig, opt.name, opt.offset);
+                if (value)
                 {
-                    std::string val = pConfig->getOption<std::string>(opt.name);
-                    if (!val.empty())
+                    std::istringstream stream(*value);
+                    stream.imbue(std::locale::classic());
+                    uint32_t bits = 0;
+                    switch (opt.type.base)
                     {
-                        std::variant<int32_t, uint32_t, float> convertedValue;
-                        offset = static_cast<uint32_t>(specData.size());
-                        switch (opt.type.base)
+                        case reshadefx::type::t_bool:
+                            bits = configBool(*value) ? 1 : 0;
+                            break;
+                        case reshadefx::type::t_int:
+                        case reshadefx::type::t_uint:
                         {
-                            case reshadefx::type::t_bool:
-                                convertedValue = (int32_t) pConfig->getOption<bool>(opt.name);
-                                specData.resize(offset + sizeof(VkBool32));
-                                std::memcpy(specData.data() + offset, &convertedValue, sizeof(VkBool32));
-                                specMapEntrys.push_back({specId, offset, sizeof(VkBool32)});
-                                break;
-                            case reshadefx::type::t_int:
-                                convertedValue = pConfig->getOption<int32_t>(opt.name);
-                                specData.resize(offset + sizeof(int32_t));
-                                std::memcpy(specData.data() + offset, &convertedValue, sizeof(int32_t));
-                                specMapEntrys.push_back({specId, offset, sizeof(int32_t)});
-                                break;
-                            case reshadefx::type::t_uint:
-                                convertedValue = (uint32_t) pConfig->getOption<int32_t>(opt.name);
-                                specData.resize(offset + sizeof(uint32_t));
-                                std::memcpy(specData.data() + offset, &convertedValue, sizeof(uint32_t));
-                                specMapEntrys.push_back({specId, offset, sizeof(uint32_t)});
-                                break;
-                            case reshadefx::type::t_float:
-                                convertedValue = pConfig->getOption<float>(opt.name);
-                                specData.resize(offset + sizeof(float));
-                                std::memcpy(specData.data() + offset, &convertedValue, sizeof(float));
-                                specMapEntrys.push_back({specId, offset, sizeof(float)});
-                                break;
-                            default:
-                                // do nothing
-                                break;
+                            int64_t i = 0;
+                            stream >> i;
+                            bits = static_cast<uint32_t>(i);
+                            break;
                         }
+                        case reshadefx::type::t_float:
+                        {
+                            float f = 0.0f;
+                            stream >> f;
+                            std::memcpy(&bits, &f, sizeof(bits));
+                            break;
+                        }
+                        default: specId++; continue;
                     }
+                    const uint32_t offset = static_cast<uint32_t>(specData.size());
+                    specData.resize(offset + sizeof(uint32_t));
+                    std::memcpy(specData.data() + offset, &bits, sizeof(uint32_t));
+                    specMapEntrys.push_back({specId, offset, sizeof(uint32_t)});
                 }
                 specId++;
             }
@@ -774,9 +812,9 @@ namespace vkPost
             depthStencilStateCreateInfo.depthCompareOp        = VK_COMPARE_OP_ALWAYS;
             depthStencilStateCreateInfo.depthBoundsTestEnable = VK_FALSE;
             depthStencilStateCreateInfo.stencilTestEnable     = pass.stencil_enable;
-            depthStencilStateCreateInfo.front.failOp          = convertReshadeStencilOp(pass.stencil_op_fail);
-            depthStencilStateCreateInfo.front.passOp          = convertReshadeStencilOp(pass.stencil_op_pass);
-            depthStencilStateCreateInfo.front.depthFailOp     = convertReshadeStencilOp(pass.stencil_op_depth_fail);
+            depthStencilStateCreateInfo.front.failOp          = convertReshadeStencilOp(pass.stencil_fail_op);
+            depthStencilStateCreateInfo.front.passOp          = convertReshadeStencilOp(pass.stencil_pass_op);
+            depthStencilStateCreateInfo.front.depthFailOp     = convertReshadeStencilOp(pass.stencil_depth_fail_op);
             depthStencilStateCreateInfo.front.compareOp       = convertReshadeCompareOp(pass.stencil_comparison_func);
             depthStencilStateCreateInfo.front.compareMask     = pass.stencil_read_mask;
             depthStencilStateCreateInfo.front.writeMask       = pass.stencil_write_mask;
@@ -847,7 +885,7 @@ namespace vkPost
 
         for (size_t i = 0; i < module.samplers.size(); i++)
         {
-            reshadefx::sampler_info info = module.samplers[i];
+            reshadefx::sampler info = module.samplers[i];
             for (auto& name : depthTextureNames)
             {
                 if (info.texture_name == name)
@@ -1016,7 +1054,8 @@ namespace vkPost
                 backBufferNext = !backBufferNext;
             }
 
-            for (auto& renderTarget : renderTargets[i])
+            // passes can opt out of mipmap generation with GenerateMipMaps = false (ReShade 5+)
+            for (auto& renderTarget : module.techniques[0].passes[i].generate_mipmaps ? renderTargets[i] : std::vector<std::string>())
             {
                 generateMipMaps(
                     pLogicalDevice, commandBuffer, textureImages[renderTarget][0], textureExtents[renderTarget], textureMipLevels[renderTarget]);
@@ -1162,23 +1201,123 @@ namespace vkPost
         }
     }
 
+    namespace
+    {
+        // "a:b/**" -> a, b and every folder below b (like ReShade's search paths ending in **)
+        std::vector<std::filesystem::path> expandSearchPaths(const std::string& value)
+        {
+            std::vector<std::filesystem::path> paths;
+            std::stringstream                  stream(value);
+            std::string                        entry;
+            while (std::getline(stream, entry, ':'))
+            {
+                if (entry.empty())
+                    continue;
+                bool recursive = entry.size() >= 2 && entry.compare(entry.size() - 2, 2, "**") == 0;
+                if (recursive)
+                {
+                    entry.erase(entry.size() - 2);
+                    while (entry.size() > 1 && entry.back() == '/')
+                        entry.pop_back();
+                }
+                std::error_code error;
+                if (!std::filesystem::is_directory(entry, error))
+                {
+                    Logger::warn("ReShade search path " + entry + " is not a folder");
+                    continue;
+                }
+                paths.push_back(entry);
+                if (recursive)
+                {
+                    // bounded, a search path like ~/** must not hang the game
+                    size_t count = 0;
+                    for (auto it = std::filesystem::recursive_directory_iterator(
+                             entry, std::filesystem::directory_options::skip_permission_denied, error);
+                         !error && it != std::filesystem::recursive_directory_iterator() && count < 2000;
+                         it.increment(error), count++)
+                    {
+                        if (it->is_directory(error))
+                            paths.push_back(it->path());
+                    }
+                }
+            }
+            return paths;
+        }
+
+        // the shader's folder and the folders above it, so that e.g. Shaders/SweetFX/SMAA.fx finds Shaders/ReShade.fxh
+        std::vector<std::filesystem::path> shaderAncestors(const std::filesystem::path& shaderFile, int levels)
+        {
+            std::vector<std::filesystem::path> paths;
+            std::filesystem::path              dir = shaderFile.parent_path();
+            for (int i = 0; i < levels && !dir.empty(); i++)
+            {
+                paths.push_back(dir);
+                if (dir == dir.parent_path())
+                    break;
+                dir = dir.parent_path();
+            }
+            return paths;
+        }
+    } // namespace
+
+    namespace
+    {
+        // Vulkan only allows the Offset image operand (an offset that isn't a compile time constant) for gather operations
+        bool usesNonConstantImageOffset(const std::vector<uint32_t>& code)
+        {
+            const uint32_t imageOperandsOffsetMask = 0x10;
+            for (size_t i = 5; i < code.size();)
+            {
+                const uint32_t opcode    = code[i] & 0xFFFF;
+                const uint32_t wordCount = code[i] >> 16;
+                if (wordCount == 0 || i + wordCount > code.size())
+                    break;
+                size_t operandsIndex = 0; // index of the image operands mask, after result type, result, image and coordinate
+                switch (opcode)
+                {
+                    case 87: // OpImageSampleImplicitLod
+                    case 88: // OpImageSampleExplicitLod
+                    case 91: // OpImageSampleProjImplicitLod
+                    case 92: // OpImageSampleProjExplicitLod
+                    case 95: // OpImageFetch
+                    case 98: // OpImageRead
+                        operandsIndex = 5;
+                        break;
+                    case 89: // OpImageSampleDrefImplicitLod
+                    case 90: // OpImageSampleDrefExplicitLod
+                    case 93: // OpImageSampleProjDrefImplicitLod
+                    case 94: // OpImageSampleProjDrefExplicitLod
+                        operandsIndex = 6;
+                        break;
+                    default: break;
+                }
+                if (operandsIndex && operandsIndex < wordCount && (code[i + operandsIndex] & imageOperandsOffsetMask))
+                    return true;
+                i += wordCount;
+            }
+            return false;
+        }
+    } // namespace
+
     std::string ReshadeEffect::findTextureFile(const std::string& name)
     {
-        // reshadeTexturePath, else the usual reshade-shaders layout (Shaders/ next to Textures/), else next to the shader
-        std::vector<std::filesystem::path> candidates;
-        const std::string                  texturePath = pConfig->getOption<std::string>("reshadeTexturePath");
-        const std::filesystem::path        shaderDir   = std::filesystem::path(pConfig->getOption<std::string>(effectName)).parent_path();
-        if (!texturePath.empty())
-            candidates.push_back(std::filesystem::path(texturePath) / name);
-        candidates.push_back(shaderDir.parent_path() / "Textures" / name);
-        candidates.push_back(shaderDir / name);
+        // reshadeTexturePath (several paths separated by :, ending with ** searches the subfolders too),
+        // else the usual reshade-shaders layout (a Textures folder next to the Shaders folder), else next to the shader
+        std::vector<std::filesystem::path> searchPaths = expandSearchPaths(pConfig->getOption<std::string>("reshadeTexturePath"));
+        const std::filesystem::path        shaderFile  = pConfig->getOption<std::string>(effectName);
+        for (const auto& dir : shaderAncestors(shaderFile, 3))
+        {
+            auto textures = expandSearchPaths((dir.parent_path() / "Textures").string() + "/**");
+            searchPaths.insert(searchPaths.end(), textures.begin(), textures.end());
+        }
+        searchPaths.push_back(shaderFile.parent_path());
 
-        for (const auto& candidate : candidates)
+        for (const auto& dir : searchPaths)
         {
             std::error_code error;
-            if (std::filesystem::is_regular_file(candidate, error))
+            if (std::filesystem::is_regular_file(dir / name, error))
             {
-                return candidate.string();
+                return (dir / name).string();
             }
         }
         return std::string();
@@ -1205,17 +1344,63 @@ namespace vkPost
         preprocessor.add_macro_definition("BUFFER_HEIGHT", std::to_string(imageExtent.height));
         preprocessor.add_macro_definition("BUFFER_RCP_WIDTH", "(1.0 / BUFFER_WIDTH)");
         preprocessor.add_macro_definition("BUFFER_RCP_HEIGHT", "(1.0 / BUFFER_HEIGHT)");
-        preprocessor.add_macro_definition("BUFFER_COLOR_DEPTH", (inputOutputFormatUNORM == VK_FORMAT_A2R10G10B10_UNORM_PACK32) ? "10" : "8");
-        // includes are searched in reshadeIncludePath and next to the shader, where ReShade.fxh usually is
-        const std::string includePath = pConfig->getOption<std::string>("reshadeIncludePath");
-        if (!includePath.empty())
+        // macros of ReShade 5 and newer, many shaders (e.g. Deband.fx) need them
+        std::string bitDepth = "8";
+        switch (inputOutputFormatUNORM)
         {
-            preprocessor.add_include_path(includePath);
+            case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+            case VK_FORMAT_A2B10G10R10_UNORM_PACK32: bitDepth = "10"; break;
+            case VK_FORMAT_R16G16B16A16_SFLOAT: bitDepth = "16"; break;
+            default: break;
         }
-        const std::filesystem::path shaderDirectory = std::filesystem::path(shaderFile).parent_path();
-        if (!shaderDirectory.empty())
+        std::string colorSpaceValue = "1"; // sRGB
+        switch (colorSpace)
         {
-            preprocessor.add_include_path(shaderDirectory);
+            case VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT: colorSpaceValue = "2"; break; // scRGB
+            case VK_COLOR_SPACE_HDR10_ST2084_EXT: colorSpaceValue = "3"; break;
+            case VK_COLOR_SPACE_HDR10_HLG_EXT: colorSpaceValue = "4"; break;
+            default: break;
+        }
+        preprocessor.add_macro_definition("BUFFER_COLOR_DEPTH", bitDepth);
+        preprocessor.add_macro_definition("BUFFER_COLOR_BIT_DEPTH", bitDepth);
+        preprocessor.add_macro_definition("BUFFER_COLOR_SPACE", colorSpaceValue);
+
+        VkPhysicalDeviceProperties deviceProperties;
+        pLogicalDevice->vki.GetPhysicalDeviceProperties(pLogicalDevice->physicalDevice, &deviceProperties);
+        preprocessor.add_macro_definition("__VENDOR__", std::to_string(deviceProperties.vendorID));
+        preprocessor.add_macro_definition("__DEVICE__", std::to_string(deviceProperties.deviceID));
+        preprocessor.add_macro_definition("__APPLICATION__", "0");
+
+        // reshade::api::format values (the same as DXGI_FORMAT) of the common swapchain formats
+        std::string colorFormat = "0";
+        switch (inputOutputFormatUNORM)
+        {
+            case VK_FORMAT_R8G8B8A8_UNORM: colorFormat = "28"; break;
+            case VK_FORMAT_B8G8R8A8_UNORM: colorFormat = "87"; break;
+            case VK_FORMAT_A2B10G10R10_UNORM_PACK32: colorFormat = "24"; break;
+            case VK_FORMAT_R16G16B16A16_SFLOAT: colorFormat = "10"; break;
+            default: break;
+        }
+        preprocessor.add_macro_definition("BUFFER_COLOR_FORMAT", colorFormat);
+
+        // the same compatibility macros for shaders written for older ReShade versions as ReShade itself adds
+        preprocessor.append_string("#define tex2Doffset(s, coords, offset) tex2D(s, coords, offset)\n"
+                                   "#define tex2Dlodoffset(s, coords, offset) tex2Dlod(s, coords, offset)\n"
+                                   "#define tex2Dgather(s, t, c) tex2Dgather##c(s, t)\n"
+                                   "#define tex2Dgatheroffset(s, t, o, c) tex2Dgather##c(s, t, o)\n"
+                                   "#define tex2Dgather0 tex2DgatherR\n"
+                                   "#define tex2Dgather1 tex2DgatherG\n"
+                                   "#define tex2Dgather2 tex2DgatherB\n"
+                                   "#define tex2Dgather3 tex2DgatherA\n");
+        // includes are searched in reshadeIncludePath (several paths separated by :, ** for subfolders),
+        // then next to the shader and in the folders above it, where ReShade.fxh usually is
+        for (const auto& dir : expandSearchPaths(pConfig->getOption<std::string>("reshadeIncludePath")))
+        {
+            preprocessor.add_include_path(dir);
+        }
+        for (const auto& dir : shaderAncestors(shaderFile, 3))
+        {
+            preprocessor.add_include_path(dir);
         }
         if (!preprocessor.append_file(shaderFile))
         {
@@ -1232,12 +1417,16 @@ namespace vkPost
             Logger::warn(errors);
         }
 
-        std::unique_ptr<reshadefx::codegen> codegen(reshadefx::create_codegen_spirv(
-            true /* vulkan semantics */, true /* debug info */, true /* uniforms to spec constants */, true /*flip vertex shader*/));
+        std::unique_ptr<reshadefx::codegen> codegen(reshadefx::create_codegen_spirv(true /* vulkan semantics */,
+                                                                                    true /* debug info */,
+                                                                                    true /* uniforms to spec constants */,
+                                                                                    false /* 16 bit types */,
+                                                                                    true /* flip vertex shader */));
         bool parsed = parser.parse(std::move(preprocessor.output()), codegen.get());
 
         errors = parser.errors();
-        if (!parsed)
+        // the parser reports some errors (e.g. sampling a render target of the same pass) without failing
+        if (!parsed || errors.find(": error") != std::string::npos)
         {
             throw std::runtime_error("failed to compile " + shaderFile + " for effect " + effectName + ":\n" + errors);
         }
@@ -1245,11 +1434,39 @@ namespace vkPost
         {
             Logger::warn(errors);
         }
-        codegen->write_result(module);
+        module                 = codegen->module();
+        const std::string code = codegen->finalize_code();
+        spirvCode.resize(code.size() / sizeof(uint32_t));
+        std::memcpy(spirvCode.data(), code.data(), spirvCode.size() * sizeof(uint32_t));
 
-        if (module.spirv.empty() || module.techniques.empty())
+        if (spirvCode.empty() || module.techniques.empty())
         {
             throw std::runtime_error("shader " + shaderFile + " for effect " + effectName + " does not contain a technique");
+        }
+
+        // features of newer ReShade versions that vkPost doesn't implement yet; better skip the effect than render garbage
+        for (const auto& pass : module.techniques[0].passes)
+        {
+            if (!pass.cs_entry_point.empty())
+            {
+                throw std::runtime_error("shader " + shaderFile + " uses compute shaders, which vkPost doesn't support yet");
+            }
+        }
+        if (usesNonConstantImageOffset(spirvCode))
+        {
+            throw std::runtime_error("shader " + shaderFile
+                                     + " samples textures with offsets that are not constant, which Vulkan only allows for gather");
+        }
+        for (const auto& texture : module.textures)
+        {
+            if (texture.type != reshadefx::texture_type::texture_2d)
+            {
+                throw std::runtime_error("shader " + shaderFile + " uses a 1D or 3D texture (" + texture.name + "), which vkPost doesn't support yet");
+            }
+            if (texture.semantic.empty() && convertReshadeFormat(texture.format) == VK_FORMAT_UNDEFINED)
+            {
+                throw std::runtime_error("shader " + shaderFile + " uses an unsupported texture format for " + texture.name);
+            }
         }
 
     }
@@ -1259,8 +1476,11 @@ namespace vkPost
         switch (texFormat)
         {
             case reshadefx::texture_format::r8: return VK_FORMAT_R8_UNORM;
+            case reshadefx::texture_format::r16: return VK_FORMAT_R16_UNORM;
             case reshadefx::texture_format::r16f: return VK_FORMAT_R16_SFLOAT;
             case reshadefx::texture_format::r32f: return VK_FORMAT_R32_SFLOAT;
+            case reshadefx::texture_format::r32u: return VK_FORMAT_R32_UINT;
+            case reshadefx::texture_format::r32i: return VK_FORMAT_R32_SINT;
             case reshadefx::texture_format::rg8: return VK_FORMAT_R8G8_UNORM;
             case reshadefx::texture_format::rg16: return VK_FORMAT_R16G16_UNORM;
             case reshadefx::texture_format::rg16f: return VK_FORMAT_R16G16_SFLOAT;
@@ -1269,70 +1489,73 @@ namespace vkPost
             case reshadefx::texture_format::rgba16: return VK_FORMAT_R16G16B16A16_UNORM;
             case reshadefx::texture_format::rgba16f: return VK_FORMAT_R16G16B16A16_SFLOAT;
             case reshadefx::texture_format::rgba32f: return VK_FORMAT_R32G32B32A32_SFLOAT;
-            case reshadefx::texture_format::rgb10a2: return VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+            case reshadefx::texture_format::rgba32u: return VK_FORMAT_R32G32B32A32_UINT;
+            case reshadefx::texture_format::rgba32i: return VK_FORMAT_R32G32B32A32_SINT;
+            case reshadefx::texture_format::rgb10a2: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+            case reshadefx::texture_format::rg11b10f: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
             default: return VK_FORMAT_UNDEFINED;
         }
     }
 
-    VkCompareOp ReshadeEffect::convertReshadeCompareOp(reshadefx::pass_stencil_func compareOp)
+    VkCompareOp ReshadeEffect::convertReshadeCompareOp(reshadefx::stencil_func compareOp)
     {
         switch (compareOp)
         {
-            case reshadefx::pass_stencil_func::never: return VK_COMPARE_OP_NEVER;
-            case reshadefx::pass_stencil_func::less: return VK_COMPARE_OP_LESS;
-            case reshadefx::pass_stencil_func::equal: return VK_COMPARE_OP_EQUAL;
-            case reshadefx::pass_stencil_func::less_equal: return VK_COMPARE_OP_LESS_OR_EQUAL;
-            case reshadefx::pass_stencil_func::greater: return VK_COMPARE_OP_GREATER;
-            case reshadefx::pass_stencil_func::not_equal: return VK_COMPARE_OP_NOT_EQUAL;
-            case reshadefx::pass_stencil_func::greater_equal: return VK_COMPARE_OP_GREATER_OR_EQUAL;
-            case reshadefx::pass_stencil_func::always: return VK_COMPARE_OP_ALWAYS;
+            case reshadefx::stencil_func::never: return VK_COMPARE_OP_NEVER;
+            case reshadefx::stencil_func::less: return VK_COMPARE_OP_LESS;
+            case reshadefx::stencil_func::equal: return VK_COMPARE_OP_EQUAL;
+            case reshadefx::stencil_func::less_equal: return VK_COMPARE_OP_LESS_OR_EQUAL;
+            case reshadefx::stencil_func::greater: return VK_COMPARE_OP_GREATER;
+            case reshadefx::stencil_func::not_equal: return VK_COMPARE_OP_NOT_EQUAL;
+            case reshadefx::stencil_func::greater_equal: return VK_COMPARE_OP_GREATER_OR_EQUAL;
+            case reshadefx::stencil_func::always: return VK_COMPARE_OP_ALWAYS;
             default: return VK_COMPARE_OP_ALWAYS;
         }
     }
 
-    VkStencilOp ReshadeEffect::convertReshadeStencilOp(reshadefx::pass_stencil_op stencilOp)
+    VkStencilOp ReshadeEffect::convertReshadeStencilOp(reshadefx::stencil_op stencilOp)
     {
         switch (stencilOp)
         {
-            case reshadefx::pass_stencil_op::zero: return VK_STENCIL_OP_ZERO;
-            case reshadefx::pass_stencil_op::keep: return VK_STENCIL_OP_KEEP;
-            case reshadefx::pass_stencil_op::replace: return VK_STENCIL_OP_REPLACE;
-            case reshadefx::pass_stencil_op::incr_sat: return VK_STENCIL_OP_INCREMENT_AND_CLAMP;
-            case reshadefx::pass_stencil_op::decr_sat: return VK_STENCIL_OP_DECREMENT_AND_CLAMP;
-            case reshadefx::pass_stencil_op::invert: return VK_STENCIL_OP_INVERT;
-            case reshadefx::pass_stencil_op::incr: return VK_STENCIL_OP_INCREMENT_AND_WRAP;
-            case reshadefx::pass_stencil_op::decr: return VK_STENCIL_OP_DECREMENT_AND_WRAP;
+            case reshadefx::stencil_op::zero: return VK_STENCIL_OP_ZERO;
+            case reshadefx::stencil_op::keep: return VK_STENCIL_OP_KEEP;
+            case reshadefx::stencil_op::replace: return VK_STENCIL_OP_REPLACE;
+            case reshadefx::stencil_op::increment_saturate: return VK_STENCIL_OP_INCREMENT_AND_CLAMP;
+            case reshadefx::stencil_op::decrement_saturate: return VK_STENCIL_OP_DECREMENT_AND_CLAMP;
+            case reshadefx::stencil_op::invert: return VK_STENCIL_OP_INVERT;
+            case reshadefx::stencil_op::increment: return VK_STENCIL_OP_INCREMENT_AND_WRAP;
+            case reshadefx::stencil_op::decrement: return VK_STENCIL_OP_DECREMENT_AND_WRAP;
             default: return VK_STENCIL_OP_KEEP;
         }
     }
 
-    VkBlendOp ReshadeEffect::convertReshadeBlendOp(reshadefx::pass_blend_op blendOp)
+    VkBlendOp ReshadeEffect::convertReshadeBlendOp(reshadefx::blend_op blendOp)
     {
         switch (blendOp)
         {
-            case reshadefx::pass_blend_op::add: return VK_BLEND_OP_ADD;
-            case reshadefx::pass_blend_op::subtract: return VK_BLEND_OP_SUBTRACT;
-            case reshadefx::pass_blend_op::rev_subtract: return VK_BLEND_OP_REVERSE_SUBTRACT;
-            case reshadefx::pass_blend_op::min: return VK_BLEND_OP_MIN;
-            case reshadefx::pass_blend_op::max: return VK_BLEND_OP_MAX;
+            case reshadefx::blend_op::add: return VK_BLEND_OP_ADD;
+            case reshadefx::blend_op::subtract: return VK_BLEND_OP_SUBTRACT;
+            case reshadefx::blend_op::reverse_subtract: return VK_BLEND_OP_REVERSE_SUBTRACT;
+            case reshadefx::blend_op::min: return VK_BLEND_OP_MIN;
+            case reshadefx::blend_op::max: return VK_BLEND_OP_MAX;
             default: return VK_BLEND_OP_ADD;
         }
     }
 
-    VkBlendFactor ReshadeEffect::convertReshadeBlendFactor(reshadefx::pass_blend_func blendFactor)
+    VkBlendFactor ReshadeEffect::convertReshadeBlendFactor(reshadefx::blend_factor blendFactor)
     {
         switch (blendFactor)
         {
-            case reshadefx::pass_blend_func::zero: return VK_BLEND_FACTOR_ZERO;
-            case reshadefx::pass_blend_func::one: return VK_BLEND_FACTOR_ONE;
-            case reshadefx::pass_blend_func::src_color: return VK_BLEND_FACTOR_SRC_COLOR;
-            case reshadefx::pass_blend_func::src_alpha: return VK_BLEND_FACTOR_SRC_ALPHA;
-            case reshadefx::pass_blend_func::inv_src_color: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
-            case reshadefx::pass_blend_func::inv_src_alpha: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-            case reshadefx::pass_blend_func::dst_alpha: return VK_BLEND_FACTOR_DST_ALPHA;
-            case reshadefx::pass_blend_func::inv_dst_alpha: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
-            case reshadefx::pass_blend_func::dst_color: return VK_BLEND_FACTOR_DST_COLOR;
-            case reshadefx::pass_blend_func::inv_dst_color: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+            case reshadefx::blend_factor::zero: return VK_BLEND_FACTOR_ZERO;
+            case reshadefx::blend_factor::one: return VK_BLEND_FACTOR_ONE;
+            case reshadefx::blend_factor::source_color: return VK_BLEND_FACTOR_SRC_COLOR;
+            case reshadefx::blend_factor::one_minus_source_color: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+            case reshadefx::blend_factor::dest_color: return VK_BLEND_FACTOR_DST_COLOR;
+            case reshadefx::blend_factor::one_minus_dest_color: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+            case reshadefx::blend_factor::source_alpha: return VK_BLEND_FACTOR_SRC_ALPHA;
+            case reshadefx::blend_factor::one_minus_source_alpha: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            case reshadefx::blend_factor::dest_alpha: return VK_BLEND_FACTOR_DST_ALPHA;
+            case reshadefx::blend_factor::one_minus_dest_alpha: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
             default: return VK_BLEND_FACTOR_ZERO;
         }
     }
