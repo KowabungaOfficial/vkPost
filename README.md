@@ -42,7 +42,7 @@ vkPost also fixes Vulkan synchronization bugs inherited from vkBasalt (depth buf
 ## <img style="width: 18px; height: 18px;" src="misc/vkPostRightArrow.svg"> How To Install
 
 > [!IMPORTANT]
-> Get the default config [vkPost.conf](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) and place it in any of these [locations](#-configure). The Steam Deck installer does this for you.
+> The Arch packages and the Steam Deck installer set up the default config for you. Otherwise get [vkPost.conf](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) and place it in any of these [locations](#-configure).
 
 ### <img style="width: 30px; height: 30px;" src="misc/ArchLinuxLogo.svg"> Arch/Arch Based Distros:
 *It is recommended to install both the 32-bit and 64-bit versions*
@@ -59,6 +59,8 @@ yay -S vkpost
 ```sh
 yay -S lib32-vkpost
 ```
+
+The package installs the default config to `/etc/vkPost.conf`, with `reshadeIncludePath` and `reshadeTexturePath` set for [reshade-shaders-git](https://aur.archlinux.org/packages/reshade-shaders-git). Edit it there for all users, or copy it to `~/.config/vkPost/vkPost.conf` for settings of your own. Pacman keeps your changes to `/etc/vkPost.conf` when updating and saves a new default config as `/etc/vkPost.conf.pacnew`.
 
 Don't forget to copy the [default config](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) to [here](#-configure).
 
@@ -152,10 +154,13 @@ The config file is searched for in the following locations, the first one found 
 * `vkPost.conf` in the working directory of the game (useful for per game configs)
 * `$XDG_CONFIG_HOME/vkPost/vkPost.conf` or `~/.config/vkPost/vkPost.conf` if `XDG_CONFIG_HOME` is not set
 * `$XDG_DATA_HOME/vkPost/vkPost.conf` or `~/.local/share/vkPost/vkPost.conf` if `XDG_DATA_HOME` is not set
-* `/etc/vkPost.conf`
+* your vkBasalt config, in the same places (`VKBASALT_CONFIG_FILE`, `vkBasalt.conf`, `~/.config/vkBasalt/vkBasalt.conf`, ...), e.g. one written by GOverlay
+* `/etc/vkPost.conf` (installed by the Arch packages)
 * `/etc/vkPost/vkPost.conf`
 * `/usr/share/vkPost/vkPost.conf`
-* if none of these exist, a vkBasalt config in the same places (`vkBasalt.conf`, `~/.config/vkBasalt/vkBasalt.conf`, `VKBASALT_CONFIG_FILE`, ...)
+* a system-wide vkBasalt config (`/etc/vkBasalt.conf`, ...)
+
+Your own configs always come before the system-wide ones.
 
 ### Effects
 

@@ -46,6 +46,9 @@ namespace vkPost
             return configFilePath;
         }
 
+        // the config files in the order they are tried, the first one that exists is used
+        std::vector<std::string> getConfigSearchPaths() const;
+
     private:
         struct FileSignature
         {
@@ -64,7 +67,6 @@ namespace vkPost
         FileSignature configFileSignature;
 
         void load();
-        std::vector<std::string> getConfigSearchPaths() const;
 
         static FileSignature getFileSignature(const std::string& path);
 

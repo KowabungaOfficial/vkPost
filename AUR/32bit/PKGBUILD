@@ -17,19 +17,10 @@ makedepends=('glslang' 'meson' 'ninja' 'spirv-headers' 'vulkan-headers' 'lib32-w
 optdepends=('reshade-shaders-git: collection of shaders to use with vkPost'
             'lib32-wayland: key bindings in native Wayland games'
             'lib32-libxkbcommon: key bindings in native Wayland games'
-            'vkpost: sample config at /usr/share/vkPost/vkPost.conf.example')
+            'vkpost: default config at /etc/vkPost.conf')
 source=("${url}/releases/download/v${pkgver}/vkPost-${pkgver}.tar.gz")
 # updated with updpkgsums when releasing, the release workflow does it automatically
 b2sums=('SKIP')
-
-prepare() {
-  cd "${srcdir}/vkPost-${pkgver}"
-  # point the example config to the shaders from reshade-shaders-git
-  sed -i 's|^#reshadeTexturePath = ""|reshadeTexturePath = "/opt/reshade/textures"|' \
-    "config/vkPost.conf"
-  sed -i 's|^#reshadeIncludePath = ""|reshadeIncludePath = "/opt/reshade/shaders"|' \
-    "config/vkPost.conf"
-}
 
 build() {
   cd "${srcdir}/vkPost-${pkgver}"

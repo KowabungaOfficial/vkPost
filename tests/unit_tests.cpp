@@ -9,6 +9,7 @@
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -173,6 +174,25 @@ namespace
         std::setlocale(LC_ALL, "C");
     }
 
+    // packages install /etc/vkPost.conf: the user's own configs, also vkBasalt ones (e.g. from GOverlay), must win over it
+    void testUserConfigsBeforeSystemConfigs()
+    {
+        Sandbox     sandbox;
+        Config      config;
+        const auto  paths   = config.getConfigSearchPaths();
+        const auto  inUser  = [&](const std::string& path) { return path.front() != '/' || path.rfind(sandbox.dir.string(), 0) == 0; };
+        const auto  find    = [&](const std::string& path) { return std::find(paths.begin(), paths.end(), path); };
+        const auto  userBasalt  = find((sandbox.dir / "config/vkBasalt/vkBasalt.conf").string());
+        const auto  firstSystem = std::find_if(paths.begin(), paths.end(), [&](const std::string& path) { return !inUser(path); });
+        CHECK(userBasalt != paths.end());
+        CHECK(firstSystem != paths.end());
+        CHECK(userBasalt < firstSystem);
+        CHECK(std::all_of(firstSystem, paths.end(), [&](const std::string& path) { return !inUser(path); }));
+        // among the system configs, vkPost ones come first
+        const auto firstSystemBasalt = std::find_if(firstSystem, paths.end(), [](const std::string& path) { return path.find("vkBasalt") != std::string::npos; });
+        CHECK(std::none_of(firstSystemBasalt, paths.end(), [](const std::string& path) { return path.find("vkPost") != std::string::npos; }));
+    }
+
     void testSearchOrderAndVkBasaltFallback()
     {
         Sandbox sandbox;
@@ -323,6 +343,7 @@ int main()
     testEnvOverrides();
     testFloatParsingIgnoresLocale();
     testSearchOrderAndVkBasaltFallback();
+    testUserConfigsBeforeSystemConfigs();
     testMissingHome();
     testReload();
     testLutCube();
