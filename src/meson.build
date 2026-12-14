@@ -41,6 +41,16 @@ vkPost_src = [
 
 x11_dep = dependency('x11')
 
+# stb: bundled in src/stb, or the system package for distributions that unbundle libraries
+stb_dep = dependency('stb', required: get_option('system_stb'))
+stb_c_args = []
+if stb_dep.found()
+    stb_c_args += '-DVKPOST_SYSTEM_STB=1'
+    stb_deps = [stb_dep]
+else
+    stb_deps = [declare_dependency(include_directories: include_directories('stb'))]
+endif
+
 conf_paths = configuration_data()
 conf_paths.set_quoted('SYSCONFDIR', join_paths(get_option('prefix'), get_option('sysconfdir')))
 conf_paths.set_quoted('DATADIR', join_paths(get_option('prefix'), get_option('datadir')))
@@ -63,10 +73,11 @@ endif
 shared_library(meson.project_name().to_lower(),
     vkPost_src, shader_include,
     link_with: [keyboard_input_x11_lib],
+    c_args: stb_c_args,
     link_args: vkPost_link_args,
     link_depends: version_script,
     include_directories : vkPost_include_path,
-    dependencies : [x11_dep, reshade_dep],
+    dependencies : [x11_dep, reshade_dep] + stb_deps,
     gnu_symbol_visibility: 'hidden',
     install : true,
     install_dir : lib_dir)
