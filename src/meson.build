@@ -7,6 +7,7 @@ vkPost_src = [
     'config.cpp',
     'descriptor_set.cpp',
     'effect_cas.cpp',
+    'effect_color.cpp',
     'effect.cpp',
     'effect_deband.cpp',
     'effect_dls.cpp',

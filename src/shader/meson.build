@@ -1,5 +1,6 @@
 shader_src = [
     'cas.frag.glsl',
+    'color.frag.glsl',
     'deband.frag.glsl',
     'dls.frag.glsl',
     'full_screen_triangle.vert.glsl',
