@@ -63,14 +63,14 @@ Don't forget to copy the [default config](https://raw.githubusercontent.com/Kowa
 #### Pacman from binary
 64bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.4.6/vkpost-0.4.6-2-x86_64.pkg.tar.zst
-sudo pacman -U vkpost-0.4.6-2-x86_64.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.5.0/vkpost-0.5.0-1-x86_64.pkg.tar.zst
+sudo pacman -U vkpost-0.5.0-1-x86_64.pkg.tar.zst
 ```
 
 32bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.4.6/lib32-vkpost-0.4.6-2-x86_64.pkg.tar.zst
-sudo pacman -U lib32-vkpost-0.4.6-2-x86_64.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.5.0/lib32-vkpost-0.5.0-1-x86_64.pkg.tar.zst
+sudo pacman -U lib32-vkpost-0.5.0-1-x86_64.pkg.tar.zst
 ```
 
 ### <img style="width: 30px; height: 30px;" src="misc/SteamLogo.svg"> Steam Deck And Other Distros

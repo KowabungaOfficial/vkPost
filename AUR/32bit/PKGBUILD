@@ -6,8 +6,8 @@
 # Contributor: rodrigo21
 
 pkgname='lib32-vkpost'
-pkgver=0.4.6
-pkgrel=2
+pkgver=0.5.0
+pkgrel=1
 pkgdesc='A Vulkan Post Processing Layer For Linux (32-bit). Next Gen vkBasalt.'
 arch=('x86_64')
 url='https://github.com/KowabungaOfficial/vkPost'
@@ -17,13 +17,15 @@ makedepends=('glslang' 'meson' 'ninja' 'spirv-headers' 'vulkan-headers')
 optdepends=('reshade-shaders-git: collection of shaders to use with vkPost'
             'vkpost: sample config at /usr/share/vkPost/vkPost.conf.example')
 source=("${url}/releases/download/v${pkgver}/vkPost-${pkgver}.tar.gz")
-b2sums=('616d9166206a14911c26d836a914f1914de831293952fe4064569df125a3c34bed280582de25deeb610f73924dd1629e3b7ad18c334763608348752ab331adc9')
+# updated with updpkgsums when releasing, the release workflow does it automatically
+b2sums=('SKIP')
 
 prepare() {
   cd "${srcdir}/vkPost-${pkgver}"
-  sed -i 's|/path/to/reshade-shaders/Textures|/opt/reshade/textures|g' \
+  # point the example config to the shaders from reshade-shaders-git
+  sed -i 's|^#reshadeTexturePath = ""|reshadeTexturePath = "/opt/reshade/textures"|' \
     "config/vkPost.conf"
-  sed -i 's|/path/to/reshade-shaders/Shaders|/opt/reshade/shaders|g' \
+  sed -i 's|^#reshadeIncludePath = ""|reshadeIncludePath = "/opt/reshade/shaders"|' \
     "config/vkPost.conf"
 }
 
