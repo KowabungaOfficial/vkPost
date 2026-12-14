@@ -28,7 +28,9 @@ vkPost is a continuation of where vkBasalt left off.
 | `reshadeIncludePath` not set | Game aborts | Includes and textures are found next to the shader |
 | SMAA edge detection | luma, color | luma, color, **depth** (doesn't touch the UI) |
 | Color correction without ReShade | No | `color` effect |
-| Key bindings | One key | Key combinations, e.g. `Control_L+F12`, and a reload key |
+| Key bindings | One key, X11 only | Key combinations, e.g. `Control_L+F12`, and a reload key, on X11 **and native Wayland** |
+| ReShade compiler | ReShade 4.x | **ReShade 6.8**, tested in CI with SweetFX, prod80, qUINT, FXShaders and AstrayFX |
+| Several shader collections | One include and texture path | `:`-separated paths, `**` searches subfolders |
 | Steam Deck / distros without a package | Build it yourself | [`install.sh`](#-steam-deck-and-other-distros), no root needed |
 | Existing `vkBasalt.conf` (e.g. from GOverlay) | | Used automatically if there is no `vkPost.conf` |
 | Validation | | Tested in CI with the Vulkan validation and synchronization validation layers |
@@ -131,7 +133,7 @@ Per Game Basis
 3. Add `ENABLE_VKPOST` to `Variable Name` and `1` to `Value`
 
 ### Configuration Environment Variable
-To override config options for one game use `VKPOST_CONFIG`. Options are separated by `;` and effects by `:`, for example:
+To override config options for one game use `VKPOST_CONFIG` (`VKBASALT_CONFIG` works too). Options are separated by `;` and effects by `:`, for example:
 
 ```ini
 VKPOST_CONFIG="effects=smaa:cas;casSharpness=1.0" %command%
@@ -188,7 +190,16 @@ reshadeTexturePath = /home/user/reshade-shaders/Textures
 reshadeIncludePath = /home/user/reshade-shaders/Shaders
 ```
 
-`reshadeIncludePath` and `reshadeTexturePath` are optional when the `Shaders` and `Textures` folders are next to each other, like in the reshade-shaders repo. The built in ReShade compiler is from ReShade 4.x, shaders that need newer ReShade features are skipped with a compile error.
+`reshadeIncludePath` and `reshadeTexturePath` are optional when the `Shaders` and `Textures` folders are next to each other, like in the reshade-shaders repo. Textures in subfolders of `Textures` are found too.
+
+To use several shader collections at once, separate the paths with `:`. A path ending in `**` also searches its subfolders, like ReShade does:
+
+```ini
+reshadeIncludePath = /home/user/reshade-shaders/Shaders:/home/user/SweetFX/Shaders/**
+reshadeTexturePath = /home/user/reshade-shaders/Textures:/home/user/SweetFX/Textures/**
+```
+
+The built in compiler is ReShade 6.8, so shaders written for current ReShade work, including ones that use `BUFFER_COLOR_BIT_DEPTH`, `tex2Dgather`, `tex2Doffset` and render targets with their own blend states. Uniforms without a source (the sliders in the ReShade UI) can be set in the config with the uniform's name, e.g. `Strength = 0.5` or `Tint = 1.0,0.8,0.6`. A few things are not supported and the shader is skipped with an error message instead: compute shaders, 3D textures and shaders with errors that ReShade also rejects.
 
 #### In-Game Input
 
@@ -197,7 +208,7 @@ The [HOME](https://en.wikipedia.org/wiki/Home_key) key toggles the effects on an
 ##### Key Names
 Keys use X11 names, for example `Home`, `End`, `Insert`, `Delete`, `Prior` (Page Up), `Next` (Page Down), `F1` to `F12`, `Scroll_Lock`, `Pause`, `Control_L`, `Shift_L`, `Alt_L`, letters (`a`) and digits (`1`). The full list is in `/usr/include/X11/keysymdef.h` (without the `XK_` prefix).
 
-Key input works through X11, which includes XWayland and therefore all Proton/Wine games. Native Wayland games can't use the keys yet, but live config reload works everywhere.
+Keys work in X11 and XWayland games (all Proton/Wine games) and in native Wayland games. On Wayland, vkPost listens to the keyboard of the game's own window through the game's Wayland connection, so keys only work while the game has focus, like in the game itself.
 
 ### Switching From vkBasalt
 vkPost reads vkBasalt configs as they are: if you have no `vkPost.conf`, your `vkBasalt.conf` is used. Use `ENABLE_VKPOST=1` instead of `ENABLE_VKBASALT=1` and don't enable both layers at the same time, or the effects are applied twice.
@@ -207,9 +218,10 @@ vkPost reads vkBasalt configs as they are: if you have no `vkPost.conf`, your `v
 
 ### Dependencies
 Before building, you will need:
-- GCC >= 9
+- GCC >= 11, or Clang with the C++ library of GCC >= 11 (libstdc++)
 - Meson and Ninja
 - X11 development files
+- Wayland and xkbcommon development files (optional, for keys in native Wayland games; the libraries are loaded at run time, so the built vkPost doesn't need them installed)
 - glslang
 - SPIR-V Headers
 - Vulkan Headers
@@ -249,9 +261,12 @@ ninja -C builddir.32 install
 - `-Dstatic_libstdcxx=true` links libstdc++ statically, for binaries that run on other distributions and the Steam Deck (the release tarballs are built like this)
 - `-Dtests=true` builds the unit tests, run them with `meson test -C builddir`
 - `-Dappend_libdir_vkpost=true` installs the library to `<libdir>/vkpost`
+- `-Dwayland=disabled` builds without native Wayland key input (`auto` by default: used if wayland-client and xkbcommon are found)
+- `-Dsystem_stb=enabled` uses the system's stb headers instead of the bundled ones, for distributions that unbundle libraries
+- `-Doptimize_shaders=disabled` doesn't optimize the built in shaders with `glslangValidator -Os` (`auto` by default: used if glslang supports it)
 
 #### Tests
-`tests/run-runtime-tests.sh builddir` runs vkcube with vkPost under the Vulkan validation layer (with synchronization validation) for every effect, broken configs, live reload, the toggle key and window resizes. It works on a real GPU or with Mesa's software renderer lavapipe, and starts Xvfb if there is no display. Set `RESHADE_SHADERS=/path/to/reshade-shaders` to also test every ReShade shader. CI runs all of it on every push.
+`tests/run-runtime-tests.sh builddir` runs vkcube with vkPost under the Vulkan validation layer (with synchronization validation) for every effect, broken configs, live reload, the toggle key and window resizes. It works on a real GPU or with Mesa's software renderer lavapipe, and starts Xvfb if there is no display. Set `RESHADE_SHADERS=/path/to/reshade-shaders:/path/to/SweetFX` to also test every ReShade shader in those folders; shaders listed in `tests/reshade-expected-skips.txt` must be skipped with a clean error, every other shader must run without validation errors. If sway, wtype, grim and vkcube-wayland are installed it also tests the toggle key in a native Wayland window. CI runs all of it on every push, with pinned versions of the reshade-shaders, SweetFX, prod80, qUINT, FXShaders and AstrayFX collections.
 
 #### Debug Output
 
@@ -278,8 +293,8 @@ Yes, see [Steam Deck And Other Distros](#-steam-deck-and-other-distros).
 #### Will there be a openGl version?
 I will look into it. In the meantime if anyone wants to add it I will happily include it.
 #### Will you add Wayland support?
-Effects work on Wayland. Key bindings need X11 or XWayland (all Proton/Wine games use XWayland). For native Wayland games use live config reload to change effects. Contributions for native Wayland key input are welcome.
+Yes. Effects and key bindings work in native Wayland games and in XWayland games.
 #### Will there be a GUI in the future?
 Not for this project, but if anyone wants to make one they are free to. Since the config reloads live, any text editor works as a GUI, and tools that write a `vkBasalt.conf` such as GOverlay work too.
 #### Can you make reshade shaders work?
-They work, see [Reshade Fx Shaders](#reshade-fx-shaders). Updating the built in compiler to a newer ReShade version to support more shaders is a good first contribution.
+They work, see [Reshade Fx Shaders](#reshade-fx-shaders). The built in compiler is ReShade 6.8. Compute shaders are the biggest missing piece, contributions are welcome.

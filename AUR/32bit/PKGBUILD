@@ -12,9 +12,11 @@ pkgdesc='A Vulkan Post Processing Layer For Linux (32-bit). Next Gen vkBasalt.'
 arch=('x86_64')
 url='https://github.com/KowabungaOfficial/vkPost'
 license=('Zlib')
-depends=('lib32-glibc' 'lib32-gcc-libs' 'lib32-libx11' 'lib32-wayland' 'lib32-libxkbcommon')
-makedepends=('glslang' 'meson' 'ninja' 'spirv-headers' 'vulkan-headers')
+depends=('lib32-glibc' 'lib32-gcc-libs' 'lib32-libx11')
+makedepends=('glslang' 'meson' 'ninja' 'spirv-headers' 'vulkan-headers' 'lib32-wayland' 'lib32-libxkbcommon')
 optdepends=('reshade-shaders-git: collection of shaders to use with vkPost'
+            'lib32-wayland: key bindings in native Wayland games'
+            'lib32-libxkbcommon: key bindings in native Wayland games'
             'vkpost: sample config at /usr/share/vkPost/vkPost.conf.example')
 source=("${url}/releases/download/v${pkgver}/vkPost-${pkgver}.tar.gz")
 # updated with updpkgsums when releasing, the release workflow does it automatically
