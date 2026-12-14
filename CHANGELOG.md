@@ -9,6 +9,7 @@
 - Textures in subfolders of `Textures` are found, e.g. SweetFX's SMAA textures
 - ReShade shader settings (uniforms) can be set in the config with their name, vectors as `Tint = 1.0,0.8,0.6`
 - `VKBASALT_CONFIG` works like `VKPOST_CONFIG` (issue #6)
+- The Arch packages install the default config to `/etc/vkPost.conf` (with the paths for reshade-shaders-git), so vkPost works right after installing. Pacman keeps local changes to it
 - Meson options `wayland`, `system_stb` (use the system's stb headers, for distro packaging) and `optimize_shaders` (built in shaders are optimized with `glslangValidator -Os`, about 45% smaller) (issue #6)
 - CI runs every shader of reshade-shaders, SweetFX, prod80, qUINT, FXShaders and AstrayFX under the validation layers, tests the toggle key in a native Wayland window and builds with Clang
 
@@ -19,6 +20,7 @@
 - Messages about a missing X11 display are only shown with debug logging, Wayland sessions are no longer flooded with them
 
 ### Changed
+- Config search order: the user's own configs come before system-wide ones, so a user's `vkBasalt.conf` (e.g. from GOverlay) is used before `/etc/vkPost.conf`. Before, any vkPost config, also a system-wide one, came before every vkBasalt config
 - Building needs GCC 11 or newer (or Clang with libstdc++ from GCC 11 or newer), ReShade 6 uses C++17 `from_chars` for floats
 - Release packages no longer include `-debug` packages
 

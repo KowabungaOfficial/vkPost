@@ -20,11 +20,13 @@ optdepends=('reshade-shaders-git: collection of shaders to use with vkPost'
 source=("${url}/releases/download/v${pkgver}/vkPost-${pkgver}.tar.gz")
 # updated with updpkgsums when releasing, the release workflow does it automatically
 b2sums=('SKIP')
+# the default config is read from /etc/vkPost.conf; pacman keeps local changes on upgrades (new defaults go to .pacnew)
+backup=('etc/vkPost.conf')
 install=vkpost.install
 
 prepare() {
   cd "${srcdir}/vkPost-${pkgver}"
-  # point the example config to the shaders from reshade-shaders-git
+  # point the default config to the shaders from reshade-shaders-git
   sed -i 's|^#reshadeTexturePath = ""|reshadeTexturePath = "/opt/reshade/textures"|' \
     "config/vkPost.conf"
   sed -i 's|^#reshadeIncludePath = ""|reshadeIncludePath = "/opt/reshade/shaders"|' \
@@ -45,6 +47,6 @@ package() {
 
   DESTDIR="${pkgdir}" ninja -C build install
   mv "${pkgdir}/usr/share/vulkan/implicit_layer.d/vkPost.json" "${pkgdir}/usr/share/vulkan/implicit_layer.d/vkPost.x86_64.json"
-  install -Dm 644 config/vkPost.conf "${pkgdir}/usr/share/vkPost/vkPost.conf.example"
+  install -Dm 644 config/vkPost.conf "${pkgdir}/etc/vkPost.conf"
   install -Dm 644 LICENSE -t "${pkgdir}/usr/share/licenses/${pkgname}"
 }
