@@ -142,3 +142,98 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.event.release.tag_name }}" vkPost-*-linux.tar.gz --repo "${{ github.repository }}" --clobber
+
+  source:
+    # Same assets as the earlier releases: the source tarball the PKGBUILDs download, and the default config
+    name: Attach source tarball and config
+    needs: [test, build-32bit]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          VERSION="${TAG#v}"
+          git archive --format=tar --prefix="vkPost-$VERSION/" HEAD | gzip -n -9 > "vkPost-$VERSION.tar.gz"
+          gh release upload "$TAG" "vkPost-$VERSION.tar.gz" config/vkPost.conf --repo "${{ github.repository }}" --clobber
+
+  arch:
+    # Builds the vkpost and lib32-vkpost packages with makepkg, attaches them to the release and,
+    # if the repository secret AUR_SSH_PRIVATE_KEY holds the SSH key of the AUR account, publishes both to the AUR
+    name: Arch packages and AUR
+    needs: [source]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Install dependencies
+        run: |
+          printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
+          pacman -Syu --noconfirm --needed git openssh pacman-contrib github-cli \
+            glslang meson ninja spirv-headers vulkan-headers libx11 wayland libxkbcommon \
+            lib32-glibc lib32-gcc-libs lib32-libx11 lib32-wayland lib32-libxkbcommon
+          useradd -m builder
+
+      - uses: actions/checkout@v4
+
+      - name: Build packages
+        run: |
+          VERSION="${TAG#v}"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          for dir in AUR AUR/32bit; do
+            sed -i "s/^pkgver=.*/pkgver=$VERSION/; s/^pkgrel=.*/pkgrel=1/" "$dir/PKGBUILD"
+          done
+          chown -R builder: AUR
+          for dir in AUR AUR/32bit; do
+            (
+              cd "$dir"
+              sudo -u builder updpkgsums
+              sudo -u builder makepkg --printsrcinfo > .SRCINFO
+              sudo -u builder makepkg --noconfirm -f
+            )
+          done
+          ls -l AUR/*.pkg.tar.zst AUR/32bit/*.pkg.tar.zst
+
+      - name: Upload packages
+        run: gh release upload "$TAG" AUR/*.pkg.tar.zst AUR/32bit/*.pkg.tar.zst --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Publish to the AUR
+        if: env.AUR_SSH_PRIVATE_KEY != ''
+        run: |
+          install -dm700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes"
+          git config --global user.name "${{ github.repository_owner }}"
+          git config --global user.email "${{ github.repository_owner }}@users.noreply.github.com"
+          publish() {
+            local dir="$1" pkg="$2"
+            shift 2
+            rm -rf "/tmp/$pkg"
+            git clone "ssh://aur@aur.archlinux.org/$pkg.git" "/tmp/$pkg"
+            for file in PKGBUILD .SRCINFO "$@"; do
+              cp "$dir/$file" "/tmp/$pkg/"
+            done
+            git -C "/tmp/$pkg" add -A
+            if git -C "/tmp/$pkg" diff --cached --quiet; then
+              echo "$pkg is already up to date"
+              return
+            fi
+            git -C "/tmp/$pkg" commit -m "Update to ${TAG#v}"
+            git -C "/tmp/$pkg" push origin HEAD:master
+          }
+          publish AUR vkpost vkpost.install
+          publish AUR/32bit lib32-vkpost
