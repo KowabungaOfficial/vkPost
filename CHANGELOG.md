@@ -1,6 +1,28 @@
 # Changelog
 
-## 0.5.0 (unreleased)
+## 0.6.0 (unreleased)
+
+### New
+- ReShade FX compiler updated from 4.x to ReShade 6.8: shaders written for current ReShade work, including `BUFFER_COLOR_BIT_DEPTH`/`BUFFER_COLOR_SPACE`, per render target blend states, `GenerateMipMaps`, `tex2Dgather` and `tex2Doffset` (issue #6, @pchome's suggestions)
+- Native Wayland key input: `toggleKey` and `reloadKey` work in native Wayland games, not only X11/XWayland (discussion #5). libwayland-client and libxkbcommon are loaded when a game uses Wayland, vkPost doesn't depend on them
+- `reshadeIncludePath` and `reshadeTexturePath` take several folders separated by `:`, a folder ending in `**` includes its subfolders, so several shader collections can be used at once (issue #6)
+- Textures in subfolders of `Textures` are found, e.g. SweetFX's SMAA textures
+- ReShade shader settings (uniforms) can be set in the config with their name, vectors as `Tint = 1.0,0.8,0.6`
+- `VKBASALT_CONFIG` works like `VKPOST_CONFIG` (issue #6)
+- Meson options `wayland`, `system_stb` (use the system's stb headers, for distro packaging) and `optimize_shaders` (built in shaders are optimized with `glslangValidator -Os`, about 45% smaller) (issue #6)
+- CI runs every shader of reshade-shaders, SweetFX, prod80, qUINT, FXShaders and AstrayFX under the validation layers, tests the toggle key in a native Wayland window and builds with Clang
+
+### Fixed
+- Crash (`std::bad_alloc`) with ReShade shaders that have uniforms without a source
+- Crash with ReShade shaders that don't sample any texture
+- ReShade shaders with compile errors that the old compiler let through, or that use features vkPost doesn't support yet (compute shaders, 3D textures), are skipped with an error message instead of crashing or producing invalid Vulkan code
+- Messages about a missing X11 display are only shown with debug logging, Wayland sessions are no longer flooded with them
+
+### Changed
+- Building needs GCC 11 or newer (or Clang with libstdc++ from GCC 11 or newer), ReShade 6 uses C++17 `from_chars` for floats
+- Release packages no longer include `-debug` packages
+
+## 0.5.0
 
 ### New
 - Live config reload: save `vkPost.conf` while the game is running and the effects are rebuilt instantly (`reloadOnConfigChange`, on by default)

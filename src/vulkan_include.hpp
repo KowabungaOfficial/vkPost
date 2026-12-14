@@ -5,6 +5,8 @@
 
 #pragma GCC system_header
 #include "vulkan/vulkan.h"
+// only pointers to wl_display/wl_surface, no wayland headers needed
+#include "vulkan/vulkan_wayland.h"
 #include "vulkan/vk_layer.h"
 
 #include <string>

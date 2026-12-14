@@ -152,7 +152,12 @@ namespace vkPost
             Logger::warn("no config file found, using defaults; see https://github.com/KowabungaOfficial/vkPost#configure");
         }
 
-        const std::string customConfigString = getEnv("VKPOST_CONFIG");
+        // VKBASALT_CONFIG (from pchome's vkBasalt patches) is used if VKPOST_CONFIG isn't set
+        std::string customConfigString = getEnv("VKPOST_CONFIG");
+        if (customConfigString.empty())
+        {
+            customConfigString = getEnv("VKBASALT_CONFIG");
+        }
         if (!customConfigString.empty())
         {
             Logger::info("config string: " + customConfigString);

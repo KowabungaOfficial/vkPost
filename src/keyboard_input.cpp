@@ -15,6 +15,10 @@
 #include "keyboard_input_x11.hpp"
 #endif
 
+#if VKPOST_WAYLAND
+#include "keyboard_input_wayland.hpp"
+#endif
+
 namespace vkPost
 {
     KeyBinding parseKeyBinding(const std::string& keys)
@@ -69,6 +73,9 @@ namespace vkPost
             std::memset(keymap, 0, sizeof(keymap));
         }
 #endif
+#if VKPOST_WAYLAND
+        pollWaylandKeyboard();
+#endif
     }
 
     bool KeyboardState::isPressed(const KeyBinding& binding) const
@@ -79,14 +86,18 @@ namespace vkPost
         }
         for (uint32_t keySym : binding.keySyms)
         {
+            // X11 for X11 and XWayland windows (all Proton/Wine games by default), Wayland for native Wayland windows
+            bool pressed = false;
 #if VKPOST_X11
-            if (!isKeySymPressedX11(keymap, keySym))
+            pressed = pressed || isKeySymPressedX11(keymap, keySym);
+#endif
+#if VKPOST_WAYLAND
+            pressed = pressed || isKeySymPressedWayland(keySym);
+#endif
+            if (!pressed)
             {
                 return false;
             }
-#else
-            return false;
-#endif
         }
         return true;
     }

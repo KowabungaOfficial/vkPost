@@ -17,8 +17,21 @@ shader_src = [
 ]
 
 glsl_compiler = find_program('glslangValidator')
+
+# -Os runs the SPIR-V optimizer on the built-in shaders, which needs glslang built with SPIRV-Tools
+glsl_args = ['-V', '-x']
+if not get_option('optimize_shaders').disabled()
+    optimizer_test = run_command(glsl_compiler, '-V', '-Os', '-o', '/dev/null', files('cas.frag.glsl'), check: false)
+    if optimizer_test.returncode() == 0
+        glsl_args += '-Os'
+        message('built-in shaders are optimized with glslangValidator -Os')
+    elif get_option('optimize_shaders').enabled()
+        error('optimize_shaders is enabled but glslangValidator does not support -Os')
+    endif
+endif
+
 glsl_generator = generator(glsl_compiler,
     output    : [ '@BASENAME@.h' ],
-    arguments : [ '-V', '-x', '@INPUT@', '-o', '@OUTPUT@' ])
+    arguments : glsl_args + [ '@INPUT@', '-o', '@OUTPUT@' ])
 
 shader_include = glsl_generator.process(shader_src)

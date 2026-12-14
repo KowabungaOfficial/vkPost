@@ -31,7 +31,8 @@ namespace vkPost
                       std::vector<VkImage> inputImages,
                       std::vector<VkImage> outputImages,
                       Config*              pConfig,
-                      std::string          effectName);
+                      std::string          effectName,
+                      VkColorSpaceKHR      colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
         void virtual applyEffect(uint32_t imageIndex, VkCommandBuffer commandBuffer) override;
         void virtual updateEffect() override;
         void virtual useDepthImage(VkImageView depthImageView) override;
@@ -77,7 +78,9 @@ namespace vkPost
         std::vector<VkSampler>                samplers;
         Config*                               pConfig;
         std::string                           effectName;
-        reshadefx::module                     module;
+        reshadefx::effect_module                     module;
+        std::vector<uint32_t>                        spirvCode;
+        VkColorSpaceKHR                              colorSpace;
         std::vector<VkDeviceMemory>           textureMemory;
 
         VkFormat    inputOutputFormatUNORM;
@@ -101,10 +104,10 @@ namespace vkPost
         void          createReshadeModule();
         std::string   findTextureFile(const std::string& name);
         VkFormat      convertReshadeFormat(reshadefx::texture_format texFormat);
-        VkCompareOp   convertReshadeCompareOp(reshadefx::pass_stencil_func compareOp);
-        VkStencilOp   convertReshadeStencilOp(reshadefx::pass_stencil_op stencilOp);
-        VkBlendOp     convertReshadeBlendOp(reshadefx::pass_blend_op blendOp);
-        VkBlendFactor convertReshadeBlendFactor(reshadefx::pass_blend_func blendFactor);
+        VkCompareOp   convertReshadeCompareOp(reshadefx::stencil_func compareOp);
+        VkStencilOp   convertReshadeStencilOp(reshadefx::stencil_op stencilOp);
+        VkBlendOp     convertReshadeBlendOp(reshadefx::blend_op blendOp);
+        VkBlendFactor convertReshadeBlendFactor(reshadefx::blend_factor blendFactor);
     };
 } // namespace vkPost
 

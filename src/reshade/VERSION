@@ -1,0 +1,5 @@
+ReShade FX 6.8.0 (18deaa5)
+
+Local change: effect_codegen_spirv.cpp finalize_code() returns one module with all entry points and the
+default bindings (assemble_module(nullptr, ...)), instead of an empty string. vkPost uses one descriptor set
+layout for all passes of an effect, like it did with ReShade 4.

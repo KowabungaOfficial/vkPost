@@ -28,7 +28,7 @@ namespace vkPost
                 if (!disVar || !std::strcmp(disVar, ""))
                 {
                     usesX11 = 0;
-                    Logger::info("DISPLAY is not set, key bindings are not available (native Wayland is not supported for key input yet)");
+                    Logger::debug("DISPLAY is not set, no X11 key input");
                 }
                 else
                 {

@@ -23,8 +23,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
+            libwayland-dev libxkbcommon-dev libstb-dev clang \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
-            xvfb xdotool x11-utils imagemagick locales
+            xvfb xdotool x11-utils imagemagick locales sway wtype grim
           # the unit tests check that number parsing ignores a comma decimal separator locale
           sudo locale-gen de_DE.UTF-8
 
@@ -36,16 +37,36 @@ jobs:
       - name: Unit tests
         run: meson test -C build --print-errorlogs
 
-      - name: Get ReShade shaders
+      - name: Build with the system stb
         run: |
-          git clone --depth 1 -b slim https://github.com/crosire/reshade-shaders /tmp/reshade-shaders
-          git clone --depth 1 -b legacy https://github.com/crosire/reshade-shaders /tmp/reshade-legacy
-          cp /tmp/reshade-legacy/Shaders/*.fx /tmp/reshade-shaders/Shaders/
-          cp -n /tmp/reshade-legacy/Textures/* /tmp/reshade-shaders/Textures/ || true
+          meson setup -Dsystem_stb=enabled build-system-stb
+          ninja -C build-system-stb
+
+      - name: Build with Clang
+        run: |
+          CC=clang CXX=clang++ meson setup -Dtests=true build-clang
+          ninja -C build-clang
+          meson test -C build-clang --print-errorlogs
+
+      - name: Get ReShade shaders
+        # pinned, so that changes in the shader repositories can't break the build
+        run: |
+          fetch() {
+            mkdir -p "$1" && git -C "$1" init -q && git -C "$1" fetch -q --depth 1 "$2" "$3" && git -C "$1" checkout -q FETCH_HEAD
+          }
+          fetch /tmp/shaders/reshade-shaders https://github.com/crosire/reshade-shaders fd0022170615ce0d8162d219bff07232fa6dd84f
+          fetch /tmp/reshade-legacy https://github.com/crosire/reshade-shaders bcb5ba54199f4455026dd8ba66dc1b74461d3152
+          cp /tmp/reshade-legacy/Shaders/*.fx /tmp/shaders/reshade-shaders/Shaders/
+          cp --update=none /tmp/reshade-legacy/Textures/* /tmp/shaders/reshade-shaders/Textures/
+          fetch /tmp/shaders/SweetFX https://github.com/CeeJayDK/SweetFX 93ddf39b357f5da534ed6d34ba4ec8cc7dcfa361
+          fetch /tmp/shaders/prod80 https://github.com/prod80/prod80-ReShade-Repository 1c2ed5b093b03c558bfa6aea45c2087052e99554
+          fetch /tmp/shaders/qUINT https://github.com/martymcmodding/qUINT 98fed77b26669202027f575a6d8f590426c21ebd
+          fetch /tmp/shaders/FXShaders https://github.com/luluco250/FXShaders 76365e35c48e30170985ca371e67d8daf8eb9a98
+          fetch /tmp/shaders/AstrayFX https://github.com/BlueSkyDefender/AstrayFX 59bae8b33e34f37a8e521e666864085ccbf08535
 
       - name: Runtime tests
         env:
-          RESHADE_SHADERS: /tmp/reshade-shaders
+          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX
         run: tests/run-runtime-tests.sh build
 
       - name: Upload logs
@@ -67,7 +88,8 @@ jobs:
           sudo dpkg --add-architecture i386
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            meson ninja-build g++-multilib pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev:i386
+            meson ninja-build g++-multilib pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev:i386 \
+            libwayland-dev:i386 libxkbcommon-dev:i386
 
       - name: Build
         run: |
@@ -91,7 +113,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             ca-certificates git meson ninja-build g++ g++-multilib pkg-config glslang-tools libvulkan-dev spirv-headers \
-            libx11-dev libx11-dev:i386 file
+            libx11-dev libx11-dev:i386 libwayland-dev libwayland-dev:i386 libxkbcommon-dev libxkbcommon-dev:i386 file
 
       - uses: actions/checkout@v4
 
@@ -196,6 +218,9 @@ jobs:
             sed -i "s/^pkgver=.*/pkgver=$VERSION/; s/^pkgrel=.*/pkgrel=1/" "$dir/PKGBUILD"
           done
           chown -R builder: AUR
+          # no -debug packages in the release, they are big and nobody installs them from there
+          sed -i -E 's/^(OPTIONS=\(.*[( ])debug([ )])/\1!debug\2/' /etc/makepkg.conf
+          grep '^OPTIONS=' /etc/makepkg.conf
           for dir in AUR AUR/32bit; do
             (
               cd "$dir"
