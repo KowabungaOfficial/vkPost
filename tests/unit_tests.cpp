@@ -78,6 +78,7 @@ namespace
             unsetenv("VKPOST_CONFIG_FILE");
             unsetenv("VKPOST_CONFIG");
             unsetenv("VKBASALT_CONFIG_FILE");
+            unsetenv("VKBASALT_CONFIG");
         }
 
         ~Sandbox()
@@ -138,6 +139,16 @@ namespace
         CHECK(effects.size() == 2 && effects[0] == "fxaa");
         CHECK(config.getOption<float>("casSharpness") == 0.9f);
         unsetenv("VKPOST_CONFIG");
+
+        // vkBasalt style variable as a fallback
+        setenv("VKBASALT_CONFIG", "casSharpness=0.3", 1);
+        Config vkBasaltConfig;
+        CHECK(vkBasaltConfig.getOption<float>("casSharpness") == 0.3f);
+        setenv("VKPOST_CONFIG", "casSharpness=0.7", 1);
+        Config both;
+        CHECK(both.getOption<float>("casSharpness") == 0.7f);
+        unsetenv("VKPOST_CONFIG");
+        unsetenv("VKBASALT_CONFIG");
     }
 
     void testFloatParsingIgnoresLocale()
