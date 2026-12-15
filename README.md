@@ -10,7 +10,9 @@ Built in effects:
 - Debanding (`deband`)
 - Color correction (`color`): brightness, contrast, gamma, saturation, vibrance and temperature
 
-Plus [ReShade FX shaders](#reshade-fx-shaders).
+Plus [ReShade FX shaders](#reshade-fx-shaders), compiled with ReShade 6.8.
+
+What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
 ---------------------------------------------------------
 
@@ -31,8 +33,10 @@ vkPost is a continuation of where vkBasalt left off.
 | Key bindings | One key, X11 only | Key combinations, e.g. `Control_L+F12`, and a reload key, on X11 **and native Wayland** |
 | ReShade compiler | ReShade 4.x | **ReShade 6.8**, tested in CI with SweetFX, prod80, qUINT, FXShaders and AstrayFX |
 | Several shader collections | One include and texture path | `:`-separated paths, `**` searches subfolders |
+| ReShade shader settings in the config | Single values | Single values, vectors (`Tint = 1.0,0.8,0.6`) and on/off switches |
+| Config after installing from the AUR | Copy the example yourself | Ready to use in `/etc/vkPost.conf`, set up for reshade-shaders-git |
 | Steam Deck / distros without a package | Build it yourself | [`install.sh`](#-steam-deck-and-other-distros), no root needed |
-| Existing `vkBasalt.conf` (e.g. from GOverlay) | | Used automatically if there is no `vkPost.conf` |
+| Existing `vkBasalt.conf` (e.g. from GOverlay) | | Used automatically if you have no `vkPost.conf` of your own |
 | Validation | | Tested in CI with the Vulkan validation and synchronization validation layers |
 
 vkPost also fixes Vulkan synchronization bugs inherited from vkBasalt (depth buffer, multiple swapchains, ReShade passes and mipmaps), no longer blocks other game threads while waiting for vsync, and submits its work on the game's own present queue.
@@ -42,7 +46,12 @@ vkPost also fixes Vulkan synchronization bugs inherited from vkBasalt (depth buf
 ## <img style="width: 18px; height: 18px;" src="misc/vkPostRightArrow.svg"> How To Install
 
 > [!IMPORTANT]
-> The Arch packages and the Steam Deck installer set up the default config for you. Otherwise get [vkPost.conf](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) and place it in any of these [locations](#-configure).
+> vkPost's settings are in a config file, `vkPost.conf`. Where it comes from depends on how you install vkPost:
+> - **AUR**: installed for you as `/etc/vkPost.conf`
+> - **Steam Deck installer**: installed for you as `~/.config/vkPost/vkPost.conf`
+> - **Prebuilt pacman packages and building from source**: download the [default config](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) and save it as `~/.config/vkPost/vkPost.conf`, or in one of the other [locations](#-configure)
+>
+> Already using vkBasalt? Your `vkBasalt.conf` works too, see [Switching From vkBasalt](#switching-from-vkbasalt).
 
 ### <img style="width: 30px; height: 30px;" src="misc/ArchLinuxLogo.svg"> Arch/Arch Based Distros:
 *It is recommended to install both the 32-bit and 64-bit versions*
@@ -60,7 +69,9 @@ yay -S vkpost
 yay -S lib32-vkpost
 ```
 
-The package installs the default config to `/etc/vkPost.conf`, with `reshadeIncludePath` and `reshadeTexturePath` set for [reshade-shaders-git](https://aur.archlinux.org/packages/reshade-shaders-git). Edit it there for all users, or copy it to `~/.config/vkPost/vkPost.conf` for settings of your own. Pacman keeps your changes to `/etc/vkPost.conf` when updating and saves a new default config as `/etc/vkPost.conf.pacnew`.
+The `vkpost` package installs the default config to `/etc/vkPost.conf`, with `reshadeIncludePath` and `reshadeTexturePath` already set for [reshade-shaders-git](https://aur.archlinux.org/packages/reshade-shaders-git). `lib32-vkpost` uses the same file.
+- Edit `/etc/vkPost.conf` (as root) to change the settings for all users. Pacman keeps your changes when updating and saves a newer default config next to it as `/etc/vkPost.conf.pacnew`.
+- Or copy it to `~/.config/vkPost/vkPost.conf` for settings of your own, that file is used instead and needs no root.
 
 #### Pacman from binary
 64bit Version:
@@ -75,7 +86,8 @@ wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.6.0/lib32-
 sudo pacman -U lib32-vkpost-0.6.0-1-x86_64.pkg.tar.zst
 ```
 
-These 0.6.0 packages don't include the config yet (the AUR package does): copy the [default config](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) to one of [these locations](#-configure).
+> [!NOTE]
+> The prebuilt 0.6.0 packages don't include a config, unlike the AUR package. Download the [default config](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) and save it as `~/.config/vkPost/vkPost.conf`.
 
 ### <img style="width: 30px; height: 30px;" src="misc/SteamLogo.svg"> Steam Deck And Other Distros
 The installer puts vkPost into your home folder (`~/.local`), for both 32 and 64-bit games. It needs no root and survives SteamOS updates.
@@ -84,9 +96,9 @@ On the Steam Deck switch to Desktop Mode, open Konsole and run:
 ```sh
 curl -fsSL https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/install.sh | bash
 ```
-Or download `vkPost-<version>-linux.tar.gz` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases), extract it and run `./install.sh`.
+Or download `vkPost-v<version>-linux.tar.gz` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases), extract it and run `./install.sh`.
 
-Then add `ENABLE_VKPOST=1 %command%` to the launch options of a game (see [Steam](#-steam) below). The config is in `~/.config/vkPost/vkPost.conf`.
+Then add `ENABLE_VKPOST=1 %command%` to the launch options of a game (see [Steam](#-steam) below). The config is in `~/.config/vkPost/vkPost.conf`. Running the installer again updates vkPost and keeps your config.
 
 To remove it again: `./install.sh --uninstall` (your config is kept).
 
@@ -160,7 +172,7 @@ The config file is searched for in the following locations, the first one found 
 * `/usr/share/vkPost/vkPost.conf`
 * a system-wide vkBasalt config (`/etc/vkBasalt.conf`, ...)
 
-Your own configs always come before the system-wide ones.
+Your own configs always come before the system-wide ones, so a `~/.config/vkPost/vkPost.conf` or a vkBasalt config of yours is used even when the AUR package's `/etc/vkPost.conf` is installed. To see which file is used, start the game with `VKPOST_LOG_LEVEL=info`, vkPost prints `config file: ...`.
 
 ### Effects
 
@@ -195,7 +207,7 @@ reshadeTexturePath = /home/user/reshade-shaders/Textures
 reshadeIncludePath = /home/user/reshade-shaders/Shaders
 ```
 
-`reshadeIncludePath` and `reshadeTexturePath` are optional when the `Shaders` and `Textures` folders are next to each other, like in the reshade-shaders repo. Textures in subfolders of `Textures` are found too.
+`reshadeIncludePath` and `reshadeTexturePath` are optional when the `Shaders` and `Textures` folders are next to each other, like in the reshade-shaders repo. Textures in subfolders of `Textures` are found too. With the AUR package and [reshade-shaders-git](https://aur.archlinux.org/packages/reshade-shaders-git), `/etc/vkPost.conf` already sets both to `/opt/reshade/shaders` and `/opt/reshade/textures`.
 
 To use several shader collections at once, separate the paths with `:`. A path ending in `**` also searches its subfolders, like ReShade does:
 
@@ -204,7 +216,7 @@ reshadeIncludePath = /home/user/reshade-shaders/Shaders:/home/user/SweetFX/Shade
 reshadeTexturePath = /home/user/reshade-shaders/Textures:/home/user/SweetFX/Textures/**
 ```
 
-The built in compiler is ReShade 6.8, so shaders written for current ReShade work, including ones that use `BUFFER_COLOR_BIT_DEPTH`, `tex2Dgather`, `tex2Doffset` and render targets with their own blend states. Uniforms without a source (the sliders in the ReShade UI) can be set in the config with the uniform's name, e.g. `Strength = 0.5` or `Tint = 1.0,0.8,0.6`. A few things are not supported and the shader is skipped with an error message instead: compute shaders, 3D textures and shaders with errors that ReShade also rejects.
+The built in compiler is ReShade 6.8, so shaders written for current ReShade work, including ones that use `BUFFER_COLOR_BIT_DEPTH`, `tex2Dgather`, `tex2Doffset` and render targets with their own blend states. The settings of a shader (the sliders and checkboxes in the ReShade UI) can be set in the config with the name of the uniform in the `.fx` file, e.g. `Strength = 0.5`, `Tint = 1.0,0.8,0.6` or `UseDepth = true`. Settings you don't set keep the shader's default. A few things are not supported and the shader is skipped with an error message instead: compute shaders, 3D textures and shaders with errors that ReShade also rejects.
 
 #### In-Game Input
 
@@ -216,7 +228,11 @@ Keys use X11 names, for example `Home`, `End`, `Insert`, `Delete`, `Prior` (Page
 Keys work in X11 and XWayland games (all Proton/Wine games) and in native Wayland games. On Wayland, vkPost listens to the keyboard of the game's own window through the game's Wayland connection, so keys only work while the game has focus, like in the game itself.
 
 ### Switching From vkBasalt
-vkPost reads vkBasalt configs as they are: if you have no `vkPost.conf`, your `vkBasalt.conf` is used. Use `ENABLE_VKPOST=1` instead of `ENABLE_VKBASALT=1` and don't enable both layers at the same time, or the effects are applied twice.
+vkPost reads vkBasalt configs as they are. If you have no `vkPost.conf` of your own (e.g. `~/.config/vkPost/vkPost.conf` or one in the game's folder), your `vkBasalt.conf` is used, also when the AUR package's `/etc/vkPost.conf` is installed. This includes configs written by GOverlay. `VKBASALT_CONFIG` and `VKBASALT_CONFIG_FILE` work too.
+
+The Steam Deck installer creates `~/.config/vkPost/vkPost.conf`, which is used instead of a `vkBasalt.conf`. Delete it to keep using your vkBasalt config.
+
+Use `ENABLE_VKPOST=1` instead of `ENABLE_VKBASALT=1` and don't enable both layers at the same time, or the effects are applied twice.
 
 ---------------------------------------------------------
 ## <img style="width: 18px; height: 18px;" src="misc/vkPostRightArrow.svg"> Building From Source And Debugging
@@ -295,11 +311,11 @@ Based on vkBasalt, but takes the word Basalt out for Post, which hints at Post-P
 Yes.
 #### Does it work on the Steam Deck?
 Yes, see [Steam Deck And Other Distros](#-steam-deck-and-other-distros).
-#### Will there be a openGl version?
+#### Will there be an OpenGL version?
 I will look into it. In the meantime if anyone wants to add it I will happily include it.
-#### Will you add Wayland support?
+#### Does it work on Wayland?
 Yes. Effects and key bindings work in native Wayland games and in XWayland games.
 #### Will there be a GUI in the future?
 Not for this project, but if anyone wants to make one they are free to. Since the config reloads live, any text editor works as a GUI, and tools that write a `vkBasalt.conf` such as GOverlay work too.
-#### Can you make reshade shaders work?
-They work, see [Reshade Fx Shaders](#reshade-fx-shaders). The built in compiler is ReShade 6.8. Compute shaders are the biggest missing piece, contributions are welcome.
+#### Do ReShade shaders work?
+Yes, see [Reshade Fx Shaders](#reshade-fx-shaders). The built in compiler is ReShade 6.8. Compute shaders are the biggest missing piece, contributions are welcome.
