@@ -246,12 +246,15 @@ jobs:
           git config --global user.email "${{ github.repository_owner }}@users.noreply.github.com"
           publish() {
             local dir="$1" pkg="$2"
-            shift 2
             rm -rf "/tmp/$pkg"
             git clone "ssh://aur@aur.archlinux.org/$pkg.git" "/tmp/$pkg"
-            for file in PKGBUILD .SRCINFO "$@"; do
-              cp "$dir/$file" "/tmp/$pkg/"
+            # the AUR repository mirrors the package's folder here: every tracked file of the folder (patches,
+            # install scripts, ...; not its subfolders) and the generated .SRCINFO, files removed here are removed there
+            git -C "/tmp/$pkg" rm -rq --ignore-unmatch .
+            git ls-files -- "$dir" | grep -v "^$dir/.*/" | while read -r file; do
+              cp "$file" "/tmp/$pkg/"
             done
+            cp "$dir/.SRCINFO" "/tmp/$pkg/"
             git -C "/tmp/$pkg" add -A
             if git -C "/tmp/$pkg" diff --cached --quiet; then
               echo "$pkg is already up to date"
@@ -260,5 +263,5 @@ jobs:
             git -C "/tmp/$pkg" commit -m "Update to ${TAG#v}"
             git -C "/tmp/$pkg" push origin HEAD:master
           }
-          publish AUR vkpost vkpost.install
+          publish AUR vkpost
           publish AUR/32bit lib32-vkpost

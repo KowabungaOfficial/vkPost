@@ -62,20 +62,20 @@ yay -S lib32-vkpost
 
 The package installs the default config to `/etc/vkPost.conf`, with `reshadeIncludePath` and `reshadeTexturePath` set for [reshade-shaders-git](https://aur.archlinux.org/packages/reshade-shaders-git). Edit it there for all users, or copy it to `~/.config/vkPost/vkPost.conf` for settings of your own. Pacman keeps your changes to `/etc/vkPost.conf` when updating and saves a new default config as `/etc/vkPost.conf.pacnew`.
 
-Don't forget to copy the [default config](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) to [here](#-configure).
-
 #### Pacman from binary
 64bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.5.0/vkpost-0.5.0-1-x86_64.pkg.tar.zst
-sudo pacman -U vkpost-0.5.0-1-x86_64.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.6.0/vkpost-0.6.0-1-x86_64.pkg.tar.zst
+sudo pacman -U vkpost-0.6.0-1-x86_64.pkg.tar.zst
 ```
 
 32bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.5.0/lib32-vkpost-0.5.0-1-x86_64.pkg.tar.zst
-sudo pacman -U lib32-vkpost-0.5.0-1-x86_64.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.6.0/lib32-vkpost-0.6.0-1-x86_64.pkg.tar.zst
+sudo pacman -U lib32-vkpost-0.6.0-1-x86_64.pkg.tar.zst
 ```
+
+These 0.6.0 packages don't include the config yet (the AUR package does): copy the [default config](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) to one of [these locations](#-configure).
 
 ### <img style="width: 30px; height: 30px;" src="misc/SteamLogo.svg"> Steam Deck And Other Distros
 The installer puts vkPost into your home folder (`~/.local`), for both 32 and 64-bit games. It needs no root and survives SteamOS updates.

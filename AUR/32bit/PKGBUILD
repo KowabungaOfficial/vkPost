@@ -6,8 +6,8 @@
 # Contributor: rodrigo21
 
 pkgname='lib32-vkpost'
-pkgver=0.5.0
-pkgrel=1
+pkgver=0.6.0
+pkgrel=2
 pkgdesc='A Vulkan Post Processing Layer For Linux (32-bit). Next Gen vkBasalt.'
 arch=('x86_64')
 url='https://github.com/KowabungaOfficial/vkPost'
@@ -18,9 +18,20 @@ optdepends=('reshade-shaders-git: collection of shaders to use with vkPost'
             'lib32-wayland: key bindings in native Wayland games'
             'lib32-libxkbcommon: key bindings in native Wayland games'
             'vkpost: default config at /etc/vkPost.conf')
-source=("${url}/releases/download/v${pkgver}/vkPost-${pkgver}.tar.gz")
+source=("${url}/releases/download/v${pkgver}/vkPost-${pkgver}.tar.gz"
+        'vkpost-0.6.0-config-order.patch')
 # updated with updpkgsums when releasing, the release workflow does it automatically
-b2sums=('SKIP')
+b2sums=('1361d93d2b5e7f3befa7117348cf304c6ff93b0ea7be12386c6f9b31bdf6b981b7edbf89545ef35bbbaf66f637151a5f8051136b192435bf2e6f079c1610efec'
+        '5c3558ae1d67d3f7e3a51a8446061657be3fcc870ba350e566fb439883d06459aa082b57c30d532d50f4848118c93a5b5906b764d45f284c2fd22dab3851da0d')
+
+prepare() {
+  cd "${srcdir}/vkPost-${pkgver}"
+  # 0.6.0 only: the user's own configs (also a GOverlay vkBasalt.conf) before /etc/vkPost.conf,
+  # backported from main, newer versions have it. Remove the patch from source=() after 0.6.0.
+  if [ "${pkgver}" = 0.6.0 ]; then
+    patch -Np1 -i "${srcdir}/vkpost-0.6.0-config-order.patch"
+  fi
+}
 
 build() {
   cd "${srcdir}/vkPost-${pkgver}"
