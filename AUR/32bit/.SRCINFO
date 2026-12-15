@@ -1,0 +1,27 @@
+pkgbase = lib32-vkpost
+	pkgdesc = A Vulkan Post Processing Layer For Linux (32-bit). Next Gen vkBasalt.
+	pkgver = 0.6.0
+	pkgrel = 2
+	url = https://github.com/KowabungaOfficial/vkPost
+	arch = x86_64
+	license = Zlib
+	makedepends = glslang
+	makedepends = meson
+	makedepends = ninja
+	makedepends = spirv-headers
+	makedepends = vulkan-headers
+	makedepends = lib32-wayland
+	makedepends = lib32-libxkbcommon
+	depends = lib32-glibc
+	depends = lib32-gcc-libs
+	depends = lib32-libx11
+	optdepends = reshade-shaders-git: collection of shaders to use with vkPost
+	optdepends = lib32-wayland: key bindings in native Wayland games
+	optdepends = lib32-libxkbcommon: key bindings in native Wayland games
+	optdepends = vkpost: default config at /etc/vkPost.conf
+	source = https://github.com/KowabungaOfficial/vkPost/releases/download/v0.6.0/vkPost-0.6.0.tar.gz
+	source = vkpost-0.6.0-config-order.patch
+	b2sums = 1361d93d2b5e7f3befa7117348cf304c6ff93b0ea7be12386c6f9b31bdf6b981b7edbf89545ef35bbbaf66f637151a5f8051136b192435bf2e6f079c1610efec
+	b2sums = 5c3558ae1d67d3f7e3a51a8446061657be3fcc870ba350e566fb439883d06459aa082b57c30d532d50f4848118c93a5b5906b764d45f284c2fd22dab3851da0d
+
+pkgname = lib32-vkpost
