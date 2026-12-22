@@ -1,9 +1,9 @@
 {
   "file_format_version" : "1.0.0",
   "layer" : {
-    "name": "VK_LAYER_VKPOST_post_processing",
+    "name": "@layer_name@",
     "type": "GLOBAL",
-    "library_path": "libvkpost.so",
+    "library_path": "@library_path@",
     "api_version": "1.3.223",
     "implementation_version": "1",
     "description": "A Post Processing Layer",
