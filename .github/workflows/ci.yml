@@ -7,6 +7,11 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      aur_tag:
+        description: Publish this release to the AUR again, e.g. v0.6.2 (the Arch job builds and publishes it; leave empty for a normal CI run)
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -344,16 +349,20 @@ jobs:
 
   arch:
     # Builds the vkpost and lib32-vkpost packages with makepkg, attaches them to the release and,
-    # if the repository secret AUR_SSH_PRIVATE_KEY holds the SSH key of the AUR account, publishes both to the AUR
+    # if the repository secret AUR_SSH_PRIVATE_KEY holds the SSH key of the AUR account, publishes both to the AUR.
+    # Run manually with the input aur_tag, it builds and publishes that release again (with this workflow), but
+    # leaves the release itself alone.
     name: Arch packages and AUR
     needs: [source]
-    if: github.event_name == 'release'
+    if: >-
+      ${{ !cancelled() && needs.source.result != 'failure' &&
+      (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.aur_tag != '')) }}
     runs-on: ubuntu-24.04
     container: archlinux:base-devel
     permissions:
       contents: write
     env:
-      TAG: ${{ github.event.release.tag_name }}
+      TAG: ${{ github.event.release.tag_name || inputs.aur_tag }}
       GH_TOKEN: ${{ github.token }}
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
     steps:
@@ -366,6 +375,9 @@ jobs:
           useradd -m builder
 
       - uses: actions/checkout@v4
+        with:
+          # the release's own PKGBUILDs, also when publishing an older release manually
+          ref: ${{ env.TAG }}
 
       - name: Build packages
         run: |
@@ -389,17 +401,29 @@ jobs:
           ls -l AUR/*.pkg.tar.zst AUR/32bit/*.pkg.tar.zst
 
       - name: Upload packages
+        if: github.event_name == 'release'
         run: gh release upload "$TAG" AUR/*.pkg.tar.zst AUR/32bit/*.pkg.tar.zst --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Publish to the AUR
-        if: env.AUR_SSH_PRIVATE_KEY != ''
         run: |
+          if [ -z "$AUR_SSH_PRIVATE_KEY" ]; then
+            echo "::warning::The repository secret AUR_SSH_PRIVATE_KEY is not set, nothing was published to the AUR"
+            # a manual run is only for publishing
+            [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]
+            exit
+          fi
           install -dm700 ~/.ssh
           # without Windows line endings, which a key pasted on Windows can have and ssh refuses
           printf '%s\n' "$AUR_SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/aur
           chmod 600 ~/.ssh/aur
-          ssh-keyscan -t ed25519,rsa aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
-          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes"
+          ssh-keyscan -t ed25519 aur.archlinux.org > ~/.ssh/aur_known_hosts
+          if [ ! -s ~/.ssh/aur_known_hosts ]; then
+            echo "::error::Could not get the AUR's SSH host key"
+            exit 1
+          fi
+          ssh-keygen -lf ~/.ssh/aur_known_hosts
+          # ssh looks for known hosts in the home folder of the user (root), not in $HOME, so say where they are
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes -o UserKnownHostsFile=$HOME/.ssh/aur_known_hosts"
           git config --global user.name "${{ github.repository_owner }}"
           git config --global user.email "${{ github.repository_owner }}@users.noreply.github.com"
           publish() {
