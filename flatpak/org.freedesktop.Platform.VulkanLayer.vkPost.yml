@@ -1,0 +1,63 @@
+# vkPost as a Flatpak extension, for Flatpak apps such as Steam (com.valvesoftware.Steam) and Faugus Launcher.
+# Both the 64 and the 32-bit layer are in it, for 32-bit games, the same way as the vkBasalt and MangoHud extensions.
+#
+# This manifest builds the vkPost checkout it is in:
+#   flatpak-builder --user --install --install-deps-from=flathub --force-clean ../build-flatpak org.freedesktop.Platform.VulkanLayer.vkPost.yml
+# make-flathub-submission.sh turns it into the manifest for Flathub, which builds a release tag instead.
+id: org.freedesktop.Platform.VulkanLayer.vkPost
+branch: '26.08'
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+build-extension: true
+appstream-compose: false
+sdk-extensions:
+  - org.freedesktop.Sdk.Compat.i386
+  - org.freedesktop.Sdk.Extension.toolchain-i386
+build-options:
+  prefix: /usr/lib/extensions/vulkan/vkPost
+  strip: true
+modules:
+  - name: vkPost
+    buildsystem: meson
+    build-options:
+      libdir: lib/x86_64-linux-gnu
+    # the library goes to lib/<arch>/vkpost, the layer manifests (vkPost.x86_64.json, vkPost.x86.json) get its full path
+    config-opts: &vkpost-config-opts
+      - --buildtype=release
+      - -Dappend_libdir_vkpost=true
+    # post-install runs in meson's build folder inside the source
+    post-install:
+      # used when there is no config of the user's own (~/.var/app/<app id>/config/vkPost/vkPost.conf)
+      - install -Dm644 ../config/vkPost.conf ${FLATPAK_DEST}/share/vkPost/vkPost.conf
+      - install -Dm644 ../LICENSE ${FLATPAK_DEST}/share/licenses/vkPost/LICENSE
+    sources: &vkpost-sources
+      - type: dir
+        path: ..
+        skip:
+          - .git
+          - .flatpak-builder
+          - build
+          - builddir
+          - build-flatpak
+          - repo
+
+  - name: vkPost-32bit
+    buildsystem: meson
+    build-options:
+      libdir: lib/i386-linux-gnu
+      prepend-pkg-config-path: /usr/lib/i386-linux-gnu/pkgconfig
+      append-path: /usr/lib/sdk/toolchain-i386/bin
+      env:
+        CC: i686-unknown-linux-gnu-gcc
+        CXX: i686-unknown-linux-gnu-g++
+    config-opts: *vkpost-config-opts
+    sources: *vkpost-sources
+
+  - name: metainfo
+    buildsystem: simple
+    build-commands:
+      - install -Dm644 -t ${FLATPAK_DEST}/share/metainfo ${FLATPAK_ID}.metainfo.xml
+    sources:
+      - type: file
+        path: org.freedesktop.Platform.VulkanLayer.vkPost.metainfo.xml

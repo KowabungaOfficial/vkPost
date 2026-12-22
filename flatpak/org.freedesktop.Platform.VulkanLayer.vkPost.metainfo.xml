@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="addon">
+  <id>org.freedesktop.Platform.VulkanLayer.vkPost</id>
+  <extends>org.freedesktop.Platform</extends>
+  <name>vkPost</name>
+  <summary>Vulkan post processing layer for games, the continuation of vkBasalt</summary>
+  <description>
+    <p>
+      vkPost enhances the visuals of Vulkan games and of DirectX games through DXVK and VKD3D-Proton: sharpening,
+      anti-aliasing, color correction, LUTs, debanding and ReShade FX shaders. Enable it for a game with
+      ENABLE_VKPOST=1.
+    </p>
+  </description>
+  <developer id="io.github.kowabungaofficial">
+    <name>KowabungaOfficial</name>
+  </developer>
+  <url type="homepage">https://github.com/KowabungaOfficial/vkPost</url>
+  <url type="bugtracker">https://github.com/KowabungaOfficial/vkPost/issues</url>
+  <project_license>Zlib</project_license>
+  <metadata_license>CC0-1.0</metadata_license>
+  <releases>
+    <release version="0.6.0" date="2026-12-14"/>
+    <release version="0.5.0" date="2026-12-14"/>
+    <release version="0.4.6" date="2025-03-20"/>
+  </releases>
+</component>
