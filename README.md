@@ -49,7 +49,7 @@ vkPost also fixes Vulkan synchronization bugs inherited from vkBasalt (depth buf
 > vkPost's settings are in a config file, `vkPost.conf`. Where it comes from depends on how you install vkPost:
 > - **AUR**: installed for you as `/etc/vkPost.conf`
 > - **Steam Deck installer**: installed for you as `~/.config/vkPost/vkPost.conf`
-> - **Flatpak**: the extension has a default config; your own goes into the app's folder, e.g. `~/.var/app/com.valvesoftware.Steam/config/vkPost/vkPost.conf`
+> - **Flatpak**: works with default settings; your own config goes into the app's folder, e.g. `~/.var/app/com.valvesoftware.Steam/config/vkPost/vkPost.conf`
 > - **Prebuilt pacman packages and building from source**: download the [default config](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) and save it as `~/.config/vkPost/vkPost.conf`, or in one of the other [locations](#-configure)
 >
 > Already using vkBasalt? Your `vkBasalt.conf` works too, see [Switching From vkBasalt](#switching-from-vkbasalt).
@@ -116,7 +116,7 @@ Enable it like on the system: for one game in Steam add `ENABLE_VKPOST=1 %comman
 flatpak override --user --env=ENABLE_VKPOST=1 io.github.Faugus.faugus-launcher
 ```
 
-**Config:** without a config of your own, the extension's default config is used. Your own config goes into the app's config folder, `~/.var/app/<app id>/config/vkPost/vkPost.conf`:
+**Config:** without a config of your own, vkPost uses its default settings (CAS sharpening, like the [default config](config/vkPost.conf)). Your own config goes into the app's config folder, `~/.var/app/<app id>/config/vkPost/vkPost.conf`:
 ```sh
 mkdir -p ~/.var/app/com.valvesoftware.Steam/config/vkPost
 curl -L https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf -o ~/.var/app/com.valvesoftware.Steam/config/vkPost/vkPost.conf

@@ -77,7 +77,7 @@ flatpak override --user --env=ENABLE_VKPOST=1 $APP_ID
 ```
 
 ## Config
-Without a config of your own, the default config of the extension is used. Your own config goes into the app's config folder, changes apply while the game is running:
+Without a config of your own, vkPost uses its default settings (CAS sharpening). Your own config goes into the app's config folder, changes apply while the game is running:
 ```bash
 mkdir -p ~/.var/app/$APP_ID/config/vkPost
 curl -L https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf -o ~/.var/app/$APP_ID/config/vkPost/vkPost.conf
