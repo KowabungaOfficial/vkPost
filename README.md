@@ -49,6 +49,7 @@ vkPost also fixes Vulkan synchronization bugs inherited from vkBasalt (depth buf
 > vkPost's settings are in a config file, `vkPost.conf`. Where it comes from depends on how you install vkPost:
 > - **AUR**: installed for you as `/etc/vkPost.conf`
 > - **Steam Deck installer**: installed for you as `~/.config/vkPost/vkPost.conf`
+> - **Flatpak**: the extension has a default config; your own goes into the app's folder, e.g. `~/.var/app/com.valvesoftware.Steam/config/vkPost/vkPost.conf`
 > - **Prebuilt pacman packages and building from source**: download the [default config](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) and save it as `~/.config/vkPost/vkPost.conf`, or in one of the other [locations](#-configure)
 >
 > Already using vkBasalt? Your `vkBasalt.conf` works too, see [Switching From vkBasalt](#switching-from-vkbasalt).
@@ -101,6 +102,34 @@ Or download `vkPost-v<version>-linux.tar.gz` from the [releases](https://github.
 Then add `ENABLE_VKPOST=1 %command%` to the launch options of a game (see [Steam](#-steam) below). The config is in `~/.config/vkPost/vkPost.conf`. Running the installer again updates vkPost and keeps your config.
 
 To remove it again: `./install.sh --uninstall` (your config is kept).
+
+### Flatpak (Flatpak Steam, Faugus Launcher and other Flatpak apps)
+Flatpak apps can't use a vkPost installed on the system, they need vkPost's Flatpak extension `org.freedesktop.Platform.VulkanLayer.vkPost`. It contains the 64 and the 32-bit layer and works with apps whose runtime is freedesktop 26.08 or based on it (like GNOME 51), such as Steam (`com.valvesoftware.Steam`) and Faugus Launcher (`io.github.Faugus.faugus-launcher`).
+
+Download `vkPost-<version>.flatpak` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) (releases after 0.6.0) and install it:
+```sh
+flatpak install --user vkPost-<version>.flatpak
+```
+
+Enable it like on the system: for one game in Steam add `ENABLE_VKPOST=1 %command%` to the launch options, or enable it for every game an app starts:
+```sh
+flatpak override --user --env=ENABLE_VKPOST=1 io.github.Faugus.faugus-launcher
+```
+
+**Config:** without a config of your own, the extension's default config is used. Your own config goes into the app's config folder, `~/.var/app/<app id>/config/vkPost/vkPost.conf`:
+```sh
+mkdir -p ~/.var/app/com.valvesoftware.Steam/config/vkPost
+curl -L https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf -o ~/.var/app/com.valvesoftware.Steam/config/vkPost/vkPost.conf
+```
+Changes apply while the game is running, like everywhere else.
+
+**ReShade shaders, textures and LUTs** must be in a folder the app can read. Flatpak Steam can read its own folder, so put them e.g. in `~/.var/app/com.valvesoftware.Steam/reshade-shaders` and use the full path in the config, or give Steam access to another folder:
+```sh
+flatpak override --user --filesystem=~/reshade-shaders:ro com.valvesoftware.Steam
+```
+Faugus Launcher can read your whole home folder.
+
+To remove it: `flatpak uninstall --user org.freedesktop.Platform.VulkanLayer.vkPost`.
 
 ### Other Distros
 Build it [from source](#-building-from-source-and-debugging) or use the installer above. Packagers for other distributions are very welcome.
@@ -164,7 +193,7 @@ Settings like the CAS sharpening strength are set in the config file. Every opti
 The config file is searched for in the following locations, the first one found is used:
 * a file set with the environment variable `VKPOST_CONFIG_FILE=/path/to/vkPost.conf`
 * `vkPost.conf` in the working directory of the game (useful for per game configs)
-* `$XDG_CONFIG_HOME/vkPost/vkPost.conf` or `~/.config/vkPost/vkPost.conf` if `XDG_CONFIG_HOME` is not set
+* `$XDG_CONFIG_HOME/vkPost/vkPost.conf` or `~/.config/vkPost/vkPost.conf` if `XDG_CONFIG_HOME` is not set (in a Flatpak app: `~/.var/app/<app id>/config/vkPost/vkPost.conf`)
 * `$XDG_DATA_HOME/vkPost/vkPost.conf` or `~/.local/share/vkPost/vkPost.conf` if `XDG_DATA_HOME` is not set
 * your vkBasalt config, in the same places (`VKBASALT_CONFIG_FILE`, `vkBasalt.conf`, `~/.config/vkBasalt/vkBasalt.conf`, ...), e.g. one written by GOverlay
 * `/etc/vkPost.conf` (installed by the Arch packages)
@@ -281,13 +310,20 @@ ninja -C builddir.32 install
 #### Build Options
 - `-Dstatic_libstdcxx=true` links libstdc++ statically, for binaries that run on other distributions and the Steam Deck (the release tarballs are built like this)
 - `-Dtests=true` builds the unit tests, run them with `meson test -C builddir`
-- `-Dappend_libdir_vkpost=true` installs the library to `<libdir>/vkpost`
+- `-Dappend_libdir_vkpost=true` installs the library to `<libdir>/vkpost`. The layer manifest then has the library's full path and is named `vkPost.<arch>.json`, so 32 and 64-bit builds can be installed side by side (the Flatpak extension is built like this)
 - `-Dwayland=disabled` builds without native Wayland key input (`auto` by default: used if wayland-client and xkbcommon are found)
 - `-Dsystem_stb=enabled` uses the system's stb headers instead of the bundled ones, for distributions that unbundle libraries
 - `-Doptimize_shaders=disabled` doesn't optimize the built in shaders with `glslangValidator -Os` (`auto` by default: used if glslang supports it)
 
+#### Flatpak
+The Flatpak extension is built from the checkout with:
+```sh
+flatpak-builder --user --install --install-deps-from=flathub --force-clean build-flatpak flatpak/org.freedesktop.Platform.VulkanLayer.vkPost.yml
+```
+`flatpak/test-in-sandbox.sh` then tests it inside a Flatpak sandbox (needs a display). `flatpak/make-flathub-submission.sh <tag>` writes the files for Flathub for a release.
+
 #### Tests
-`tests/run-runtime-tests.sh builddir` runs vkcube with vkPost under the Vulkan validation layer (with synchronization validation) for every effect, broken configs, live reload, the toggle key and window resizes. It works on a real GPU or with Mesa's software renderer lavapipe, and starts Xvfb if there is no display. Set `RESHADE_SHADERS=/path/to/reshade-shaders:/path/to/SweetFX` to also test every ReShade shader in those folders; shaders listed in `tests/reshade-expected-skips.txt` must be skipped with a clean error, every other shader must run without validation errors. If sway, wtype, grim and vkcube-wayland are installed it also tests the toggle key in a native Wayland window. CI runs all of it on every push, with pinned versions of the reshade-shaders, SweetFX, prod80, qUINT, FXShaders and AstrayFX collections.
+`tests/run-runtime-tests.sh builddir` runs vkcube with vkPost under the Vulkan validation layer (with synchronization validation) for every effect, broken configs, live reload, the toggle key and window resizes. It works on a real GPU or with Mesa's software renderer lavapipe, and starts Xvfb if there is no display. Set `RESHADE_SHADERS=/path/to/reshade-shaders:/path/to/SweetFX` to also test every ReShade shader in those folders; shaders listed in `tests/reshade-expected-skips.txt` must be skipped with a clean error, every other shader must run without validation errors. If sway, wtype, grim and vkcube-wayland are installed it also tests the toggle key in a native Wayland window. CI runs all of it on every push, with pinned versions of the reshade-shaders, SweetFX, prod80, qUINT, FXShaders and AstrayFX collections, and builds the Flatpak extension and tests it inside a Flatpak sandbox.
 
 #### Debug Output
 
@@ -311,6 +347,8 @@ Based on vkBasalt, but takes the word Basalt out for Post, which hints at Post-P
 Yes.
 #### Does it work on the Steam Deck?
 Yes, see [Steam Deck And Other Distros](#-steam-deck-and-other-distros).
+#### Does it work with Flatpak Steam or other Flatpak apps?
+Yes, with the Flatpak extension, see [Flatpak](#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps).
 #### Will there be an OpenGL version?
 I will look into it. In the meantime if anyone wants to add it I will happily include it.
 #### Does it work on Wayland?

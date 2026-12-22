@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### New
+- Flatpak extension `org.freedesktop.Platform.VulkanLayer.vkPost` (64 and 32-bit) for Flatpak apps such as Flatpak Steam and Faugus Launcher, attached to releases as `vkPost-<version>.flatpak` (issue #18). CI builds it and tests it inside a Flatpak sandbox
+
+### Fixed
+- `-Dappend_libdir_vkpost=true` installed a layer manifest that the Vulkan loader couldn't use: it only had the library's name, not its path. The manifest now has the full path, and per-architecture file and layer names so 32 and 64-bit builds can be installed together
+
 ### Changed
 - The Arch packages install the default config to `/etc/vkPost.conf` (with the paths for reshade-shaders-git), so vkPost works right after installing. Pacman keeps local changes to it
 - Config search order: the user's own configs come before system-wide ones, so a user's `vkBasalt.conf` (e.g. from GOverlay) is used before `/etc/vkPost.conf`. Before, any vkPost config, also a system-wide one, came before every vkBasalt config
