@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### New
+- Packages for Fedora and openSUSE (.rpm: vkpost for x86_64 and vkpost-32bit for 32-bit games) and for Debian and Ubuntu (.deb, amd64 and i386), with the default config in `/etc/vkPost.conf`, attached to releases. CI builds them and installs them on Fedora 44 and the newest Fedora, openSUSE Tumbleweed, Debian 12 and 13 and Ubuntu 22.04 and 24.04, and checks that the 64 and 32-bit layers load
+- `packaging/build-rpm.sh`, `packaging/build-deb.sh` and `packaging/test-packages.sh` build and test the packages in containers; `tests/vulkan-instance-test.c` checks that the Vulkan loader loads vkPost, also as a 32-bit program
+
 ## 0.6.1
 
 ### New

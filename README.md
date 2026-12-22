@@ -47,7 +47,7 @@ vkPost also fixes Vulkan synchronization bugs inherited from vkBasalt (depth buf
 
 > [!IMPORTANT]
 > vkPost's settings are in a config file, `vkPost.conf`. Where it comes from depends on how you install vkPost:
-> - **AUR and the prebuilt pacman packages**: installed for you as `/etc/vkPost.conf`
+> - **AUR, the prebuilt pacman packages and the Fedora, openSUSE, Debian and Ubuntu packages**: installed for you as `/etc/vkPost.conf`
 > - **Steam Deck installer**: installed for you as `~/.config/vkPost/vkPost.conf`
 > - **Flatpak**: works with default settings; your own config goes into the app's folder, e.g. `~/.var/app/com.valvesoftware.Steam/config/vkPost/vkPost.conf`
 > - **Building from source**: download the [default config](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) and save it as `~/.config/vkPost/vkPost.conf`, or in one of the other [locations](#-configure)
@@ -88,6 +88,28 @@ sudo pacman -U lib32-vkpost-0.6.1-1-x86_64.pkg.tar.zst
 ```
 
 Like the AUR package, these install the default config to `/etc/vkPost.conf`.
+
+### Fedora and openSUSE (.rpm)
+Download `vkpost-<version>-1.fc44.x86_64.rpm` and, for 32-bit games, `vkpost-32bit-<version>-1.fc44.i686.rpm` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) (releases after 0.6.1) and install both.
+
+Fedora:
+```sh
+sudo dnf install ./vkpost-*.rpm
+```
+openSUSE Tumbleweed:
+```sh
+sudo zypper install --allow-unsigned-rpm ./vkpost-*.rpm
+```
+They are built on Fedora 44 and tested on Fedora 44, the newest Fedora and openSUSE Tumbleweed. The default config is `/etc/vkPost.conf`; your changes to it are kept when updating. To remove vkPost: `sudo dnf remove vkpost vkpost-32bit` or `sudo zypper remove vkpost vkpost-32bit`.
+
+### Debian and Ubuntu (.deb)
+Download `vkpost_<version>-1_amd64.deb` and, for 32-bit games, `vkpost_<version>-1_i386.deb` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) (releases after 0.6.1) and install both:
+```sh
+sudo dpkg --add-architecture i386
+sudo apt update
+sudo apt install ./vkpost_*_amd64.deb ./vkpost_*_i386.deb
+```
+They are built on Debian 12 and tested on Debian 12 and 13 and Ubuntu 22.04 and 24.04. The default config is `/etc/vkPost.conf`; apt asks before replacing your changes to it. To remove vkPost: `sudo apt remove vkpost vkpost:i386`.
 
 ### <img style="width: 30px; height: 30px;" src="misc/SteamLogo.svg"> Steam Deck And Other Distros
 The installer puts vkPost into your home folder (`~/.local`), for both 32 and 64-bit games. It needs no root and survives SteamOS updates.
@@ -131,7 +153,7 @@ Faugus Launcher can read your whole home folder.
 To remove it: `flatpak uninstall --user org.freedesktop.Platform.VulkanLayer.vkPost`.
 
 ### Other Distros
-Build it [from source](#-building-from-source-and-debugging) or use the installer above. Packagers for other distributions are very welcome.
+Use the [installer](#-steam-deck-and-other-distros) or build it [from source](#-building-from-source-and-debugging). Packagers for other distributions are very welcome.
 
 ---------------------------------------------------------
 
@@ -321,8 +343,17 @@ flatpak-builder --user --install --install-deps-from=flathub --force-clean build
 ```
 `flatpak/test-in-sandbox.sh` then tests it inside a Flatpak sandbox (needs a display). `flatpak/make-flathub-submission.sh <tag>` writes the files for Flathub for a release.
 
+#### Fedora and Debian Packages
+The .rpm and .deb packages are built in containers of the distributions, for example with Docker:
+```sh
+docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src fedora:44 packaging/build-rpm.sh /out
+docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src debian:bookworm packaging/build-deb.sh /out
+docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bookworm packaging/build-deb.sh /out
+```
+`packaging/test-packages.sh /src/packages` installs them in a clean container (e.g. `ubuntu:24.04`) and checks that the 64 and 32-bit layers load with `/etc/vkPost.conf`.
+
 #### Tests
-`tests/run-runtime-tests.sh builddir` runs vkcube with vkPost under the Vulkan validation layer (with synchronization validation) for every effect, broken configs, live reload, the toggle key and window resizes. It works on a real GPU or with Mesa's software renderer lavapipe, and starts Xvfb if there is no display. Set `RESHADE_SHADERS=/path/to/reshade-shaders:/path/to/SweetFX` to also test every ReShade shader in those folders; shaders listed in `tests/reshade-expected-skips.txt` must be skipped with a clean error, every other shader must run without validation errors. If sway, wtype, grim and vkcube-wayland are installed it also tests the toggle key in a native Wayland window. CI runs all of it on every push, with pinned versions of the reshade-shaders, SweetFX, prod80, qUINT, FXShaders and AstrayFX collections, and builds the Flatpak extension and tests it inside a Flatpak sandbox.
+`tests/run-runtime-tests.sh builddir` runs vkcube with vkPost under the Vulkan validation layer (with synchronization validation) for every effect, broken configs, live reload, the toggle key and window resizes. It works on a real GPU or with Mesa's software renderer lavapipe, and starts Xvfb if there is no display. Set `RESHADE_SHADERS=/path/to/reshade-shaders:/path/to/SweetFX` to also test every ReShade shader in those folders; shaders listed in `tests/reshade-expected-skips.txt` must be skipped with a clean error, every other shader must run without validation errors. If sway, wtype, grim and vkcube-wayland are installed it also tests the toggle key in a native Wayland window. CI runs all of it on every push, with pinned versions of the reshade-shaders, SweetFX, prod80, qUINT, FXShaders and AstrayFX collections, builds the Flatpak extension and tests it inside a Flatpak sandbox, and builds the Fedora and Debian packages and installs them on several distributions.
 
 #### Debug Output
 
