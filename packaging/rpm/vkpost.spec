@@ -1,0 +1,59 @@
+# vkPost for Fedora and openSUSE.
+# Builds the 64-bit package vkpost, and with "rpmbuild --target i686 --define 'name_suffix -32bit'" the 32-bit one,
+# vkpost-32bit, for 32-bit games; install both. The 32-bit one has its own name because zypper can't install two
+# architectures of one package, like openSUSE's own -32bit packages.
+# packaging/build-rpm.sh builds both in a Fedora container and sets Version from meson.build.
+Name:           vkpost%{?name_suffix}
+Version:        0.6.1
+Release:        1%{?dist}
+Summary:        Vulkan post processing layer for games, the continuation of vkBasalt%{?name_suffix: (32-bit)}
+License:        Zlib AND BSD-3-Clause AND (MIT OR Unlicense)
+URL:            https://github.com/KowabungaOfficial/vkPost
+Source0:        %{url}/releases/download/v%{version}/vkPost-%{version}.tar.gz
+
+BuildRequires:  gcc-c++
+BuildRequires:  meson
+BuildRequires:  glslang
+BuildRequires:  vulkan-headers
+BuildRequires:  pkgconfig(x11)
+BuildRequires:  pkgconfig(wayland-client)
+BuildRequires:  pkgconfig(xkbcommon)
+# loaded at run time, for key bindings in native Wayland games
+Recommends:     libwayland-client
+Recommends:     libxkbcommon
+
+%description
+vkPost enhances the visuals of Vulkan games and of DirectX games through DXVK and
+VKD3D-Proton: sharpening, anti-aliasing, color correction, LUTs, debanding and
+ReShade FX shaders. Enable it for a game with ENABLE_VKPOST=1.
+
+The default config is /etc/vkPost.conf. Install vkpost-32bit as well for
+32-bit games.
+
+%prep
+%autosetup -n vkPost-%{version}
+
+%build
+%ifarch %{ix86}
+# 32-bit build on a 64-bit system: link 32-bit too, and find the i686 libraries
+export LDFLAGS="%{build_ldflags} -m32"
+export PKG_CONFIG_LIBDIR=%{_libdir}/pkgconfig:%{_datadir}/pkgconfig
+%endif
+%meson -Db_ndebug=true
+%meson_build
+
+%install
+%meson_install
+install -Dpm644 config/vkPost.conf %{buildroot}%{_sysconfdir}/vkPost.conf
+
+%files
+%license LICENSE src/reshade/LICENSE.md
+%doc README.md CHANGELOG.md
+%{_libdir}/libvkpost.so
+# the same file in vkpost and vkpost-32bit: the library name in it is found for either architecture
+%{_datadir}/vulkan/implicit_layer.d/vkPost.json
+%config(noreplace) %{_sysconfdir}/vkPost.conf
+
+%changelog
+* Tue Dec 22 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 0.6.1-1
+- RPM packages for Fedora, see CHANGELOG.md for vkPost's changes

@@ -1,0 +1,30 @@
+Source: vkpost
+Section: libs
+Priority: optional
+Maintainer: Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13),
+               meson (>= 0.62),
+               ninja-build,
+               pkgconf | pkg-config,
+               g++ (>= 4:11),
+               glslang-tools,
+               libvulkan-dev,
+               libx11-dev,
+               libwayland-dev,
+               libxkbcommon-dev
+Standards-Version: 4.6.2
+Homepage: https://github.com/KowabungaOfficial/vkPost
+Rules-Requires-Root: no
+
+Package: vkpost
+Architecture: amd64 i386
+Multi-Arch: same
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Recommends: libwayland-client0, libxkbcommon0
+Description: Vulkan post processing layer for games, the continuation of vkBasalt
+ vkPost enhances the visuals of Vulkan games and of DirectX games through DXVK
+ and VKD3D-Proton: sharpening, anti-aliasing, color correction, LUTs, debanding
+ and ReShade FX shaders. Enable it for a game with ENABLE_VKPOST=1.
+ .
+ The default config is /etc/vkPost.conf. Install the i386 package as well
+ (vkpost:i386) for 32-bit games.
