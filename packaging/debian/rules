@@ -1,0 +1,8 @@
+#!/usr/bin/make -f
+# the 64-bit (amd64) and the 32-bit (i386) package are built the same way, each on its architecture
+
+%:
+	dh $@ --buildsystem=meson
+
+override_dh_auto_configure:
+	dh_auto_configure -- -Db_ndebug=true

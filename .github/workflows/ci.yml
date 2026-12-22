@@ -196,6 +196,65 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.event.release.tag_name }}" "$BUNDLE" --repo "${{ github.repository }}" --clobber
 
+  distro-packages:
+    # .rpm packages for Fedora and .deb packages for Debian and Ubuntu, 64 and 32-bit, built in containers of the
+    # oldest release they are for; distro-packages-test installs them on several distributions
+    name: Build Fedora and Debian packages
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the .rpm packages (Fedora 44, x86_64 and i686)
+        run: docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src fedora:44 packaging/build-rpm.sh /out
+
+      - name: Build the .deb packages (Debian 12, amd64 and i386)
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src debian:bookworm packaging/build-deb.sh /out
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bookworm packaging/build-deb.sh /out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distro-packages
+          path: packages/*
+
+  distro-packages-test:
+    # installs the packages in a clean container and checks that the Vulkan loader loads the layer, 64 and 32-bit
+    name: Install the packages on ${{ matrix.image }}
+    needs: [distro-packages]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [fedora:44, fedora:latest, opensuse/tumbleweed, debian:bookworm, debian:trixie, ubuntu:22.04, ubuntu:24.04, i386/debian:bookworm]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: distro-packages
+          path: packages
+
+      - name: Install and test
+        run: docker run --rm -v "$PWD:/src:ro" -w /src "${{ matrix.image }}" packaging/test-packages.sh /src/packages
+
+  distro-packages-release:
+    name: Attach the Fedora and Debian packages to the release
+    needs: [distro-packages-test]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: distro-packages
+          path: packages
+
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" packages/* --repo "${{ github.repository }}" --clobber
+
   package:
     # Portable binaries: built on Debian 12 (glibc 2.36) with libstdc++ linked statically,
     # so they run on the Steam Deck, in the Steam Runtime and on most distributions.
