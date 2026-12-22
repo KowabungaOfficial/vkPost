@@ -20,9 +20,8 @@ TOP="$(mktemp -d)"
 mkdir -p "$TOP/SOURCES" "$TOP/SPECS"
 tar -C "$SRC" --exclude=./.git --exclude='./build*' --exclude=./packages --exclude=./debian \
     --transform "s,^\.,vkPost-$VERSION," -czf "$TOP/SOURCES/vkPost-$VERSION.tar.gz" .
-sed -e "s/^Version:.*/Version:        $VERSION/" \
-    -e "/^%changelog/,\${s/> - [0-9.]*-1\$/> - $VERSION-1/}" \
-    "$SRC/packaging/rpm/vkpost.spec" > "$TOP/SPECS/vkpost.spec"
+# the version of meson.build, also for builds between releases; the %changelog is updated when releasing
+sed -e "s/^Version:.*/Version:        $VERSION/" "$SRC/packaging/rpm/vkpost.spec" > "$TOP/SPECS/vkpost.spec"
 
 # shows the end of meson's log when a build fails
 meson_log() {

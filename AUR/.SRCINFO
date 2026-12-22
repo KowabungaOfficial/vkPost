@@ -1,6 +1,6 @@
 pkgbase = vkpost
 	pkgdesc = A Vulkan Post Processing Layer For Linux. Next Gen vkBasalt.
-	pkgver = 0.6.1
+	pkgver = 0.6.2
 	pkgrel = 1
 	url = https://github.com/KowabungaOfficial/vkPost
 	install = vkpost.install
@@ -20,7 +20,7 @@ pkgbase = vkpost
 	optdepends = wayland: key bindings in native Wayland games
 	optdepends = libxkbcommon: key bindings in native Wayland games
 	backup = etc/vkPost.conf
-	source = https://github.com/KowabungaOfficial/vkPost/releases/download/v0.6.1/vkPost-0.6.1.tar.gz
+	source = https://github.com/KowabungaOfficial/vkPost/releases/download/v0.6.2/vkPost-0.6.2.tar.gz
 	b2sums = SKIP
 
 pkgname = vkpost

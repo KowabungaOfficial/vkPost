@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.2
 
 ### New
 - Packages for Fedora and openSUSE (.rpm: vkpost for x86_64 and vkpost-32bit for 32-bit games) and for Debian and Ubuntu (.deb, amd64 and i386), with the default config in `/etc/vkPost.conf`, attached to releases. CI builds them and installs them on Fedora 44 and the newest Fedora, openSUSE Tumbleweed, Debian 12 and 13 and Ubuntu 22.04 and 24.04, and checks that the 64 and 32-bit layers load

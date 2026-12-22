@@ -77,20 +77,20 @@ The `vkpost` package installs the default config to `/etc/vkPost.conf`, with `re
 #### Pacman from binary
 64bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.6.1/vkpost-0.6.1-1-x86_64.pkg.tar.zst
-sudo pacman -U vkpost-0.6.1-1-x86_64.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.6.2/vkpost-0.6.2-1-x86_64.pkg.tar.zst
+sudo pacman -U vkpost-0.6.2-1-x86_64.pkg.tar.zst
 ```
 
 32bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.6.1/lib32-vkpost-0.6.1-1-x86_64.pkg.tar.zst
-sudo pacman -U lib32-vkpost-0.6.1-1-x86_64.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.6.2/lib32-vkpost-0.6.2-1-x86_64.pkg.tar.zst
+sudo pacman -U lib32-vkpost-0.6.2-1-x86_64.pkg.tar.zst
 ```
 
 Like the AUR package, these install the default config to `/etc/vkPost.conf`.
 
 ### Fedora and openSUSE (.rpm)
-Download `vkpost-<version>-1.fc44.x86_64.rpm` and, for 32-bit games, `vkpost-32bit-<version>-1.fc44.i686.rpm` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) (releases after 0.6.1) and install both.
+Download `vkpost-<version>-1.fc44.x86_64.rpm` and, for 32-bit games, `vkpost-32bit-<version>-1.fc44.i686.rpm` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) (0.6.2 and newer) and install both.
 
 Fedora:
 ```sh
@@ -103,7 +103,7 @@ sudo zypper install --allow-unsigned-rpm ./vkpost-*.rpm
 They are built on Fedora 44 and tested on Fedora 44, the newest Fedora and openSUSE Tumbleweed. The default config is `/etc/vkPost.conf`; your changes to it are kept when updating. To remove vkPost: `sudo dnf remove vkpost vkpost-32bit` or `sudo zypper remove vkpost vkpost-32bit`.
 
 ### Debian and Ubuntu (.deb)
-Download `vkpost_<version>-1_amd64.deb` and, for 32-bit games, `vkpost_<version>-1_i386.deb` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) (releases after 0.6.1) and install both:
+Download `vkpost_<version>-1_amd64.deb` and, for 32-bit games, `vkpost_<version>-1_i386.deb` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) (0.6.2 and newer) and install both:
 ```sh
 sudo dpkg --add-architecture i386
 sudo apt update
