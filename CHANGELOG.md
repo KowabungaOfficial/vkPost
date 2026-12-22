@@ -1,17 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.6.1
 
 ### New
-- Flatpak extension `org.freedesktop.Platform.VulkanLayer.vkPost` (64 and 32-bit) for Flatpak apps such as Flatpak Steam and Faugus Launcher, attached to releases as `vkPost-<version>.flatpak` (issue #18). CI builds it and tests it inside a Flatpak sandbox
+- Flatpak extension `org.freedesktop.Platform.VulkanLayer.vkPost` (64 and 32-bit) for Flatpak apps such as Flatpak Steam and Faugus Launcher, attached to releases as `vkPost-<version>.flatpak` (issue #18). CI builds it and tests it inside Flatpak apps on Steam's (freedesktop 26.08) and Faugus Launcher's (GNOME 51) runtime
+- `flatpak/make-flathub-submission.sh <tag>` writes the files for a Flathub submission of a release
+- A unit test for the config search order
 
 ### Fixed
 - `-Dappend_libdir_vkpost=true` installed a layer manifest that the Vulkan loader couldn't use: it only had the library's name, not its path. The manifest now has the full path, and per-architecture file and layer names so 32 and 64-bit builds can be installed together
+- The release workflow only copied `PKGBUILD`, `.SRCINFO` and `vkpost.install` to the AUR, so extra files like patches were missing. It now copies each package folder as it is
 
 ### Changed
 - The Arch packages install the default config to `/etc/vkPost.conf` (with the paths for reshade-shaders-git), so vkPost works right after installing. Pacman keeps local changes to it
 - Config search order: the user's own configs come before system-wide ones, so a user's `vkBasalt.conf` (e.g. from GOverlay) is used before `/etc/vkPost.conf`. Before, any vkPost config, also a system-wide one, came before every vkBasalt config
-- The AUR package 0.6.0-2 has both of these, with the search order as a patch on 0.6.0
+- The AUR package 0.6.0-2 has both of these, with the search order as a patch on 0.6.0; 0.6.1 doesn't need the patch anymore
+- README: where the config comes from for every way of installing, switching from vkBasalt, Flatpak, and the correct name of the portable download
 
 ## 0.6.0
 
