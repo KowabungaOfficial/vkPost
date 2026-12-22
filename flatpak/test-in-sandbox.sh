@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Tests the installed vkPost Flatpak extension inside a Flatpak app: runs vkcube in the app's sandbox on an X server,
+# like a game in Flatpak Steam, with whatever Vulkan driver the app has (lavapipe in CI).
+# The app must contain vkcube and use the freedesktop 26.08 runtime or one based on it (GNOME 51);
+# CI makes two such apps from the host's vkcube.
+# Needs DISPLAY, ImageMagick and xwininfo.
+#   flatpak/test-in-sandbox.sh <app id>
+set -uo pipefail
+
+APP="${1:?usage: $0 <id of an installed Flatpak app that contains vkcube>}"
+EXT_DIR=/usr/lib/extensions/vulkan/vkPost
+WORK="$(mktemp -d)"
+PASSED=0
+FAILED=0
+
+sandbox() {
+    # a fresh sandbox with the X socket; vkPost's own configs are kept out of it unless a test adds them
+    flatpak run --user --socket=x11 --share=ipc --env=DISPLAY="$DISPLAY" --command=sh "$APP" -c "$1"
+}
+
+pass() { echo "PASS  $1"; PASSED=$((PASSED + 1)); }
+fail() { echo "FAIL  $1: $2"; FAILED=$((FAILED + 1)); }
+
+echo "== inside the sandbox"
+sandbox "ls $EXT_DIR/share/vulkan/implicit_layer.d /usr/lib/extensions/vulkan/share/vulkan/implicit_layer.d 2>&1;
+         echo XDG_DATA_DIRS=\$XDG_DATA_DIRS; echo XDG_CONFIG_DIRS=\$XDG_CONFIG_DIRS; echo XDG_CONFIG_HOME=\$XDG_CONFIG_HOME;
+         command -v vkcube; ls /usr/lib/x86_64-linux-gnu/GL/*/vulkan/icd.d/ 2>&1"
+
+# runs vkcube in the sandbox with extra shell commands before it, saves the log and a screenshot of its window
+run_cube() {
+    local name="$1" setup="$2"
+    sandbox "$setup; ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info VK_LOADER_DEBUG=error timeout 25 vkcube --width 200 --height 150" \
+        >"$WORK/$name.log" 2>&1 &
+    local pid=$!
+    sleep 8
+    local wid
+    wid="$(xwininfo -root -children | awk '/^ +0x/ { print $1; exit }')"
+    if [ -n "$wid" ]; then
+        timeout 20 import -window "$wid" "$WORK/$name.png" 2>/dev/null
+    fi
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    sleep 1
+}
+
+saturation() {
+    [ -f "$1" ] && convert "$1" -colorspace HSL -channel G -separate -format '%[fx:mean]' info: || echo none
+}
+
+# 1. the layer loads in the sandbox and uses the extension's default config
+run_cube default 'rm -rf "$XDG_CONFIG_HOME/vkPost"'
+if grep -q "config file: $EXT_DIR/share/vkPost/vkPost.conf" "$WORK/default.log"; then
+    pass "layer loads, default config of the extension"
+else
+    fail "layer loads, default config of the extension" "no 'config file: $EXT_DIR/share/vkPost/vkPost.conf'"
+fi
+
+# 2. a config in the app's config folder (~/.var/app/<app id>/config/vkPost) wins over it
+run_cube user-config 'mkdir -p "$XDG_CONFIG_HOME/vkPost" && printf "effects = smaa\n" > "$XDG_CONFIG_HOME/vkPost/vkPost.conf"'
+if grep -q 'config file: .*/config/vkPost/vkPost.conf' "$WORK/user-config.log" &&
+    ! grep -q "config file: $EXT_DIR" "$WORK/user-config.log"; then
+    pass "config in the app's config folder"
+else
+    fail "config in the app's config folder" "not used"
+fi
+
+# 3. effects are applied: saturation 0 with the color effect; vkcube's picture is mostly dark, about 0.05 without
+run_cube color 'rm -rf "$XDG_CONFIG_HOME/vkPost"; export VKPOST_CONFIG="effects=color;colorSaturation=0"'
+run_cube no-effect 'rm -rf "$XDG_CONFIG_HOME/vkPost"; export VKPOST_CONFIG="effects=none"'
+gray="$(saturation "$WORK/color.png")"
+colored="$(saturation "$WORK/no-effect.png")"
+if awk -v g="$gray" -v c="$colored" 'BEGIN { exit !(g != "none" && c != "none" && g < 0.005 && c > 0.02) }'; then
+    pass "effects applied in the sandbox (saturation $gray with the color effect, $colored without)"
+else
+    fail "effects applied in the sandbox" "saturation $gray with the color effect, $colored without"
+fi
+
+for log in "$WORK"/*.log; do
+    if grep -qiE 'vkPost (error|warn)|could not|ERROR' "$log"; then
+        echo "--- $(basename "$log")"
+        grep -iE 'vkPost|error' "$log" | head -20
+    fi
+done
+if [ "$FAILED" -gt 0 ]; then
+    for log in "$WORK"/*.log; do echo "=== $(basename "$log")"; head -40 "$log"; done
+fi
+
+echo
+echo "$PASSED passed, $FAILED failed"
+[ "$FAILED" -eq 0 ]

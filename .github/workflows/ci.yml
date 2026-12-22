@@ -98,6 +98,104 @@ jobs:
           ninja -C build32
           file build32/src/libvkpost.so | grep -q 'ELF 32-bit'
 
+  flatpak:
+    # The Flatpak extension org.freedesktop.Platform.VulkanLayer.vkPost (64 and 32-bit) for Flatpak apps like Steam
+    # and Faugus Launcher. Built from this checkout, installed from the .flatpak bundle like a user would, and tested
+    # inside a Flatpak sandbox; on releases the bundle is attached.
+    name: Flatpak extension (build and test in the sandbox)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      EXT: org.freedesktop.Platform.VulkanLayer.vkPost
+      BRANCH: '26.08'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Flatpak
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder appstream xvfb x11-utils imagemagick vulkan-tools
+          # Ubuntu 24.04 doesn't let unprivileged programs like bubblewrap create user namespaces by default
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Check the metainfo
+        run: |
+          appstreamcli validate --no-net "flatpak/$EXT.metainfo.xml"
+          VERSION="$(sed -n "s/^ *version: '\([^']*\)'.*/\1/p" meson.build | head -n1)"
+          if ! grep -q "<release version=\"$VERSION\"" "flatpak/$EXT.metainfo.xml"; then
+            echo "::error file=flatpak/$EXT.metainfo.xml::add <release version=\"$VERSION\" date=\"...\"/> for the version in meson.build"
+            exit 1
+          fi
+
+      - name: Build
+        run: |
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse --force-clean \
+            --state-dir="$RUNNER_TEMP/flatpak-state" --repo="$RUNNER_TEMP/flatpak-repo" \
+            "$RUNNER_TEMP/flatpak-build" "flatpak/$EXT.yml"
+          VERSION="$(sed -n "s/^ *version: '\([^']*\)'.*/\1/p" meson.build | head -n1)"
+          echo "BUNDLE=vkPost-$VERSION.flatpak" >> "$GITHUB_ENV"
+
+      - name: Bundle and install it
+        run: |
+          flatpak build-bundle --runtime --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            "$RUNNER_TEMP/flatpak-repo" "$BUNDLE" "$EXT" "$BRANCH"
+          flatpak install --user --noninteractive "./$BUNDLE"
+          # Mesa, with lavapipe (software Vulkan) for the test
+          flatpak install --user --noninteractive flathub "org.freedesktop.Platform.GL.default//$BRANCH"
+          flatpak list --user
+
+      - name: Make Flatpak test apps with vkcube
+        # stand in for games in Flatpak apps: the host's vkcube in an app on Steam's runtime (freedesktop 26.08)
+        # and one on Faugus Launcher's (GNOME 51, based on freedesktop 26.08)
+        run: |
+          for app in org.vkpost.SandboxTest:org.freedesktop.Platform:org.freedesktop.Sdk:26.08 \
+                     org.vkpost.SandboxTestGnome:org.gnome.Platform:org.gnome.Sdk:51; do
+            IFS=: read -r id runtime sdk version <<<"$app"
+            dir="$RUNNER_TEMP/$id"
+            install -Dm755 /usr/bin/vkcube "$dir/files/bin/vkcube"
+            mkdir -p "$dir/export"
+            printf '[Application]\nname=%s\nruntime=%s/x86_64/%s\nsdk=%s/x86_64/%s\ncommand=vkcube\n\n[Context]\nshared=ipc;\nsockets=x11;\n' \
+              "$id" "$runtime" "$version" "$sdk" "$version" > "$dir/metadata"
+            flatpak build-export --no-update-summary "$RUNNER_TEMP/test-repo" "$dir"
+          done
+          flatpak build-update-repo "$RUNNER_TEMP/test-repo"
+          flatpak remote-add --user --no-gpg-verify vkpost-test "$RUNNER_TEMP/test-repo"
+          # installs the GNOME runtime from Flathub too
+          flatpak install --user --noninteractive vkpost-test org.vkpost.SandboxTest org.vkpost.SandboxTestGnome
+          flatpak list --user --app
+
+      - name: Check the installed files
+        run: |
+          FILES="$(flatpak info --user --show-location "$EXT//$BRANCH")/files"
+          find "$FILES" -type f | sed "s|$FILES/||" | sort
+          for arch in x86_64:x86-64 x86:80386; do
+            json="$FILES/share/vulkan/implicit_layer.d/vkPost.${arch%%:*}.json"
+            lib="$(sed -n 's/.*"library_path": "\([^"]*\)".*/\1/p' "$json")"
+            echo "$json -> $lib"
+            # the path in the manifest is the one inside the sandbox
+            file "$FILES/${lib#/usr/lib/extensions/vulkan/vkPost/}" | tee /dev/stderr | grep -q "${arch#*:}"
+          done
+
+      - name: Test in the sandbox
+        run: |
+          for app in org.vkpost.SandboxTest org.vkpost.SandboxTestGnome; do
+            echo "=== $app"
+            xvfb-run -a -s "-screen 0 640x480x24" flatpak/test-in-sandbox.sh "$app"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak-bundle
+          path: ${{ env.BUNDLE }}
+
+      - name: Attach the bundle to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" "$BUNDLE" --repo "${{ github.repository }}" --clobber
+
   package:
     # Portable binaries: built on Debian 12 (glibc 2.36) with libstdc++ linked statically,
     # so they run on the Steam Deck, in the Steam Runtime and on most distributions.
