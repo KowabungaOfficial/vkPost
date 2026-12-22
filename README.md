@@ -47,10 +47,10 @@ vkPost also fixes Vulkan synchronization bugs inherited from vkBasalt (depth buf
 
 > [!IMPORTANT]
 > vkPost's settings are in a config file, `vkPost.conf`. Where it comes from depends on how you install vkPost:
-> - **AUR**: installed for you as `/etc/vkPost.conf`
+> - **AUR and the prebuilt pacman packages**: installed for you as `/etc/vkPost.conf`
 > - **Steam Deck installer**: installed for you as `~/.config/vkPost/vkPost.conf`
 > - **Flatpak**: works with default settings; your own config goes into the app's folder, e.g. `~/.var/app/com.valvesoftware.Steam/config/vkPost/vkPost.conf`
-> - **Prebuilt pacman packages and building from source**: download the [default config](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) and save it as `~/.config/vkPost/vkPost.conf`, or in one of the other [locations](#-configure)
+> - **Building from source**: download the [default config](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) and save it as `~/.config/vkPost/vkPost.conf`, or in one of the other [locations](#-configure)
 >
 > Already using vkBasalt? Your `vkBasalt.conf` works too, see [Switching From vkBasalt](#switching-from-vkbasalt).
 
@@ -77,18 +77,17 @@ The `vkpost` package installs the default config to `/etc/vkPost.conf`, with `re
 #### Pacman from binary
 64bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.6.0/vkpost-0.6.0-1-x86_64.pkg.tar.zst
-sudo pacman -U vkpost-0.6.0-1-x86_64.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.6.1/vkpost-0.6.1-1-x86_64.pkg.tar.zst
+sudo pacman -U vkpost-0.6.1-1-x86_64.pkg.tar.zst
 ```
 
 32bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.6.0/lib32-vkpost-0.6.0-1-x86_64.pkg.tar.zst
-sudo pacman -U lib32-vkpost-0.6.0-1-x86_64.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.6.1/lib32-vkpost-0.6.1-1-x86_64.pkg.tar.zst
+sudo pacman -U lib32-vkpost-0.6.1-1-x86_64.pkg.tar.zst
 ```
 
-> [!NOTE]
-> The prebuilt 0.6.0 packages don't include a config, unlike the AUR package. Download the [default config](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) and save it as `~/.config/vkPost/vkPost.conf`.
+Like the AUR package, these install the default config to `/etc/vkPost.conf`.
 
 ### <img style="width: 30px; height: 30px;" src="misc/SteamLogo.svg"> Steam Deck And Other Distros
 The installer puts vkPost into your home folder (`~/.local`), for both 32 and 64-bit games. It needs no root and survives SteamOS updates.
@@ -106,7 +105,7 @@ To remove it again: `./install.sh --uninstall` (your config is kept).
 ### Flatpak (Flatpak Steam, Faugus Launcher and other Flatpak apps)
 Flatpak apps can't use a vkPost installed on the system, they need vkPost's Flatpak extension `org.freedesktop.Platform.VulkanLayer.vkPost`. It contains the 64 and the 32-bit layer and works with apps whose runtime is freedesktop 26.08 or based on it (like GNOME 51), such as Steam (`com.valvesoftware.Steam`) and Faugus Launcher (`io.github.Faugus.faugus-launcher`).
 
-Download `vkPost-<version>.flatpak` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) (releases after 0.6.0) and install it:
+Download `vkPost-<version>.flatpak` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) (0.6.1 and newer) and install it:
 ```sh
 flatpak install --user vkPost-<version>.flatpak
 ```
