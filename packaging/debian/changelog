@@ -1,3 +1,9 @@
+vkpost (0.6.2-1) unstable; urgency=medium
+
+  * First release with Debian and Ubuntu packages, see CHANGELOG.md.
+
+ -- Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com>  Tue, 22 Dec 2026 11:00:00 -0600
+
 vkpost (0.6.1-1) unstable; urgency=medium
 
   * Debian packages for vkPost, see CHANGELOG.md for vkPost's changes.
