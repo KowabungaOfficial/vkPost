@@ -1,3 +1,9 @@
+vkpost (0.8.0-1) unstable; urgency=medium
+
+  * OpenGL games and the vkpost launcher for every game, see CHANGELOG.md.
+
+ -- Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com>  Wed, 23 Dec 2026 10:50:00 -0600
+
 vkpost (0.7.0-1) unstable; urgency=medium
 
   * Presets, per-game configs, screenshots, before/after view and on-screen
