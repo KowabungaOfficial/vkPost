@@ -156,7 +156,9 @@ namespace vkPost
     {
         auto        now         = std::chrono::system_clock::now();
         std::time_t nowC        = std::chrono::system_clock::to_time_t(now);
-        struct tm*  currentTime = std::localtime(&nowC);
+        struct tm   localTime   = {};
+        localtime_r(&nowC, &localTime); // std::localtime isn't thread-safe and the game may call it too
+        struct tm*  currentTime = &localTime;
         float       year        = 1900.0f + static_cast<float>(currentTime->tm_year);
         float       month       = 1.0f + static_cast<float>(currentTime->tm_mon);
         float       day         = static_cast<float>(currentTime->tm_mday);

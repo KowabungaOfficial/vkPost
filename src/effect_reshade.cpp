@@ -130,12 +130,23 @@ namespace vkPost
         bufferSize = module.total_uniform_size;
         if (bufferSize)
         {
-            createBuffer(pLogicalDevice,
-                         bufferSize,
-                         VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                         stagingBuffer,
-                         stagingBufferMemory);
+            uniformBuffers.resize(inputImages.size(), VK_NULL_HANDLE);
+            uniformBufferMemory.resize(inputImages.size(), VK_NULL_HANDLE);
+            uniformBufferData.resize(inputImages.size(), nullptr);
+            for (size_t i = 0; i < inputImages.size(); i++)
+            {
+                createBuffer(pLogicalDevice,
+                             bufferSize,
+                             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                             uniformBuffers[i],
+                             uniformBufferMemory[i]);
+                VkResult result =
+                    pLogicalDevice->vkd.MapMemory(pLogicalDevice->device, uniformBufferMemory[i], 0, bufferSize, 0, &uniformBufferData[i]);
+                ASSERT_VULKAN(result);
+                // every uniform is written in updateEffect before the buffer is first used
+                std::memset(uniformBufferData[i], 0, bufferSize);
+            }
         }
 
         stencilFormat = getStencilFormat(pLogicalDevice);
@@ -376,7 +387,7 @@ namespace vkPost
 
         VkDescriptorPoolSize bufferPoolSize;
         bufferPoolSize.type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        bufferPoolSize.descriptorCount = 3;
+        bufferPoolSize.descriptorCount = inputImages.size() + 3;
 
         std::vector<VkDescriptorPoolSize> poolSizes = {imagePoolSize, bufferPoolSize};
 
@@ -392,7 +403,10 @@ namespace vkPost
         Logger::debug("output writes: " + std::to_string(outputWrites));
         if (bufferSize)
         {
-            bufferDescriptorSet = writeBufferDescriptorSet(pLogicalDevice, descriptorPool, uniformDescriptorSetLayout, stagingBuffer);
+            for (VkBuffer buffer : uniformBuffers)
+            {
+                bufferDescriptorSets.push_back(writeBufferDescriptorSet(pLogicalDevice, descriptorPool, uniformDescriptorSetLayout, buffer));
+            }
         }
 
         inputDescriptorSets =
@@ -620,8 +634,7 @@ namespace vkPost
             renderPassBeginInfo.framebuffer     = VK_NULL_HANDLE; // changed at apply time
             renderPassBeginInfo.renderArea      = scissor;
             renderPassBeginInfo.clearValueCount = attachmentDescriptions.size();
-            VkClearValue clearValues[9]         = {};
-            renderPassBeginInfo.pClearValues    = clearValues;
+            renderPassBeginInfo.pClearValues    = nullptr; // set at record time, see applyEffect
 
             renderPassBeginInfos.push_back(renderPassBeginInfo);
 
@@ -856,18 +869,14 @@ namespace vkPost
         Logger::debug("finished creating Reshade effect");
     }
 
-    void ReshadeEffect::updateEffect()
+    void ReshadeEffect::updateEffect(uint32_t imageIndex)
     {
-        if (bufferSize)
+        if (bufferSize && imageIndex < uniformBufferData.size())
         {
-            void*    data;
-            VkResult result = pLogicalDevice->vkd.MapMemory(pLogicalDevice->device, stagingBufferMemory, 0, bufferSize, 0, &data);
-            ASSERT_VULKAN(result);
             for (auto& uniform : uniforms)
             {
-                uniform->update(data);
+                uniform->update(uniformBufferData[imageIndex]);
             }
-            pLogicalDevice->vkd.UnmapMemory(pLogicalDevice->device, stagingBufferMemory);
         }
     }
 
@@ -1017,7 +1026,7 @@ namespace vkPost
         if (bufferSize)
         {
             pLogicalDevice->vkd.CmdBindDescriptorSets(
-                commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &bufferDescriptorSet, 0, nullptr);
+                commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &bufferDescriptorSets[imageIndex], 0, nullptr);
             Logger::debug("after binding uniform buffer");
         }
 
@@ -1025,6 +1034,11 @@ namespace vkPost
         for (size_t i = 0; i < graphicsPipelines.size(); i++)
         {
             renderPassBeginInfos[i].framebuffer = framebuffers[i][imageIndex];
+            // Clear values must point to memory that is valid while recording. This used to point to an array on the stack
+            // of the constructor, so the driver read whatever was there later (garbage depth and stencil clear values).
+            // At most 8 render targets and the stencil attachment.
+            VkClearValue clearValues[9]          = {};
+            renderPassBeginInfos[i].pClearValues = renderPassBeginInfos[i].clearValueCount <= 9 ? clearValues : nullptr;
 
             Logger::debug("before beginn renderpass");
             pLogicalDevice->vkd.CmdBeginRenderPass(commandBuffer, &renderPassBeginInfos[i], VK_SUBPASS_CONTENTS_INLINE);
@@ -1093,10 +1107,13 @@ namespace vkPost
             pLogicalDevice->vkd.DestroyPipeline(pLogicalDevice->device, pipeline, nullptr);
         }
 
-        if (bufferSize)
+        for (size_t i = 0; i < uniformBuffers.size(); i++)
         {
-            pLogicalDevice->vkd.FreeMemory(pLogicalDevice->device, stagingBufferMemory, nullptr);
-            pLogicalDevice->vkd.DestroyBuffer(pLogicalDevice->device, stagingBuffer, nullptr);
+            if (uniformBufferMemory[i] != VK_NULL_HANDLE)
+            {
+                pLogicalDevice->vkd.FreeMemory(pLogicalDevice->device, uniformBufferMemory[i], nullptr); // also unmaps
+            }
+            pLogicalDevice->vkd.DestroyBuffer(pLogicalDevice->device, uniformBuffers[i], nullptr);
         }
 
         pLogicalDevice->vkd.DestroyPipelineLayout(pLogicalDevice->device, pipelineLayout, nullptr);

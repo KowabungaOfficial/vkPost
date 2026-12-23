@@ -50,6 +50,7 @@ namespace vkPost
         {
             waitForSubmissions();
 
+            overlay.reset();
             destroyEffectChain();
             defaultTransfer.reset();
 

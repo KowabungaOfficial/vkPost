@@ -5,10 +5,12 @@
     FORVKFUNC(DestroySurfaceKHR) \
     FORVKFUNC(EnumerateDeviceExtensionProperties) \
     FORVKFUNC(GetInstanceProcAddr) \
+    FORVKFUNC(GetPhysicalDeviceFeatures) \
     FORVKFUNC(GetPhysicalDeviceFormatProperties) \
     FORVKFUNC(GetPhysicalDeviceMemoryProperties) \
     FORVKFUNC(GetPhysicalDeviceQueueFamilyProperties) \
-    FORVKFUNC(GetPhysicalDeviceProperties)
+    FORVKFUNC(GetPhysicalDeviceProperties) \
+    FORVKFUNC(GetPhysicalDeviceSurfaceCapabilitiesKHR)
 
 #define VK_DEVICE_FUNCS \
     FORVKFUNC(AllocateCommandBuffers) \
@@ -21,8 +23,10 @@
     FORVKFUNC(CmdBindDescriptorSets) \
     FORVKFUNC(CmdBindPipeline) \
     FORVKFUNC(CmdBlitImage) \
+    FORVKFUNC(CmdClearColorImage) \
     FORVKFUNC(CmdCopyBufferToImage) \
     FORVKFUNC(CmdCopyImage) \
+    FORVKFUNC(CmdCopyImageToBuffer) \
     FORVKFUNC(CmdDraw) \
     FORVKFUNC(CmdEndRenderPass) \
     FORVKFUNC(CmdPipelineBarrier) \
@@ -66,10 +70,12 @@
     FORVKFUNC(GetDeviceQueue2) \
     FORVKFUNC(GetImageMemoryRequirements) \
     FORVKFUNC(GetSwapchainImagesKHR) \
+    FORVKFUNC(InvalidateMappedMemoryRanges) \
     FORVKFUNC(MapMemory) \
     FORVKFUNC(QueuePresentKHR) \
     FORVKFUNC(QueueSubmit) \
     FORVKFUNC(QueueWaitIdle) \
+    FORVKFUNC(ResetCommandBuffer) \
     FORVKFUNC(ResetFences) \
     FORVKFUNC(UnmapMemory) \
     FORVKFUNC(UpdateDescriptorSets) \

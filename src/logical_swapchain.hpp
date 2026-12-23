@@ -8,6 +8,7 @@
 #include <memory>
 
 #include "effect.hpp"
+#include "overlay.hpp"
 
 #include "vulkan_include.hpp"
 
@@ -34,6 +35,7 @@ namespace vkPost
         VkDeviceMemory       intermediateImageMemory = VK_NULL_HANDLE;
 
         std::vector<std::string>             effectNames;
+        std::vector<std::string>             effectErrors; // effects that failed to load, "name: reason"
         std::vector<std::shared_ptr<Effect>> effects;
         std::shared_ptr<Effect>              defaultTransfer;
         std::vector<VkCommandBuffer>         commandBuffersEffect;
@@ -41,6 +43,10 @@ namespace vkPost
         std::vector<VkSemaphore>             semaphores;
         std::vector<VkFence>                 fences; // signaled when the last submission for that image index finished
         std::vector<bool>                    fenceSubmitted;
+
+        // on-screen messages, before/after view and screenshots
+        std::unique_ptr<SwapchainOverlay> overlay;
+        bool                              canReadBack = false; // the swapchain images can be copied from (screenshots)
 
         // waits until the GPU doesn't use any of our command buffers of this swapchain anymore
         void waitForSubmissions();

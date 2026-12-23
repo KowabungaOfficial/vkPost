@@ -1,9 +1,11 @@
 #include "config.hpp"
 #include "config_paths.hpp"
+#include "app_info.hpp"
 
 #include <sstream>
 #include <locale>
 #include <algorithm>
+#include <cctype>
 
 #include <pwd.h>
 #include <unistd.h>
@@ -61,15 +63,11 @@ namespace vkPost
 
     Config::Config()
     {
+        appName = currentAppName();
         load();
     }
 
-    Config::Config(const Config& other)
-    {
-        this->options             = other.options;
-        this->configFilePath      = other.configFilePath;
-        this->configFileSignature = other.configFileSignature;
-    }
+    Config::Config(const Config& other) = default;
 
     std::vector<std::string> Config::getConfigSearchPaths() const
     {
@@ -107,6 +105,35 @@ namespace vkPost
         return paths;
     }
 
+    std::vector<std::string> Config::getAppConfigSearchPaths() const
+    {
+        std::vector<std::string> paths;
+        if (appName.empty() || appName.find('/') != std::string::npos || appName == "." || appName == "..")
+        {
+            return paths;
+        }
+
+        std::vector<std::string> names = {appName};
+        std::string              lower = appName;
+        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (lower != appName)
+        {
+            names.push_back(lower);
+        }
+
+        const std::string xdgConfig = getXdgDirectory("XDG_CONFIG_HOME", ".config");
+        for (const auto& name : names)
+        {
+            if (!xdgConfig.empty())
+                paths.push_back(xdgConfig + "/vkPost/apps/" + name + ".conf");
+        }
+        for (const auto& name : names)
+        {
+            paths.push_back(std::string(SYSCONFDIR) + "/vkPost/apps/" + name + ".conf");
+        }
+        return paths;
+    }
+
     Config::FileSignature Config::getFileSignature(const std::string& path)
     {
         FileSignature signature;
@@ -122,17 +149,13 @@ namespace vkPost
         return signature;
     }
 
-    void Config::load()
+    bool Config::readFirstExisting(const std::vector<std::string>& paths, std::string& path, FileSignature& signature, const char* kind)
     {
-        options.clear();
-        configFilePath.clear();
-        configFileSignature = FileSignature();
-
-        for (const auto& cFile : getConfigSearchPaths())
+        for (const auto& cFile : paths)
         {
             // take the signature before reading so that a write during reading triggers another reload
-            FileSignature signature = getFileSignature(cFile);
-            if (!signature.exists)
+            FileSignature fileSignature = getFileSignature(cFile);
+            if (!fileSignature.exists)
                 continue;
 
             std::ifstream configFile(cFile);
@@ -140,19 +163,40 @@ namespace vkPost
                 continue;
 
             if (cFile.find("vkBasalt") != std::string::npos)
-                Logger::info("config file: " + cFile + " (vkBasalt config)");
+                Logger::info(std::string(kind) + ": " + cFile + " (vkBasalt config)");
             else
-                Logger::info("config file: " + cFile);
+                Logger::info(std::string(kind) + ": " + cFile);
 
-            configFilePath      = cFile;
-            configFileSignature = signature;
+            path      = cFile;
+            signature = fileSignature;
+            currentSection.clear(); // every file starts outside of the sections
             readConfigFile(configFile);
-            break;
+            currentSection.clear();
+            return true;
         }
+        return false;
+    }
 
-        if (configFilePath.empty())
+    void Config::load()
+    {
+        options.clear();
+        presetOptions.clear();
+        presetNames.clear();
+        configFilePath.clear();
+        configFileSignature = FileSignature();
+        appConfigFilePath.clear();
+        appConfigFileSignature = FileSignature();
+
+        if (!readFirstExisting(getConfigSearchPaths(), configFilePath, configFileSignature, "config file"))
         {
             Logger::warn("no config file found, using defaults; see https://github.com/KowabungaOfficial/vkPost#configure");
+        }
+
+        // the per-application config overrides the options of the main config
+        auto appPaths = getAppConfigSearchPaths();
+        if (!readFirstExisting(appPaths, appConfigFilePath, appConfigFileSignature, "app config file") && !appPaths.empty())
+        {
+            Logger::debug("no app config file for " + appName + ", it would be " + appPaths[0]);
         }
 
         // VKBASALT_CONFIG (from pchome's vkBasalt patches) is used if VKPOST_CONFIG isn't set
@@ -164,8 +208,45 @@ namespace vkPost
         if (!customConfigString.empty())
         {
             Logger::info("config string: " + customConfigString);
+            currentSection.clear();
             readConfigFromEnv(customConfigString);
+            currentSection.clear();
         }
+
+        // keep the active preset across reloads as long as it still exists
+        if (!activePreset.empty() && presetOptions.find(activePreset) == presetOptions.end())
+        {
+            Logger::warn("preset " + activePreset + " doesn't exist anymore");
+            activePreset.clear();
+        }
+    }
+
+    bool Config::setActivePreset(const std::string& name)
+    {
+        if (!name.empty() && presetOptions.find(name) == presetOptions.end())
+        {
+            return false;
+        }
+        activePreset = name;
+        return true;
+    }
+
+    const std::string* Config::findOption(const std::string& option) const
+    {
+        if (!activePreset.empty())
+        {
+            auto preset = presetOptions.find(activePreset);
+            if (preset != presetOptions.end())
+            {
+                auto found = preset->second.find(option);
+                if (found != preset->second.end())
+                {
+                    return &found->second;
+                }
+            }
+        }
+        auto found = options.find(option);
+        return found == options.end() ? nullptr : &found->second;
     }
 
     void Config::reload()
@@ -176,30 +257,32 @@ namespace vkPost
 
     bool Config::fileChanged()
     {
-        if (!configFilePath.empty())
-        {
-            FileSignature current = getFileSignature(configFilePath);
-            if (!current.exists)
+        // Editors often replace a file by deleting and renaming it. A missing file is likely just that,
+        // so keep the current settings until it shows up again.
+        auto changed = [](const std::string& path, const FileSignature& signature) {
+            FileSignature current = getFileSignature(path);
+            return current.exists && !(current == signature);
+        };
+        auto anyExists = [](const std::vector<std::string>& paths) {
+            for (const auto& path : paths)
             {
-                // Editors often replace the file by deleting and renaming it.
-                // A missing file is likely just that, so keep the current settings until it shows up again.
-                return false;
+                if (getFileSignature(path).exists)
+                    return true;
             }
-            return !(current == configFileSignature);
-        }
+            return false;
+        };
 
-        // no config file existed so far, check whether one was created
-        for (const auto& cFile : getConfigSearchPaths())
+        if (configFilePath.empty() ? anyExists(getConfigSearchPaths()) : changed(configFilePath, configFileSignature))
         {
-            if (getFileSignature(cFile).exists)
-                return true;
+            return true;
         }
-        return false;
+        // a per-application config may be created while the game runs, e.g. to try settings for it
+        return appConfigFilePath.empty() ? anyExists(getAppConfigSearchPaths()) : changed(appConfigFilePath, appConfigFileSignature);
     }
 
     bool Config::hasOption(const std::string& option) const
     {
-        return options.find(option) != options.end();
+        return findOption(option) != nullptr;
     }
 
     void Config::readConfigFile(std::ifstream& stream)
@@ -232,6 +315,33 @@ namespace vkPost
 
     void Config::readConfigLine(std::string line)
     {
+        // [name] starts a preset, everything after it belongs to that preset until the next one
+        size_t first = line.find_first_not_of(" \t\r");
+        if (first != std::string::npos && line[first] == '[')
+        {
+            size_t close = line.find(']', first);
+            size_t hash  = line.find('#', first);
+            if (close != std::string::npos && (hash == std::string::npos || close < hash))
+            {
+                std::string name = line.substr(first + 1, close - first - 1);
+                name.erase(std::remove_if(name.begin(), name.end(), [](unsigned char c) { return std::isspace(c); }), name.end());
+                if (name.empty())
+                {
+                    Logger::warn("ignoring an empty preset name: " + line);
+                    return;
+                }
+                currentSection = name;
+                if (presetOptions.find(name) == presetOptions.end())
+                {
+                    presetOptions[name] = {};
+                    presetNames.push_back(name);
+                }
+                return;
+            }
+            Logger::warn("ignoring a line with an unclosed [: " + line);
+            return;
+        }
+
         std::string key;
         std::string value;
 
@@ -275,40 +385,48 @@ namespace vkPost
 
         if (!key.empty() && !value.empty())
         {
-            Logger::debug(key + " = " + value);
-            options[key] = value;
+            if (currentSection.empty())
+            {
+                Logger::debug(key + " = " + value);
+                options[key] = value;
+            }
+            else
+            {
+                Logger::debug("[" + currentSection + "] " + key + " = " + value);
+                presetOptions[currentSection][key] = value;
+            }
         }
     }
 
     void Config::parseOption(const std::string& option, int32_t& result)
     {
-        auto found = options.find(option);
-        if (found != options.end())
+        const std::string* found = findOption(option);
+        if (found)
         {
             try
             {
                 size_t parsed = 0;
-                int32_t value = std::stoi(found->second, &parsed);
-                if (parsed != found->second.size())
+                int32_t value  = std::stoi(*found, &parsed);
+                if (parsed != found->size())
                 {
-                    throw std::invalid_argument(found->second);
+                    throw std::invalid_argument(*found);
                 }
                 result = value;
             }
             catch (...)
             {
-                Logger::warn("invalid integer value for " + option + ": " + found->second);
+                Logger::warn("invalid integer value for " + option + ": " + *found);
             }
         }
     }
 
     void Config::parseOption(const std::string& option, float& result)
     {
-        auto found = options.find(option);
-        if (found != options.end())
+        const std::string* found = findOption(option);
+        if (found)
         {
             // std::stof depends on the locale (e.g. 0,5 vs 0.5), always parse like C does
-            std::stringstream ss(found->second);
+            std::stringstream ss(*found);
             ss.imbue(std::locale("C"));
             float value;
             ss >> value;
@@ -319,7 +437,7 @@ namespace vkPost
             ss >> rest;
             if (failed || (!rest.empty() && rest != "f"))
             {
-                Logger::warn("invalid float value for " + option + ": " + found->second);
+                Logger::warn("invalid float value for " + option + ": " + *found);
             }
             else
             {
@@ -330,10 +448,10 @@ namespace vkPost
 
     void Config::parseOption(const std::string& option, bool& result)
     {
-        auto found = options.find(option);
-        if (found != options.end())
+        const std::string* found = findOption(option);
+        if (found)
         {
-            std::string value = found->second;
+            std::string value = *found;
             std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return std::tolower(c); });
             if (value == "true" || value == "1" || value == "on" || value == "yes")
             {
@@ -345,27 +463,27 @@ namespace vkPost
             }
             else
             {
-                Logger::warn("invalid bool value for " + option + ": " + found->second);
+                Logger::warn("invalid bool value for " + option + ": " + *found);
             }
         }
     }
 
     void Config::parseOption(const std::string& option, std::string& result)
     {
-        auto found = options.find(option);
-        if (found != options.end())
+        const std::string* found = findOption(option);
+        if (found)
         {
-            result = found->second;
+            result = *found;
         }
     }
 
     void Config::parseOption(const std::string& option, std::vector<std::string>& result)
     {
-        auto found = options.find(option);
-        if (found != options.end())
+        const std::string* found = findOption(option);
+        if (found)
         {
             result = {};
-            std::stringstream stringStream(found->second);
+            std::stringstream stringStream(*found);
             std::string       newString;
             while (getline(stringStream, newString, ':'))
             {

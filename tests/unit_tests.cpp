@@ -1,14 +1,19 @@
 // Unit tests for the parts of vkPost that don't need a GPU: config parsing, config reloading, LUT parsing, key bindings.
 // Run with: meson setup build -Dtests=true && meson test -C build
 
+#include "app_info.hpp"
 #include "config.hpp"
 #include "keyboard_input.hpp"
 #include "logger.hpp"
 #include "lut_cube.hpp"
+#include "pixels.hpp"
+#include "screenshot.hpp"
 
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <cmath>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -80,6 +85,7 @@ namespace
             unsetenv("VKPOST_CONFIG");
             unsetenv("VKBASALT_CONFIG_FILE");
             unsetenv("VKBASALT_CONFIG");
+            setenv("VKPOST_APP_NAME", "UnitTestApp", 1);
         }
 
         ~Sandbox()
@@ -335,6 +341,246 @@ namespace
         CHECK(!parseKeyBinding("NotAKey").valid());
         CHECK(!parseKeyBinding("Control_L+NotAKey").valid());
     }
+
+    void testAppNames()
+    {
+        CHECK(detectAppName("/usr/bin/vkcube", {"vkcube", "--c", "5"}) == "vkcube");
+        // Wine and Proton: the Windows executable, without .exe, any case
+        CHECK(detectAppName("/home/u/.steam/steamapps/common/Proton 9.0/files/bin/wine64-preloader",
+                            {"Z:\\home\\u\\Games\\Cyberpunk 2077\\bin\\x64\\Cyberpunk2077.exe", "--launcher-skip"})
+              == "Cyberpunk2077");
+        CHECK(detectAppName("/usr/bin/wine-preloader", {"C:\\Program Files\\Game\\GAME.EXE"}) == "GAME");
+        CHECK(detectAppName("/usr/bin/wine64", {"wine64", "/home/u/setup.exe"}) == "setup");
+        CHECK(detectAppName("/usr/bin/wine64", {"wine64", "notepad"}) == "wine64"); // no .exe in sight
+        CHECK(detectAppName("", {"/opt/game/game.x86_64"}) == "game.x86_64");
+        CHECK(detectAppName("/opt/tool/tool.exe", {}) == "tool");
+        CHECK(detectAppName("/usr/bin/x.exe", {"x.exe"}) == "x");
+
+        setenv("VKPOST_APP_NAME", "Override", 1);
+        CHECK(currentAppName() == "Override");
+        unsetenv("VKPOST_APP_NAME");
+        CHECK(currentAppName() == "vkpost-unit-tests");
+    }
+
+    void testPresets()
+    {
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf",
+                      "effects = cas\n"
+                      "casSharpness = 0.4\n"
+                      "preset = soft\n"
+                      "[sharp]\n"
+                      "casSharpness = 1.0\n"
+                      "[ soft preset ] # a comment\n"
+                      "effects = smaa:deband\n"
+                      "[]\n"
+                      "[unclosed\n"
+                      "colorGamma = 1.5\n"
+                      "[sharp]\n"
+                      "effects = cas:color\n");
+
+        Config config;
+        CHECK(config.getPresetNames().size() == 2);
+        CHECK(config.getPresetNames().at(0) == "sharp" && config.getPresetNames().at(1) == "softpreset");
+        CHECK(config.getActivePreset().empty());
+        CHECK(config.getOption<std::string>("preset") == "soft"); // read by the layer at start, an unknown name is ignored
+
+        // no preset: the options outside of the sections
+        CHECK(config.getOption<float>("casSharpness", 0) == 0.4f);
+        CHECK(config.getOption<std::vector<std::string>>("effects").at(0) == "cas");
+
+        CHECK(config.setActivePreset("sharp"));
+        CHECK(config.getOption<float>("casSharpness", 0) == 1.0f);
+        auto sharpEffects = config.getOption<std::vector<std::string>>("effects");
+        CHECK(sharpEffects.size() == 2 && sharpEffects[1] == "color"); // the same section twice is merged
+
+        CHECK(config.setActivePreset("softpreset"));
+        CHECK(config.getOption<float>("casSharpness", 0) == 0.4f); // not in the preset: from outside of the sections
+        CHECK(config.getOption<std::vector<std::string>>("effects").at(0) == "smaa");
+        CHECK(config.getOption<float>("colorGamma", 1.0f) == 1.5f); // the line after the broken header still counts
+        CHECK(config.hasOption("colorGamma"));
+
+        CHECK(!config.setActivePreset("missing"));
+        CHECK(config.getActivePreset() == "softpreset");
+        CHECK(config.setActivePreset(""));
+        CHECK(!config.hasOption("colorGamma"));
+
+        // the active preset survives a reload while it exists
+        config.setActivePreset("sharp");
+        config.reload();
+        CHECK(config.getActivePreset() == "sharp");
+        sandbox.write("vkPost.conf", "effects = cas\n[other]\neffects = fxaa\n");
+        config.reload();
+        CHECK(config.getActivePreset().empty());
+        CHECK(config.getPresetNames().size() == 1);
+    }
+
+    void testAppConfig()
+    {
+        Sandbox sandbox;
+        setenv("VKPOST_APP_NAME", "MyGame", 1);
+        sandbox.write("config/vkPost/vkPost.conf", "effects = cas\ncasSharpness = 0.3\n[night]\ncolorGamma = 1.2\n");
+
+        {
+            Config config;
+            CHECK(config.getAppName() == "MyGame");
+            CHECK(config.getAppConfigFilePath().empty());
+            auto paths = config.getAppConfigSearchPaths();
+            CHECK(!paths.empty() && paths[0] == (sandbox.dir / "config/vkPost/apps/MyGame.conf").string());
+            CHECK(std::find(paths.begin(), paths.end(), (sandbox.dir / "config/vkPost/apps/mygame.conf").string()) != paths.end());
+
+            // an app config created while the game runs is picked up
+            CHECK(!config.fileChanged());
+            sandbox.write("config/vkPost/apps/mygame.conf", "effects = smaa\n[night]\neffects = color\n[day]\neffects = cas\n");
+            CHECK(config.fileChanged());
+            config.reload();
+            CHECK(config.getAppConfigFilePath() == (sandbox.dir / "config/vkPost/apps/mygame.conf").string());
+            CHECK(config.getOption<std::vector<std::string>>("effects").at(0) == "smaa"); // the app config wins
+            CHECK(config.getOption<float>("casSharpness", 0) == 0.3f);                    // the rest comes from the main config
+            CHECK(config.getPresetNames().size() == 2);                                   // presets of both files
+            CHECK(config.setActivePreset("night"));
+            CHECK(config.getOption<float>("colorGamma", 1) == 1.2f);
+            CHECK(config.getOption<std::vector<std::string>>("effects").at(0) == "color");
+        }
+
+        // the exact name before the lowercase one
+        sandbox.write("config/vkPost/apps/MyGame.conf", "effects = fxaa\n");
+        Config exact;
+        CHECK(exact.getOption<std::vector<std::string>>("effects").at(0) == "fxaa");
+
+        // names that would leave the directory are not used
+        setenv("VKPOST_APP_NAME", "../../etc/passwd", 1);
+        Config escape;
+        CHECK(escape.getAppConfigSearchPaths().empty());
+        setenv("VKPOST_APP_NAME", "UnitTestApp", 1);
+    }
+
+    void testTextLayout()
+    {
+        TextBox box = layoutText("Hi", 1);
+        CHECK(box.width == 2 + 2 * 5 + 2 * 8);
+        CHECK(box.height == 2 * 5 + 8);
+        CHECK(box.roles.size() == size_t(box.width) * box.height);
+        CHECK(box.roles[0] == TextBox::Accent && box.roles[box.width - 1] == TextBox::Background);
+        CHECK(std::count(box.roles.begin(), box.roles.end(), TextBox::Text) > 10);
+
+        TextBox two = layoutText("a\nlonger line", 2);
+        CHECK(two.width == 2 * 2 + 2 * 10 + 11 * 16);
+        CHECK(two.height == 2 * 10 + 2 * 20 - 4);
+
+        TextBox cut = layoutText(std::string(200, 'x'), 1, 20);
+        CHECK(cut.width == 2 + 10 + 20 * 8);
+
+        // characters outside of printable ASCII don't crash or go out of bounds
+        TextBox odd = layoutText("\xC3\xA4\t\x01\x7F", 3);
+        CHECK(odd.width > 0 && odd.roles.size() == size_t(odd.width) * odd.height);
+        CHECK(layoutText("", 0).width > 0);
+    }
+
+    void testPixelFormats()
+    {
+        auto white = packSolid(2, 1, 1, 1, VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+        CHECK(white.size() == 8 && white[0] == 255 && white[3] == 255 && white[7] == 255);
+
+        auto red = packSolid(1, 1, 0, 0, VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+        CHECK(red.size() == 4 && red[0] == 0 && red[2] == 255);
+        auto redRgba = packSolid(1, 1, 0, 0, VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+        CHECK(redRgba[0] == 255 && redRgba[2] == 0);
+
+        auto     red10 = packSolid(1, 1, 0, 0, VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+        uint32_t v;
+        std::memcpy(&v, red10.data(), 4);
+        CHECK(v == ((3u << 30) | 1023u));
+        auto blue10 = packSolid(1, 0, 0, 1, VK_FORMAT_A2R10G10B10_UNORM_PACK32, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+        std::memcpy(&v, blue10.data(), 4);
+        CHECK(v == ((3u << 30) | 1023u));
+
+        auto     half = packSolid(1, 1, 1, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+        uint16_t h[4];
+        std::memcpy(h, half.data(), 8);
+        CHECK(half.size() == 8 && h[0] == 0x3C00 && h[3] == 0x3C00);
+
+        CHECK(packSolid(1, 1, 1, 1, VK_FORMAT_R5G6B5_UNORM_PACK16, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR).empty());
+        CHECK(overlayBytesPerPixel(VK_FORMAT_R5G6B5_UNORM_PACK16) == 0);
+        CHECK(packTextBox(layoutText("x", 1), VK_FORMAT_R8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR).empty());
+
+        // what is drawn converts back to the same color for screenshots, in every format and color space
+        const VkFormat        formats[] = {VK_FORMAT_B8G8R8A8_UNORM,
+                                           VK_FORMAT_R8G8B8A8_SRGB,
+                                           VK_FORMAT_A8B8G8R8_UNORM_PACK32,
+                                           VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+                                           VK_FORMAT_A2R10G10B10_UNORM_PACK32,
+                                           VK_FORMAT_R16G16B16A16_SFLOAT};
+        const VkColorSpaceKHR spaces[]  = {
+            VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, VK_COLOR_SPACE_HDR10_ST2084_EXT, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT};
+        for (VkFormat format : formats)
+        {
+            for (VkColorSpaceKHR space : spaces)
+            {
+                if (space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT && format != VK_FORMAT_R16G16B16A16_SFLOAT)
+                    continue; // scRGB needs a float format
+                if (space == VK_COLOR_SPACE_HDR10_ST2084_EXT && overlayBytesPerPixel(format) == 4 && format != VK_FORMAT_A2B10G10R10_UNORM_PACK32
+                    && format != VK_FORMAT_A2R10G10B10_UNORM_PACK32)
+                    continue; // HDR10 swapchains have 10 bit formats
+                auto                 pixels = packSolid(4, 0.2f, 0.5f, 0.9f, format, space);
+                std::vector<uint8_t> rgb;
+                CHECK(convertToRgb8(pixels.data(), 2, 2, format, space, rgb));
+                CHECK(rgb.size() == 12);
+                bool close = std::abs(rgb[9] - 51) <= 2 && std::abs(rgb[10] - 128) <= 2 && std::abs(rgb[11] - 230) <= 2;
+                if (!close)
+                    std::cerr << "format " << format << " space " << space << ": " << int(rgb[9]) << " " << int(rgb[10]) << " " << int(rgb[11])
+                              << std::endl;
+                CHECK(close);
+            }
+        }
+        std::vector<uint8_t> rgb;
+        CHECK(!convertToRgb8(white.data(), 1, 1, VK_FORMAT_R8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, rgb));
+    }
+
+    void testScreenshotFiles()
+    {
+        Sandbox     sandbox;
+        std::string path = makeScreenshotPath((sandbox.dir / "shots/").string(), "My/Game:1", "_original");
+        CHECK(path.rfind((sandbox.dir / "shots/My_Game_1_").string(), 0) == 0);
+        CHECK(path.size() > 13 && path.substr(path.size() - 13) == "_original.png");
+        CHECK(makeScreenshotPath("/x", "", "").rfind("/x/vkPost_", 0) == 0);
+
+        // the PNG is written atomically, with missing directories created
+        std::vector<uint8_t> rgb(3 * 4 * 3, 200);
+        CHECK(writePng(path, rgb, 4, 3).empty());
+        std::ifstream file(path, std::ios::binary);
+        char          signature[8] = {};
+        file.read(signature, 8);
+        CHECK(std::string(signature + 1, 3) == "PNG");
+        CHECK(!fs::exists(path + ".tmp"));
+
+        sandbox.write("blocked", "a file, not a directory");
+        CHECK(!writePng((sandbox.dir / "blocked/shot.png").string(), rgb, 4, 3).empty());
+
+        // the pictures directory comes from user-dirs.dirs when there is one
+        std::string oldHome = getenv("HOME") ? getenv("HOME") : "";
+        setenv("HOME", sandbox.dir.c_str(), 1);
+        CHECK(getDefaultScreenshotDirectory() == (sandbox.dir / "Pictures/vkPost").string());
+        sandbox.write("config/user-dirs.dirs", "# comment\nXDG_PICTURES_DIR=\"$HOME/Bilder\"\n");
+        CHECK(getDefaultScreenshotDirectory() == (sandbox.dir / "Bilder/vkPost").string());
+        setenv("HOME", oldHome.c_str(), 1);
+
+        // the background writer
+        ScreenshotWriter::queue(packSolid(4 * 4, 0, 1, 0, VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR),
+                                4,
+                                4,
+                                VK_FORMAT_B8G8R8A8_UNORM,
+                                VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+                                (sandbox.dir / "queued/a.png").string());
+        ScreenshotWriter::queue({}, 4, 4, VK_FORMAT_R8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, (sandbox.dir / "queued/b.png").string());
+        ScreenshotWriter::flush();
+        auto results = ScreenshotWriter::takeResults();
+        CHECK(results.size() == 2);
+        CHECK(fs::exists(sandbox.dir / "queued/a.png"));
+        CHECK(!fs::exists(sandbox.dir / "queued/b.png"));
+        CHECK(results.size() == 2 && results[0].rfind("screenshot saved: a.png", 0) == 0 && results[1].rfind("screenshot failed", 0) == 0);
+        CHECK(ScreenshotWriter::takeResults().empty());
+    }
 } // namespace
 
 int main()
@@ -348,6 +594,12 @@ int main()
     testReload();
     testLutCube();
     testKeyBindings();
+    testAppNames();
+    testPresets();
+    testAppConfig();
+    testTextLayout();
+    testPixelFormats();
+    testScreenshotFiles();
 
     std::cout << checks - failures << "/" << checks << " checks passed" << std::endl;
     return failures == 0 ? 0 : 1;
