@@ -126,6 +126,7 @@ jobs:
           mkdir -p /tmp/sanitizer-bin
           preload="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)"
           for cube in vkcube vkcube-wayland; do
+            [ -x /usr/bin/$cube ] || continue # newer vulkan-tools only have vkcube --wsi wayland
             printf '#!/bin/sh\nexport LD_PRELOAD="%s"\nexport ASAN_OPTIONS=detect_leaks=0:halt_on_error=1\nexport UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1\nexec /usr/bin/%s "$@"\n' \
               "$preload" "$cube" >/tmp/sanitizer-bin/$cube
             chmod +x /tmp/sanitizer-bin/$cube
@@ -258,12 +259,13 @@ jobs:
         run: |
           FILES="$(flatpak info --user --show-location "$EXT//$BRANCH")/files"
           find "$FILES" -type f | sed "s|$FILES/||" | sort
-          for arch in x86_64:x86-64 x86:80386; do
+          # file calls 32-bit x86 "Intel 80386", newer versions of it (Ubuntu 26.04) "Intel i386"
+          for arch in 'x86_64:x86-64' 'x86:Intel (80386|i386)'; do
             json="$FILES/share/vulkan/implicit_layer.d/vkPost.${arch%%:*}.json"
             lib="$(sed -n 's/.*"library_path": "\([^"]*\)".*/\1/p' "$json")"
             echo "$json -> $lib"
             # the path in the manifest is the one inside the sandbox
-            file "$FILES/${lib#/usr/lib/extensions/vulkan/vkPost/}" | tee /dev/stderr | grep -q "${arch#*:}"
+            file "$FILES/${lib#/usr/lib/extensions/vulkan/vkPost/}" | tee /dev/stderr | grep -qE "${arch#*:}"
           done
 
       - name: Test in the sandbox

@@ -291,7 +291,7 @@ FX
         color=""
         if [ -n "$WID" ]; then
             timeout 20 import -window "$WID" "$WORK/uniform.png" &&
-                color=$(convert "$WORK/uniform.png" -format '%[fx:int(255*mean.r)],%[fx:int(255*mean.g)],%[fx:int(255*mean.b)]' info:)
+                color=$(convert "$WORK/uniform.png" -colorspace sRGB -format '%[fx:int(255*mean.r)],%[fx:int(255*mean.g)],%[fx:int(255*mean.b)]' info:)
         fi
         kill "$CUBE_PID" 2>/dev/null
         wait "$CUBE_PID" 2>/dev/null
@@ -435,7 +435,14 @@ else
     echo "== skipping interactive tests (needs xdotool, x11-utils and ImageMagick)"
 fi
 
-if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim >/dev/null && command -v vkcube-wayland >/dev/null \
+# vkcube-wayland is gone in newer vulkan-tools (Ubuntu 26.04), where vkcube picks the window system with --wsi
+WL_CUBE=()
+if vkcube --help 2>&1 | grep -q -- '--wsi'; then
+    WL_CUBE=(vkcube --wsi wayland)
+elif command -v vkcube-wayland >/dev/null; then
+    WL_CUBE=(vkcube-wayland)
+fi
+if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim >/dev/null && [ ${#WL_CUBE[@]} -gt 0 ] \
     && command -v convert >/dev/null; then
     echo "== native Wayland: toggle key through a Wayland keyboard"
 
@@ -460,14 +467,14 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
         problems+="sway did not start; "
     else
         env -u DISPLAY XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" VKPOST_LOG_LEVEL=info \
-            VKPOST_CONFIG="effects=color;colorSaturation=0" timeout 60 vkcube-wayland >"$log" 2>&1 &
+            VKPOST_CONFIG="effects=color;colorSaturation=0" timeout 60 "${WL_CUBE[@]}" >"$log" 2>&1 &
         CUBE_PID=$!
         sleep 4
         s=$(wl_saturation); is_gray_wl() { awk -v s="$1" 'BEGIN { exit !(s < 0.01) }'; }
         is_gray_wl "$s" || problems+="color effect not applied (saturation $s); "
         # wtype's first key gets evdev code 1, which vkcube treats as Escape: hold a harmless key in that slot
         XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" \
-            wtype -P a -s 1000 -P Home -s 300 -p Home -s 2500 -P Home -s 300 -p Home -s 3000 &
+            wtype -P a -s 1000 -P Home -s 300 -p Home -s 2500 -P Home -s 300 -p Home -s 3500 -P Home -p Home -s 3000 &
         sleep 2.5
         s=$(wl_saturation)
         is_gray_wl "$s" && problems+="Wayland toggle key did not disable effects; "
@@ -475,7 +482,11 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
         s=$(wl_saturation)
         is_gray_wl "$s" || problems+="Wayland toggle key did not enable effects again; "
         grep -q 'effects off' "$log" || problems+="no toggle message; "
-        sleep 2
+        # a tap with the release right after the press, so that both arrive before the next frame
+        sleep 3.3
+        s=$(wl_saturation)
+        is_gray_wl "$s" && problems+="a short tap of the Wayland toggle key was missed; "
+        sleep 1
         kill "$CUBE_PID" 2>/dev/null
         wait "$CUBE_PID" 2>/dev/null
     fi
@@ -489,7 +500,7 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
         check_log wayland 0 "$log"
     fi
 else
-    echo "== skipping native Wayland test (needs sway, wtype, grim, vkcube-wayland and ImageMagick)"
+    echo "== skipping native Wayland test (needs sway, wtype, grim, vkcube with Wayland support and ImageMagick)"
 fi
 
 echo

@@ -21,7 +21,7 @@
 - The ReShade compiler is built without its internal asserts also in debug builds, like ReShade itself, so a shader that trips one can't abort the game (release builds already left them out)
 - SPIR-V headers to the Vulkan SDK 1.4.370 version, stb_image from 2.23 (2019) to 2.34 (many bug fixes since), and the deprecated stb_image_resize 0.96 to stb_image_resize2 2.51. Every texture of the tested shader collections and DDS files decode to the same pixels as before
 - The layer manifest says Vulkan 1.4.372 (was 1.3.223): Vulkan loaders up to 1.3.227 (e.g. Ubuntu 22.04's) only load an implicit layer for games that ask for that version or an older one, so vkPost wasn't loaded for games asking for Vulkan 1.4 there
-- CI runs on Ubuntu 26.04 (Mesa, validation layers 1.4.341, GCC and Clang of 26.04) with the latest GitHub Actions (checkout 7, upload-artifact 7, download-artifact 8), installs the packages on Ubuntu 26.04 too, and fuzzes the ReShade compiler. Builds with C++20 instead of C++2a
+- CI runs on Ubuntu 26.04 (Mesa, validation layers 1.4.341, GCC and Clang of 26.04) with the latest GitHub Actions (checkout 7, upload-artifact 7, download-artifact 8), installs the packages on Ubuntu 26.04 too, and fuzzes the ReShade compiler. The native Wayland test uses `vkcube --wsi wayland` where `vkcube-wayland` no longer exists, and the color checks also work with ImageMagick 7. Builds with C++20 instead of C++2a
 
 ### Fixed
 - Use-after-free when a game destroyed its Vulkan device or instance (inherited from vkBasalt): the layer read the handle after the driver had freed it
@@ -32,6 +32,7 @@
 - `dlsDenoise` did nothing (inherited from vkBasalt): only the first of the two shader constants was passed, so it was always 0.17. Its kernel also went to infinity around 0.01 (wrong sign of a constant)
 - `cas` used `inversesqrt(0)` and `0/0` in black and white areas, which GLSL leaves undefined (inherited from vkBasalt)
 - `dlsSharpness` and `dlsDenoise` are limited to the range the shader works in (sharpness above about 1.15 divided by zero)
+- A tap of the toggle key (or another key binding) in a native Wayland game was missed when it was shorter than a frame, e.g. at a low frame rate or on a loading screen; every press counts now
 
 ## 0.6.2
 
