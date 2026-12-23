@@ -83,14 +83,14 @@ The `vkpost` package installs the default config to `/etc/vkPost.conf`, with `re
 #### Pacman from binary
 64bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.6.2/vkpost-0.6.2-1-x86_64.pkg.tar.zst
-sudo pacman -U vkpost-0.6.2-1-x86_64.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.7.0/vkpost-0.7.0-1-x86_64.pkg.tar.zst
+sudo pacman -U vkpost-0.7.0-1-x86_64.pkg.tar.zst
 ```
 
 32bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.6.2/lib32-vkpost-0.6.2-1-x86_64.pkg.tar.zst
-sudo pacman -U lib32-vkpost-0.6.2-1-x86_64.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.7.0/lib32-vkpost-0.7.0-1-x86_64.pkg.tar.zst
+sudo pacman -U lib32-vkpost-0.7.0-1-x86_64.pkg.tar.zst
 ```
 
 Like the AUR package, these install the default config to `/etc/vkPost.conf`.
