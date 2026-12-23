@@ -125,6 +125,13 @@ run_cube missing-lut "effects=lut" 'effect "lut" could not be loaded'
 run_cube bad-lut "effects=lut;lutFile=$BROKEN_FX" 'effect "lut" could not be loaded'
 run_cube broken-shader "effects=cas:broken;broken=$BROKEN_FX" 'effect "broken" could not be loaded'
 run_cube missing-shader "effects=missing;missing=/does/not/exist.fx" 'effect "missing" could not be loaded'
+# shaders that crashed (null pointer write) and hung (endless loop, unbounded memory) ReShade's compiler, see src/reshade/VERSION
+GLOBAL_FX="$WORK/GlobalInitializer.fx"
+printf 'float c, c = -c;\nfloat4 PS(float4 p : SV_Position) : SV_Target { return c; }\ntechnique T { pass { PixelShader = PS; } }\n' >"$GLOBAL_FX"
+run_cube global-initializer "effects=cas:bad;bad=$GLOBAL_FX" 'effect "bad" could not be loaded'
+MACRO_FX="$WORK/MacroString.fx"
+printf '#define f(s) s\nf(()"\n)\nfloat4 PS(float4 p : SV_Position) : SV_Target { return 1; }\ntechnique T { pass { PixelShader = PS; } }\n' >"$MACRO_FX"
+run_cube unterminated-string-in-macro "effects=cas:bad;bad=$MACRO_FX" 'effect "bad" could not be loaded'
 
 echo "== sharpening: cas and dls against a model of the shader, and what their options promise"
 SHARP="$WORK/sharpening"

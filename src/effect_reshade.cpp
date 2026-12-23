@@ -367,7 +367,7 @@ namespace vkPost
 
         for (size_t i = 0; i < module.samplers.size(); i++)
         {
-            reshadefx::sampler info = module.samplers[i];
+            reshadefx::effect::sampler info = module.samplers[i];
 
             VkSampler sampler = createReshadeSampler(pLogicalDevice, info);
 
@@ -664,21 +664,27 @@ namespace vkPost
             std::vector<VkSpecializationMapEntry> specMapEntrys;
             std::vector<char>                     specData;
 
-            for (uint32_t specId = 0; auto& opt : module.spec_constants)
+            // Since ReShade 6.9 there is one entry per uniform, and every scalar component of it has its own
+            // specialization constant ID, assigned consecutively: "name = 1.0,0.5,0.0" sets the components in order.
+            // Components that aren't set in the config keep the shader's default.
+            uint32_t specId = 0;
+            for (auto& opt : module.spec_constants)
             {
-                // ReShade splits vectors and matrices into one specialization constant per component, all with the
-                // uniform's name and opt.offset as the component index: "name = 1.0,0.5,0.0" sets them in order
-                const std::optional<std::string> value = opt.name.empty() ? std::nullopt : specConstantComponent(pConfig, opt.name, opt.offset);
-                if (value)
+                const uint32_t components = opt.type.components();
+                for (uint32_t component = 0; component < components; component++, specId++)
                 {
+                    const std::optional<std::string> value =
+                        opt.name.empty() ? std::nullopt : specConstantComponent(pConfig, opt.name, component);
+                    if (!value)
+                    {
+                        continue;
+                    }
                     std::istringstream stream(*value);
                     stream.imbue(std::locale::classic());
                     uint32_t bits = 0;
                     switch (opt.type.base)
                     {
-                        case reshadefx::type::t_bool:
-                            bits = configBool(*value) ? 1 : 0;
-                            break;
+                        case reshadefx::type::t_bool: bits = configBool(*value) ? 1 : 0; break;
                         case reshadefx::type::t_int:
                         case reshadefx::type::t_uint:
                         {
@@ -694,14 +700,13 @@ namespace vkPost
                             std::memcpy(&bits, &f, sizeof(bits));
                             break;
                         }
-                        default: specId++; continue;
+                        default: continue;
                     }
                     const uint32_t offset = static_cast<uint32_t>(specData.size());
                     specData.resize(offset + sizeof(uint32_t));
                     std::memcpy(specData.data() + offset, &bits, sizeof(uint32_t));
                     specMapEntrys.push_back({specId, offset, sizeof(uint32_t)});
                 }
-                specId++;
             }
 
             VkSpecializationInfo specializationInfo;
@@ -746,11 +751,11 @@ namespace vkPost
 
             switch (pass.topology)
             {
-                case reshadefx::primitive_topology::point_list: topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST; break;
-                case reshadefx::primitive_topology::line_list: topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST; break;
-                case reshadefx::primitive_topology::line_strip: topology = VK_PRIMITIVE_TOPOLOGY_LINE_STRIP; break;
-                case reshadefx::primitive_topology::triangle_list: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; break;
-                case reshadefx::primitive_topology::triangle_strip: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; break;
+                case reshadefx::effect::primitive_topology::point_list: topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST; break;
+                case reshadefx::effect::primitive_topology::line_list: topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST; break;
+                case reshadefx::effect::primitive_topology::line_strip: topology = VK_PRIMITIVE_TOPOLOGY_LINE_STRIP; break;
+                case reshadefx::effect::primitive_topology::triangle_list: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; break;
+                case reshadefx::effect::primitive_topology::triangle_strip: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; break;
                 default: Logger::err("unsupported primitiv type" + convertToString((uint8_t) pass.topology)); break;
             }
 
@@ -894,7 +899,7 @@ namespace vkPost
 
         for (size_t i = 0; i < module.samplers.size(); i++)
         {
-            reshadefx::sampler info = module.samplers[i];
+            reshadefx::effect::sampler info = module.samplers[i];
             for (auto& name : depthTextureNames)
             {
                 if (info.texture_name == name)
@@ -1434,12 +1439,13 @@ namespace vkPost
             Logger::warn(errors);
         }
 
-        std::unique_ptr<reshadefx::codegen> codegen(reshadefx::create_codegen_spirv(true /* vulkan semantics */,
-                                                                                    true /* debug info */,
-                                                                                    true /* uniforms to spec constants */,
-                                                                                    false /* 16 bit types */,
-                                                                                    true /* flip vertex shader */));
-        bool parsed = parser.parse(std::move(preprocessor.output()), codegen.get());
+        parser.set_codegen_spirv(true /* vulkan semantics */,
+                                 true /* debug info */,
+                                 true /* uniforms to spec constants */,
+                                 false /* 16 bit types */,
+                                 true /* flip vertex shader */);
+        bool                       parsed  = parser.parse(preprocessor.output());
+        const reshadefx::codegen*  codegen = parser.output();
 
         errors = parser.errors();
         // the parser reports some errors (e.g. sampling a render target of the same pass) without failing
@@ -1450,6 +1456,10 @@ namespace vkPost
         if (errors != "")
         {
             Logger::warn(errors);
+        }
+        if (!codegen)
+        {
+            throw std::runtime_error("failed to compile " + shaderFile + " for effect " + effectName + ": no code generated");
         }
         module                 = codegen->module();
         const std::string code = codegen->finalize_code();
@@ -1476,7 +1486,7 @@ namespace vkPost
         }
         for (const auto& texture : module.textures)
         {
-            if (texture.type != reshadefx::texture_type::texture_2d)
+            if (texture.type != reshadefx::effect::texture_type::texture_2d)
             {
                 throw std::runtime_error("shader " + shaderFile + " uses a 1D or 3D texture (" + texture.name + "), which vkPost doesn't support yet");
             }
@@ -1488,91 +1498,91 @@ namespace vkPost
 
     }
 
-    VkFormat ReshadeEffect::convertReshadeFormat(reshadefx::texture_format texFormat)
+    VkFormat ReshadeEffect::convertReshadeFormat(reshadefx::effect::texture_format texFormat)
     {
         switch (texFormat)
         {
-            case reshadefx::texture_format::r8: return VK_FORMAT_R8_UNORM;
-            case reshadefx::texture_format::r16: return VK_FORMAT_R16_UNORM;
-            case reshadefx::texture_format::r16f: return VK_FORMAT_R16_SFLOAT;
-            case reshadefx::texture_format::r32f: return VK_FORMAT_R32_SFLOAT;
-            case reshadefx::texture_format::r32u: return VK_FORMAT_R32_UINT;
-            case reshadefx::texture_format::r32i: return VK_FORMAT_R32_SINT;
-            case reshadefx::texture_format::rg8: return VK_FORMAT_R8G8_UNORM;
-            case reshadefx::texture_format::rg16: return VK_FORMAT_R16G16_UNORM;
-            case reshadefx::texture_format::rg16f: return VK_FORMAT_R16G16_SFLOAT;
-            case reshadefx::texture_format::rg32f: return VK_FORMAT_R32G32_SFLOAT;
-            case reshadefx::texture_format::rgba8: return VK_FORMAT_R8G8B8A8_UNORM;
-            case reshadefx::texture_format::rgba16: return VK_FORMAT_R16G16B16A16_UNORM;
-            case reshadefx::texture_format::rgba16f: return VK_FORMAT_R16G16B16A16_SFLOAT;
-            case reshadefx::texture_format::rgba32f: return VK_FORMAT_R32G32B32A32_SFLOAT;
-            case reshadefx::texture_format::rgba32u: return VK_FORMAT_R32G32B32A32_UINT;
-            case reshadefx::texture_format::rgba32i: return VK_FORMAT_R32G32B32A32_SINT;
-            case reshadefx::texture_format::rgb10a2: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-            case reshadefx::texture_format::rg11b10f: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+            case reshadefx::effect::texture_format::r8: return VK_FORMAT_R8_UNORM;
+            case reshadefx::effect::texture_format::r16: return VK_FORMAT_R16_UNORM;
+            case reshadefx::effect::texture_format::r16f: return VK_FORMAT_R16_SFLOAT;
+            case reshadefx::effect::texture_format::r32f: return VK_FORMAT_R32_SFLOAT;
+            case reshadefx::effect::texture_format::r32u: return VK_FORMAT_R32_UINT;
+            case reshadefx::effect::texture_format::r32i: return VK_FORMAT_R32_SINT;
+            case reshadefx::effect::texture_format::rg8: return VK_FORMAT_R8G8_UNORM;
+            case reshadefx::effect::texture_format::rg16: return VK_FORMAT_R16G16_UNORM;
+            case reshadefx::effect::texture_format::rg16f: return VK_FORMAT_R16G16_SFLOAT;
+            case reshadefx::effect::texture_format::rg32f: return VK_FORMAT_R32G32_SFLOAT;
+            case reshadefx::effect::texture_format::rgba8: return VK_FORMAT_R8G8B8A8_UNORM;
+            case reshadefx::effect::texture_format::rgba16: return VK_FORMAT_R16G16B16A16_UNORM;
+            case reshadefx::effect::texture_format::rgba16f: return VK_FORMAT_R16G16B16A16_SFLOAT;
+            case reshadefx::effect::texture_format::rgba32f: return VK_FORMAT_R32G32B32A32_SFLOAT;
+            case reshadefx::effect::texture_format::rgba32u: return VK_FORMAT_R32G32B32A32_UINT;
+            case reshadefx::effect::texture_format::rgba32i: return VK_FORMAT_R32G32B32A32_SINT;
+            case reshadefx::effect::texture_format::rgb10a2: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+            case reshadefx::effect::texture_format::rg11b10f: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
             default: return VK_FORMAT_UNDEFINED;
         }
     }
 
-    VkCompareOp ReshadeEffect::convertReshadeCompareOp(reshadefx::stencil_func compareOp)
+    VkCompareOp ReshadeEffect::convertReshadeCompareOp(reshadefx::effect::stencil_func compareOp)
     {
         switch (compareOp)
         {
-            case reshadefx::stencil_func::never: return VK_COMPARE_OP_NEVER;
-            case reshadefx::stencil_func::less: return VK_COMPARE_OP_LESS;
-            case reshadefx::stencil_func::equal: return VK_COMPARE_OP_EQUAL;
-            case reshadefx::stencil_func::less_equal: return VK_COMPARE_OP_LESS_OR_EQUAL;
-            case reshadefx::stencil_func::greater: return VK_COMPARE_OP_GREATER;
-            case reshadefx::stencil_func::not_equal: return VK_COMPARE_OP_NOT_EQUAL;
-            case reshadefx::stencil_func::greater_equal: return VK_COMPARE_OP_GREATER_OR_EQUAL;
-            case reshadefx::stencil_func::always: return VK_COMPARE_OP_ALWAYS;
+            case reshadefx::effect::stencil_func::never: return VK_COMPARE_OP_NEVER;
+            case reshadefx::effect::stencil_func::less: return VK_COMPARE_OP_LESS;
+            case reshadefx::effect::stencil_func::equal: return VK_COMPARE_OP_EQUAL;
+            case reshadefx::effect::stencil_func::less_equal: return VK_COMPARE_OP_LESS_OR_EQUAL;
+            case reshadefx::effect::stencil_func::greater: return VK_COMPARE_OP_GREATER;
+            case reshadefx::effect::stencil_func::not_equal: return VK_COMPARE_OP_NOT_EQUAL;
+            case reshadefx::effect::stencil_func::greater_equal: return VK_COMPARE_OP_GREATER_OR_EQUAL;
+            case reshadefx::effect::stencil_func::always: return VK_COMPARE_OP_ALWAYS;
             default: return VK_COMPARE_OP_ALWAYS;
         }
     }
 
-    VkStencilOp ReshadeEffect::convertReshadeStencilOp(reshadefx::stencil_op stencilOp)
+    VkStencilOp ReshadeEffect::convertReshadeStencilOp(reshadefx::effect::stencil_op stencilOp)
     {
         switch (stencilOp)
         {
-            case reshadefx::stencil_op::zero: return VK_STENCIL_OP_ZERO;
-            case reshadefx::stencil_op::keep: return VK_STENCIL_OP_KEEP;
-            case reshadefx::stencil_op::replace: return VK_STENCIL_OP_REPLACE;
-            case reshadefx::stencil_op::increment_saturate: return VK_STENCIL_OP_INCREMENT_AND_CLAMP;
-            case reshadefx::stencil_op::decrement_saturate: return VK_STENCIL_OP_DECREMENT_AND_CLAMP;
-            case reshadefx::stencil_op::invert: return VK_STENCIL_OP_INVERT;
-            case reshadefx::stencil_op::increment: return VK_STENCIL_OP_INCREMENT_AND_WRAP;
-            case reshadefx::stencil_op::decrement: return VK_STENCIL_OP_DECREMENT_AND_WRAP;
+            case reshadefx::effect::stencil_op::zero: return VK_STENCIL_OP_ZERO;
+            case reshadefx::effect::stencil_op::keep: return VK_STENCIL_OP_KEEP;
+            case reshadefx::effect::stencil_op::replace: return VK_STENCIL_OP_REPLACE;
+            case reshadefx::effect::stencil_op::increment_saturate: return VK_STENCIL_OP_INCREMENT_AND_CLAMP;
+            case reshadefx::effect::stencil_op::decrement_saturate: return VK_STENCIL_OP_DECREMENT_AND_CLAMP;
+            case reshadefx::effect::stencil_op::invert: return VK_STENCIL_OP_INVERT;
+            case reshadefx::effect::stencil_op::increment: return VK_STENCIL_OP_INCREMENT_AND_WRAP;
+            case reshadefx::effect::stencil_op::decrement: return VK_STENCIL_OP_DECREMENT_AND_WRAP;
             default: return VK_STENCIL_OP_KEEP;
         }
     }
 
-    VkBlendOp ReshadeEffect::convertReshadeBlendOp(reshadefx::blend_op blendOp)
+    VkBlendOp ReshadeEffect::convertReshadeBlendOp(reshadefx::effect::blend_op blendOp)
     {
         switch (blendOp)
         {
-            case reshadefx::blend_op::add: return VK_BLEND_OP_ADD;
-            case reshadefx::blend_op::subtract: return VK_BLEND_OP_SUBTRACT;
-            case reshadefx::blend_op::reverse_subtract: return VK_BLEND_OP_REVERSE_SUBTRACT;
-            case reshadefx::blend_op::min: return VK_BLEND_OP_MIN;
-            case reshadefx::blend_op::max: return VK_BLEND_OP_MAX;
+            case reshadefx::effect::blend_op::add: return VK_BLEND_OP_ADD;
+            case reshadefx::effect::blend_op::subtract: return VK_BLEND_OP_SUBTRACT;
+            case reshadefx::effect::blend_op::reverse_subtract: return VK_BLEND_OP_REVERSE_SUBTRACT;
+            case reshadefx::effect::blend_op::min: return VK_BLEND_OP_MIN;
+            case reshadefx::effect::blend_op::max: return VK_BLEND_OP_MAX;
             default: return VK_BLEND_OP_ADD;
         }
     }
 
-    VkBlendFactor ReshadeEffect::convertReshadeBlendFactor(reshadefx::blend_factor blendFactor)
+    VkBlendFactor ReshadeEffect::convertReshadeBlendFactor(reshadefx::effect::blend_factor blendFactor)
     {
         switch (blendFactor)
         {
-            case reshadefx::blend_factor::zero: return VK_BLEND_FACTOR_ZERO;
-            case reshadefx::blend_factor::one: return VK_BLEND_FACTOR_ONE;
-            case reshadefx::blend_factor::source_color: return VK_BLEND_FACTOR_SRC_COLOR;
-            case reshadefx::blend_factor::one_minus_source_color: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
-            case reshadefx::blend_factor::dest_color: return VK_BLEND_FACTOR_DST_COLOR;
-            case reshadefx::blend_factor::one_minus_dest_color: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
-            case reshadefx::blend_factor::source_alpha: return VK_BLEND_FACTOR_SRC_ALPHA;
-            case reshadefx::blend_factor::one_minus_source_alpha: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-            case reshadefx::blend_factor::dest_alpha: return VK_BLEND_FACTOR_DST_ALPHA;
-            case reshadefx::blend_factor::one_minus_dest_alpha: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+            case reshadefx::effect::blend_factor::zero: return VK_BLEND_FACTOR_ZERO;
+            case reshadefx::effect::blend_factor::one: return VK_BLEND_FACTOR_ONE;
+            case reshadefx::effect::blend_factor::source_color: return VK_BLEND_FACTOR_SRC_COLOR;
+            case reshadefx::effect::blend_factor::one_minus_source_color: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+            case reshadefx::effect::blend_factor::dest_color: return VK_BLEND_FACTOR_DST_COLOR;
+            case reshadefx::effect::blend_factor::one_minus_dest_color: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+            case reshadefx::effect::blend_factor::source_alpha: return VK_BLEND_FACTOR_SRC_ALPHA;
+            case reshadefx::effect::blend_factor::one_minus_source_alpha: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            case reshadefx::effect::blend_factor::dest_alpha: return VK_BLEND_FACTOR_DST_ALPHA;
+            case reshadefx::effect::blend_factor::one_minus_dest_alpha: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
             default: return VK_BLEND_FACTOR_ZERO;
         }
     }

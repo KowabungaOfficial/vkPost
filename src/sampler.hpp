@@ -18,12 +18,12 @@ namespace vkPost
 
     VkSampler createDepthSampler(LogicalDevice* pLogicalDevice);
 
-    VkSampler createReshadeSampler(LogicalDevice* pLogicalDevice, const reshadefx::sampler& samplerInfo);
+    VkSampler createReshadeSampler(LogicalDevice* pLogicalDevice, const reshadefx::effect::sampler& samplerInfo);
 
-    VkSamplerAddressMode convertReshadeAddressMode(const reshadefx::texture_address_mode& addressMode);
+    VkSamplerAddressMode convertReshadeAddressMode(const reshadefx::effect::texture_address_mode& addressMode);
 
     void
-    convertReshadeFilter(const reshadefx::filter_mode& textureFilter, VkFilter& minFilter, VkFilter& magFilter, VkSamplerMipmapMode& mipmapMode);
+    convertReshadeFilter(const reshadefx::effect::filter_mode& textureFilter, VkFilter& minFilter, VkFilter& magFilter, VkSamplerMipmapMode& mipmapMode);
 } // namespace vkPost
 
 #endif // SAMPLER_HPP_INCLUDED

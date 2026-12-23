@@ -10,7 +10,7 @@ Built in effects:
 - Debanding (`deband`)
 - Color correction (`color`): brightness, contrast, gamma, saturation, vibrance and temperature
 
-Plus [ReShade FX shaders](#reshade-fx-shaders), compiled with ReShade 6.8.
+Plus [ReShade FX shaders](#reshade-fx-shaders), compiled with ReShade 6.9.1.
 
 What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
@@ -37,7 +37,7 @@ vkPost is a continuation of where vkBasalt left off.
 | Screenshots | | **PNG with the effects**, optionally also without, from a key (also HDR and 10-bit swapchains) |
 | Feedback in game | None, check the terminal | **On-screen messages**: on/off, presets, reloads, screenshots and effects that failed to load |
 | Excluding games when enabled globally | | `bypassApps = steamwebhelper:obs` or `bypass = on` per game |
-| ReShade compiler | ReShade 4.x | **ReShade 6.8**, tested in CI with SweetFX, prod80, qUINT, FXShaders and AstrayFX |
+| ReShade compiler | ReShade 4.x | **ReShade 6.9.1** (latest), tested in CI with SweetFX, prod80, qUINT, FXShaders and AstrayFX, and fuzzed |
 | Several shader collections | One include and texture path | `:`-separated paths, `**` searches subfolders |
 | ReShade shader settings in the config | Single values | Single values, vectors (`Tint = 1.0,0.8,0.6`) and on/off switches |
 | Config after installing from the AUR | Copy the example yourself | Ready to use in `/etc/vkPost.conf`, set up for reshade-shaders-git |
@@ -345,7 +345,7 @@ reshadeIncludePath = /home/user/reshade-shaders/Shaders:/home/user/SweetFX/Shade
 reshadeTexturePath = /home/user/reshade-shaders/Textures:/home/user/SweetFX/Textures/**
 ```
 
-The built in compiler is ReShade 6.8, so shaders written for current ReShade work, including ones that use `BUFFER_COLOR_BIT_DEPTH`, `tex2Dgather`, `tex2Doffset` and render targets with their own blend states. The settings of a shader (the sliders and checkboxes in the ReShade UI) can be set in the config with the name of the uniform in the `.fx` file, e.g. `Strength = 0.5`, `Tint = 1.0,0.8,0.6` or `UseDepth = true`. Settings you don't set keep the shader's default. A few things are not supported and the shader is skipped with an error message instead: compute shaders, 3D textures and shaders with errors that ReShade also rejects.
+The built in compiler is ReShade 6.9.1, so shaders written for current ReShade work, including ones that use `BUFFER_COLOR_BIT_DEPTH`, `tex2Dgather`, `tex2Doffset` and render targets with their own blend states. The settings of a shader (the sliders and checkboxes in the ReShade UI) can be set in the config with the name of the uniform in the `.fx` file, e.g. `Strength = 0.5`, `Tint = 1.0,0.8,0.6` or `UseDepth = true`. Settings you don't set keep the shader's default. A few things are not supported and the shader is skipped with an error message instead: compute shaders, 3D textures and shaders with errors that ReShade also rejects.
 
 #### In-Game Input
 
@@ -477,4 +477,4 @@ Yes. Effects and key bindings work in native Wayland games and in XWayland games
 #### Will there be a GUI in the future?
 Not for this project, but if anyone wants to make one they are free to. Since the config reloads live, any text editor works as a GUI, and tools that write a `vkBasalt.conf` such as GOverlay work too. In game, presets, the before/after view and on-screen messages cover what a menu is mostly used for.
 #### Do ReShade shaders work?
-Yes, see [Reshade Fx Shaders](#reshade-fx-shaders). The built in compiler is ReShade 6.8. Compute shaders are the biggest missing piece, contributions are welcome.
+Yes, see [Reshade Fx Shaders](#reshade-fx-shaders). The built in compiler is ReShade 6.9.1. Compute shaders are the biggest missing piece, contributions are welcome.

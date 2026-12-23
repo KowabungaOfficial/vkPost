@@ -1562,7 +1562,8 @@ namespace vkPost
         std::strcpy(pProperties->layerName, VKPOST_NAME);
         std::strcpy(pProperties->description, "A Post Processing Layer");
         pProperties->implementationVersion = 1;
-        pProperties->specVersion           = VK_MAKE_VERSION(1, 2, 0);
+        // the same version as in the layer manifest (vulkan_api_version in meson.build)
+        pProperties->specVersion = VK_MAKE_API_VERSION(0, VKPOST_VULKAN_API_MAJOR, VKPOST_VULKAN_API_MINOR, VKPOST_VULKAN_API_PATCH);
 
         return VK_SUCCESS;
     }

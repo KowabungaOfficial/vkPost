@@ -73,6 +73,10 @@ conf_paths = configuration_data()
 conf_paths.set_quoted('SYSCONFDIR', join_paths(get_option('prefix'), get_option('sysconfdir')))
 conf_paths.set_quoted('DATADIR', join_paths(get_option('prefix'), get_option('datadir')))
 conf_paths.set_quoted('VKPOST_VERSION', meson.project_version())
+api_version_parts = vulkan_api_version.split('.')
+conf_paths.set('VKPOST_VULKAN_API_MAJOR', api_version_parts[0])
+conf_paths.set('VKPOST_VULKAN_API_MINOR', api_version_parts[1])
+conf_paths.set('VKPOST_VULKAN_API_PATCH', api_version_parts[2])
 
 configure_file(output: 'config_paths.hpp',
                configuration : conf_paths)

@@ -19,9 +19,9 @@ permissions:
 jobs:
   test:
     name: Build and test (64-bit, lavapipe + validation layers)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
@@ -41,6 +41,11 @@ jobs:
 
       - name: Unit tests
         run: meson test -C build --print-errorlogs
+
+      - name: The portable installer's layer manifest has the same Vulkan version
+        run: |
+          built="$(grep -o '"api_version": "[0-9.]*"' build/config/vkPost.json)"
+          grep -q "$built" install.sh || { echo "install.sh doesn't have $built"; exit 1; }
 
       - name: Build with the system stb
         run: |
@@ -79,7 +84,7 @@ jobs:
 
       - name: Upload logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: runtime-test-logs
           path: /tmp/vkpost-runtime-*/
@@ -87,16 +92,16 @@ jobs:
 
   sanitizers:
     name: Tests with AddressSanitizer and UndefinedBehaviorSanitizer, fuzzing
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
-            libwayland-dev libxkbcommon-dev clang libclang-rt-18-dev \
+            libwayland-dev libxkbcommon-dev clang libclang-rt-dev \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
             xvfb xdotool x11-utils imagemagick locales sway wtype grim python3-numpy python3-pil
           sudo locale-gen de_DE.UTF-8
@@ -138,9 +143,21 @@ jobs:
           printf 'LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n' >corpus/lut.cube
           ./fuzz_parsers -max_total_time=120 -timeout=10 -rss_limit_mb=2048 corpus
 
+      - name: Fuzz the ReShade FX compiler
+        run: |
+          clang++ -g -O1 -std=c++20 -DNDEBUG -fsanitize=fuzzer,address,undefined -Isrc/reshade tests/fuzz/fuzz_reshade.cpp \
+            src/reshade/effect_*.cpp -o fuzz_reshade
+          git clone -q --depth 1 https://github.com/crosire/reshade-shaders -b slim /tmp/reshade-shaders
+          mkdir -p corpus-fx
+          find /tmp/reshade-shaders/Shaders -name '*.fx' -size -64k -exec cp {} corpus-fx/ \;
+          # the two shaders that crashed and hung ReShade 6.9.1's compiler
+          printf 'float c, c = -c;\n' >corpus-fx/global-initializer.fx
+          printf '#define f(s) s\nf(()"\n)\n' >corpus-fx/macro-string.fx
+          ./fuzz_reshade -max_total_time=180 -timeout=10 -rss_limit_mb=2048 -max_len=65536 corpus-fx
+
       - name: Upload logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sanitizer-test-logs
           path: |
@@ -150,9 +167,9 @@ jobs:
 
   build-32bit:
     name: Build (32-bit)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
@@ -174,14 +191,14 @@ jobs:
     # and Faugus Launcher. Built from this checkout, installed from the .flatpak bundle like a user would, and tested
     # inside a Flatpak sandbox; on releases the bundle is attached.
     name: Flatpak extension (build and test in the sandbox)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     env:
       EXT: org.freedesktop.Platform.VulkanLayer.vkPost
       BRANCH: '26.08'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Flatpak
         run: |
@@ -256,7 +273,7 @@ jobs:
             xvfb-run -a -s "-screen 0 640x480x24" flatpak/test-in-sandbox.sh "$app"
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: flatpak-bundle
           path: ${{ env.BUNDLE }}
@@ -271,9 +288,9 @@ jobs:
     # .rpm packages for Fedora and .deb packages for Debian and Ubuntu, 64 and 32-bit, built in containers of the
     # oldest release they are for; distro-packages-test installs them on several distributions
     name: Build Fedora and Debian packages
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build the .rpm packages (Fedora 44, x86_64 and i686)
         run: docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src fedora:44 packaging/build-rpm.sh /out
@@ -283,7 +300,7 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src debian:bookworm packaging/build-deb.sh /out
           docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bookworm packaging/build-deb.sh /out
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: distro-packages
           path: packages/*
@@ -292,15 +309,15 @@ jobs:
     # installs the packages in a clean container and checks that the Vulkan loader loads the layer, 64 and 32-bit
     name: Install the packages on ${{ matrix.image }}
     needs: [distro-packages]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
-        image: [fedora:44, fedora:latest, opensuse/tumbleweed, debian:bookworm, debian:trixie, ubuntu:22.04, ubuntu:24.04, i386/debian:bookworm]
+        image: [fedora:44, fedora:latest, opensuse/tumbleweed, debian:bookworm, debian:trixie, ubuntu:22.04, ubuntu:24.04, ubuntu:26.04, i386/debian:bookworm]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: distro-packages
           path: packages
@@ -312,11 +329,11 @@ jobs:
     name: Attach the Fedora and Debian packages to the release
     needs: [distro-packages-test]
     if: github.event_name == 'release'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: distro-packages
           path: packages
@@ -332,7 +349,7 @@ jobs:
     name: Package portable release
     needs: [test, build-32bit]
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     container: debian:bookworm
     steps:
       - name: Install dependencies
@@ -343,7 +360,7 @@ jobs:
             ca-certificates git meson ninja-build g++ g++-multilib pkg-config glslang-tools libvulkan-dev spirv-headers \
             libx11-dev libx11-dev:i386 libwayland-dev libwayland-dev:i386 libxkbcommon-dev libxkbcommon-dev:i386 file
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build
         run: |
@@ -371,7 +388,7 @@ jobs:
           tar -czf "$DIR.tar.gz" "$DIR"
           echo "ARCHIVE=$DIR.tar.gz" >> "$GITHUB_ENV"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vkPost-linux
           path: ${{ env.ARCHIVE }}
@@ -380,11 +397,11 @@ jobs:
     name: Attach to release
     needs: [package]
     if: github.event_name == 'release'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: vkPost-linux
 
@@ -398,11 +415,11 @@ jobs:
     name: Attach source tarball and config
     needs: [test, build-32bit]
     if: github.event_name == 'release'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Create and upload
         env:
@@ -423,7 +440,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.source.result != 'failure' &&
       (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.aur_tag != '')) }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     container: archlinux:base-devel
     permissions:
       contents: write
@@ -440,7 +457,7 @@ jobs:
             lib32-glibc lib32-gcc-libs lib32-libx11 lib32-wayland lib32-libxkbcommon
           useradd -m builder
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # the release's own PKGBUILDs, also when publishing an older release manually
           ref: ${{ env.TAG }}

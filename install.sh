@@ -49,7 +49,8 @@ uninstall() {
     echo "vkPost was removed. Your config in $CONFIG_DIR was kept."
 }
 
-# writes a layer manifest; 32 and 64 bit need different layer names, the loader ignores the one with the wrong architecture
+# writes a layer manifest; 32 and 64 bit need different layer names, the loader ignores the one with the wrong architecture.
+# api_version is vulkan_api_version of meson.build (CI checks that they match)
 write_manifest() {
     local file="$1" arch="$2" library="$3"
     cat >"$file" <<EOF
@@ -59,7 +60,7 @@ write_manifest() {
     "name": "VK_LAYER_VKPOST_post_processing_$arch",
     "type": "GLOBAL",
     "library_path": "$library",
-    "api_version": "1.3.223",
+    "api_version": "1.4.372",
     "implementation_version": "1",
     "description": "A Post Processing Layer",
     "functions": {

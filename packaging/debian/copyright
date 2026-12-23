@@ -14,7 +14,7 @@ License: BSD-3-Clause
 Files: src/stb/*
 Copyright: Sean Barrett
 License: MIT or Unlicense
- stb_image.h, stb_image_resize.h and stb_image_write.h are available under the
+ stb_image.h, stb_image_resize2.h and stb_image_write.h are available under the
  MIT license or dedicated to the public domain (Unlicense), see the end of each
  file.
 
