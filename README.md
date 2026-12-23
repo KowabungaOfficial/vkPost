@@ -286,13 +286,40 @@ effects = smaa:cas
 
 | Effect | Options |
 |---|---|
-| `cas` | `casSharpness` |
+| `cas` | `casSharpness`, `casAntiHalo`, `casLumaOnly`, `casDenoise`, see [Sharpening](#sharpening) |
 | `dls` | `dlsSharpness`, `dlsDenoise` |
 | `fxaa` | `fxaaQualitySubpix`, `fxaaQualityEdgeThreshold`, `fxaaQualityEdgeThresholdMin` |
 | `smaa` | `smaaEdgeDetection` (`luma`, `color`, `depth`), `smaaThreshold`, `smaaDepthThreshold`, `smaaMaxSearchSteps`, `smaaMaxSearchStepsDiag`, `smaaCornerRounding`, `depthInput...` |
 | `lut` | `lutFile`: a 3D `.cube` file or a `.png` with width = height × height |
 | `deband` | `debandAvgdiff`, `debandMaxdiff`, `debandMiddiff`, `debandRange`, `debandIterations` |
 | `color` | `colorBrightness`, `colorContrast`, `colorGamma`, `colorSaturation`, `colorVibrance`, `colorTemperature` |
+
+#### Sharpening
+
+`cas` is AMD's Contrast Adaptive Sharpening: it sharpens soft details more than edges that already have contrast. `casSharpness` from 0.0 to 1.0 gives exactly AMD's CAS, as before. vkPost adds:
+
+| Option | What it does |
+|---|---|
+| `casSharpness` above 1.0 | Stronger than CAS can go, up to 3.0, for very soft games (TAA, upscaling, FSR/DLSS at low quality) |
+| `casAntiHalo` | 0.0 to 1.0: limits how far a pixel may get brighter or darker than its neighbors. That overshoot is what shows as bright and dark outlines (halos) when sharpening strongly. 1.0 removes it completely |
+| `casLumaOnly` | Sharpens the brightness only, so edges don't get color fringes and colors don't get more saturated |
+| `casDenoise` | 0.0 to 1.0: differences as small as noise or film grain aren't sharpened, edges still are. About 0.3 for light grain, 1.0 for heavy grain |
+
+All of them are off by default, so existing configs look exactly the same. A good starting point for a soft game:
+
+```ini
+effects = cas
+casSharpness = 2.0
+casAntiHalo = 0.5
+casLumaOnly = on
+casDenoise = 0.3   # only if the game has film grain
+```
+
+Measured on a vkcube frame (CI checks the same things with `tests/check_sharpening.py`): at `casSharpness = 2.0`, `casAntiHalo = 1.0` brings the largest overshoot from 141 brightness steps to 0; `casLumaOnly` changes colors more than 4 times less with the same edge contrast; with `casDenoise = 1.0`, CAS at 1.0 leaves added film grain as it is (x1.05 instead of x3.5) while edges keep 97% of their sharpening. On a blurred copy of the frame, `casSharpness = 2.0` with `casAntiHalo = 0.5` gets closer to the sharp original than CAS at 1.0 (37.3 instead of 36.7 dB PSNR).
+
+Sharpening works in HDR too: in 10-bit HDR10 swapchains like in SDR, and in scRGB (16-bit float) swapchains highlights above SDR white are sharpened and never clipped to it.
+
+`dls` (NVIDIA's denoised luma sharpening) sharpens brightness only; `dlsDenoise` reduces it on film grain.
 
 SMAA with `smaaEdgeDetection = depth` and ReShade shaders that use depth need `depthCapture = on`, which needs a game restart and is still experimental.
 

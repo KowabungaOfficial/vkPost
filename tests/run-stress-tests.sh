@@ -114,6 +114,9 @@ if command -v identify >/dev/null; then
         || { echo "FAIL  $bad broken PNG files"; FAILED=$((FAILED + 1)); FAILED_NAMES+=("png"); }
 fi
 
+# every sharpening option, at sizes down to 1x1
+run "sharpening-resize" "effects=cas:dls:cas;casSharpness=3.0;casDenoise=0.6;casAntiHalo=0.4;casLumaOnly=on;dlsDenoise=0.9" resize
+
 # bypass: the layer stays out of the way completely
 VKPOST_APP_NAME=stress-bypassed run "bypass-list" "effects=smaa:cas;bypassApps=other:Stress-Bypassed;depthCapture=on" resize
 run "bypass" "effects=smaa:cas;bypass=on" multi

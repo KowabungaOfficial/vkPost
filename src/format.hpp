@@ -22,6 +22,8 @@ namespace vkPost
     // Returns true if format is UNORM
     // TODO currently return false if format is UNORM and no matching sRGB format exist
     bool isUNORM(VkFormat format);
+    // formats with values outside of 0..1, e.g. the scRGB HDR swapchain format R16G16B16A16_SFLOAT
+    bool isFloatFormat(VkFormat format);
 
     VkFormat getSupportedFormat(LogicalDevice*        pLogicalDevice,
                                 std::vector<VkFormat> formats,

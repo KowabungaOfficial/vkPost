@@ -26,6 +26,8 @@ layout(set=0, binding=0) uniform sampler2D img;
 
 layout (constant_id = 0) const float sharpen = 0.5;
 layout (constant_id = 1) const float denoise = 0.17;
+// float swapchain (scRGB HDR): values above 1.0 are highlights
+layout (constant_id = 2) const bool hdr = false;
 
 layout(location = 0) in vec2 textureCoord;
 layout(location = 0) out vec4 fragColor;
@@ -56,7 +58,7 @@ float Square(float v)
 #define kSharpnessMin (-1.0 / 14.0)
 #define kSharpnessMax (-1.0 / 6.5)
 #define kDenoiseMin (0.001)
-#define kDenoiseMax (-0.1)
+#define kDenoiseMax (0.1) // was -0.1, which made the denoise kernel infinite around dlsDenoise = 0.01
 
 void main()
 {
@@ -65,6 +67,7 @@ void main()
     //  g  c  f
 
     vec4 x = textureLod0(img, textureCoord);
+    const vec4 original = x;
 
     vec4 a = textureLod0Offset(img, textureCoord, ivec2(-1,  0));
     vec4 b = textureLod0Offset(img, textureCoord, ivec2( 1,  0));
@@ -75,6 +78,18 @@ void main()
     vec4 f = textureLod0Offset(img, textureCoord, ivec2( 1,  1));
     vec4 g = textureLod0Offset(img, textureCoord, ivec2(-1,  1));
     vec4 h = textureLod0Offset(img, textureCoord, ivec2( 1, -1));
+
+    // The kernel works on values from 0 to 1 and backs off above 0.65, where SDR gets close to clipping. scRGB HDR
+    // has no such limit: the neighborhood is scaled so its brightest value is 0.5, highlights are sharpened too.
+    float scale = 1.0;
+    if (hdr)
+    {
+        vec4 mx = max(max(max(max(a, b), max(c, d)), max(max(e, f), max(g, h))), x);
+        scale = max(2.0 * max(max(mx.r, mx.g), mx.b), 1.0 / 65536.0);
+        float rcpScale = 1.0 / scale;
+        a *= rcpScale; b *= rcpScale; c *= rcpScale; d *= rcpScale; e *= rcpScale;
+        f *= rcpScale; g *= rcpScale; h *= rcpScale; x *= rcpScale;
+    }
 
     float lx = GetLuma(x);
 
@@ -142,11 +157,14 @@ void main()
     // normalize (divide the accumulator by the sum of convolution weights)
     accum /= 1.0 + 6.0 * k;
 
-    // accumulator is in linear light space            
-    float delta = accum - lx;
-    x.x += delta;
-    x.y += delta;
-    x.z += delta;
+    // accumulator is in linear light space
+    float delta = (accum - lx) * scale;
+    vec3 outColor = original.rgb + delta;
+    if (hdr)
+    {
+        // negative values are colors outside of sRGB in scRGB, keep those but don't create new ones
+        outColor = max(outColor, min(original.rgb, vec3(0.0)));
+    }
 
-    fragColor = x;
+    fragColor = vec4(outColor, original.a);
 }
