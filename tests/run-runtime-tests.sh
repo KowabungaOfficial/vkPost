@@ -135,6 +135,13 @@ run_cube unterminated-string-in-macro "effects=cas:bad;bad=$MACRO_FX" 'effect "b
 NESTED_MACRO_FX="$WORK/NestedMacroString.fx"
 printf '#define f(a) a\nf(f("\n))\nfloat4 PS(float4 p : SV_Position) : SV_Target { return 1; }\ntechnique T { pass { PixelShader = PS; } }\n' >"$NESTED_MACRO_FX"
 run_cube unterminated-string-in-nested-macro "effects=cas:bad;bad=$NESTED_MACRO_FX" 'effect "bad" could not be loaded'
+# includes of things that aren't files: a named pipe blocked the game forever, and a directory (#include "" names the
+# shader's own) made the compiler try to allocate 8 EiB on ext4
+mkfifo "$WORK/pipe.fxh"
+printf '#include "pipe.fxh"\nfloat4 PS(float4 p : SV_Position) : SV_Target { return 1; }\ntechnique T { pass { PixelShader = PS; } }\n' >"$WORK/IncludePipe.fx"
+run_cube include-pipe "effects=cas:bad;bad=$WORK/IncludePipe.fx" 'could not open included file'
+printf '#include ""\nfloat4 PS(float4 p : SV_Position) : SV_Target { return 1; }\ntechnique T { pass { PixelShader = PS; } }\n' >"$WORK/IncludeDirectory.fx"
+run_cube include-directory "effects=cas:bad;bad=$WORK/IncludeDirectory.fx" 'could not open included file'
 
 echo "== sharpening: cas and dls against a model of the shader, and what their options promise"
 SHARP="$WORK/sharpening"

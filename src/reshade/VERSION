@@ -18,3 +18,8 @@ up (checked before consume(), like the argument collection in evaluate_identifie
 keeps returning the last token, never end_of_file). Before, shaders like "#define f(s) s" / "f(()\"" / ")" and
 "#define f(a) a" / "f(f(\"" / "))" made the preprocessor loop forever and use memory without limit (new in 6.9; 6.8
 stopped with an error before getting there).
+
+Local change: effect_preprocessor.cpp, read_file() only reads regular files and checks that ftell worked. #include of a
+named pipe blocked forever in fopen, a directory (#include "" names the including file's own directory) gave ext4's
+LONG_MAX as its size, so std::string::resize threw std::length_error, and for a device where ftell fails the size of -1
+made fread write past the end of the string (in 6.8 too).

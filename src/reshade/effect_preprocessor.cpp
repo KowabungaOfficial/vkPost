@@ -64,6 +64,13 @@ static const int s_precedence_lookup[] = {
 
 static bool read_file(const std::filesystem::path &path, std::string &file_data)
 {
+	// vkPost: only read regular files. A directory (#include "" names the shader's own directory) opens fine on Linux and
+	// ftell gave ext4's LONG_MAX for it, so the resize below threw std::length_error; for a pipe or device ftell fails, and
+	// the size of -1 made fread write past the end of the string
+	std::error_code ec;
+	if (!std::filesystem::is_regular_file(path, ec))
+		return false;
+
 	// Read file contents into memory
 #ifndef _WIN32
 	FILE *const file = fopen(path.c_str(), "rb");
@@ -74,8 +81,14 @@ static bool read_file(const std::filesystem::path &path, std::string &file_data)
 		return false;
 
 	fseek(file, 0, SEEK_END);
-	const size_t file_size = ftell(file);
+	const long file_end = ftell(file);
 	fseek(file, 0, SEEK_SET);
+	if (file_end < 0)
+	{
+		fclose(file);
+		return false;
+	}
+	const size_t file_size = static_cast<size_t>(file_end);
 
 	file_data.resize(file_size + 1, '\0'); // One additional character at the end for new line feed set below
 	const size_t file_size_read = fread(file_data.data(), 1, file_size, file);
