@@ -1,0 +1,367 @@
+// The built-in effects for OpenGL, from the same shaders (src/gl/embed_shaders.py) and the same config options
+// (effect_params.cpp) as the Vulkan layer
+
+#include <algorithm>
+#include <cctype>
+#include <stdexcept>
+
+#include "gl_common.hpp"
+#include "gl_shader_sources.hpp"
+
+#include "config.hpp"
+#include "effect_params.hpp"
+#include "logger.hpp"
+
+#include "AreaTex.h"
+#include "SearchTex.h"
+
+namespace vkPost::gl
+{
+    std::unique_ptr<Effect>
+    createReshadeEffect(Device& device, Config* config, const std::string& name, uint32_t width, uint32_t height, GLenum format);
+
+    Image createImage(Device& device, GLenum format, uint32_t width, uint32_t height, uint32_t levels)
+    {
+        Functions& gl = *device;
+        Image      image;
+        image.format = format;
+        image.width  = width;
+        image.height = height;
+        image.levels = std::max<uint32_t>(levels, 1);
+
+        gl.GenTextures(1, &image.texture);
+        gl.BindTexture(GL_TEXTURE_2D, image.texture);
+        gl.TexStorage2D(GL_TEXTURE_2D, image.levels, format, width, height);
+
+        image.srgbView = image.texture;
+        if (format == GL_RGBA8)
+        {
+            gl.GenTextures(1, &image.srgbView);
+            gl.TextureView(image.srgbView, GL_TEXTURE_2D, image.texture, GL_SRGB8_ALPHA8, 0, image.levels, 0, 1);
+        }
+        gl.BindTexture(GL_TEXTURE_2D, 0);
+        return image;
+    }
+
+    void destroyImage(Device& device, Image& image)
+    {
+        if (image.srgbView && image.srgbView != image.texture)
+        {
+            device->DeleteTextures(1, &image.srgbView);
+        }
+        if (image.texture)
+        {
+            device->DeleteTextures(1, &image.texture);
+        }
+        image = Image();
+    }
+
+    namespace
+    {
+        GLuint compileShader(Functions& gl, GLenum type, const std::string& source, const std::string& defines, const std::string& name)
+        {
+            // a source of ReShade's GLSL code generator starts with its own #version line, which has to come first
+            std::string version = "#version 430\n";
+            std::string body    = source;
+            if (body.rfind("#version", 0) == 0)
+            {
+                const size_t end = body.find('\n');
+                version          = body.substr(0, end + 1);
+                body             = body.substr(end + 1);
+            }
+            const GLchar* sources[] = {version.c_str(), defines.c_str(), body.c_str()};
+
+            GLuint shader = gl.CreateShader(type);
+            gl.ShaderSource(shader, 3, sources, nullptr);
+            gl.CompileShader(shader);
+            GLint status = 0;
+            gl.GetShaderiv(shader, GL_COMPILE_STATUS, &status);
+            if (!status)
+            {
+                GLint length = 0;
+                gl.GetShaderiv(shader, GL_INFO_LOG_LENGTH, &length);
+                std::string log(std::max(length, 1), '\0');
+                gl.GetShaderInfoLog(shader, length, nullptr, log.data());
+                gl.DeleteShader(shader);
+                throw std::runtime_error(name + ": the " + (type == GL_VERTEX_SHADER ? "vertex" : "fragment") + " shader failed to compile:\n"
+                                         + log.c_str());
+            }
+            return shader;
+        }
+    } // namespace
+
+    GLuint createProgram(
+        Device& device, const std::string& vertexSource, const std::string& fragmentSource, const std::string& defines, const std::string& name)
+    {
+        Functions& gl             = *device;
+        GLuint     vertexShader   = compileShader(gl, GL_VERTEX_SHADER, vertexSource, defines, name);
+        GLuint     fragmentShader = 0;
+        try
+        {
+            fragmentShader = compileShader(gl, GL_FRAGMENT_SHADER, fragmentSource, defines, name);
+        }
+        catch (...)
+        {
+            gl.DeleteShader(vertexShader);
+            throw;
+        }
+
+        GLuint program = gl.CreateProgram();
+        gl.AttachShader(program, vertexShader);
+        gl.AttachShader(program, fragmentShader);
+        gl.LinkProgram(program);
+        gl.DetachShader(program, vertexShader);
+        gl.DetachShader(program, fragmentShader);
+        gl.DeleteShader(vertexShader);
+        gl.DeleteShader(fragmentShader);
+
+        GLint status = 0;
+        gl.GetProgramiv(program, GL_LINK_STATUS, &status);
+        if (!status)
+        {
+            GLint length = 0;
+            gl.GetProgramiv(program, GL_INFO_LOG_LENGTH, &length);
+            std::string log(std::max(length, 1), '\0');
+            gl.GetProgramInfoLog(program, length, nullptr, log.data());
+            gl.DeleteProgram(program);
+            throw std::runtime_error(name + ": the shaders failed to link:\n" + log.c_str());
+        }
+        return program;
+    }
+
+    std::string specDefines(const std::vector<uint32_t>& values)
+    {
+        std::string defines;
+        for (size_t i = 0; i < values.size(); i++)
+        {
+            defines += "#define VKPOST_SPEC_" + std::to_string(i) + " " + std::to_string(values[i]) + "u\n";
+        }
+        return defines;
+    }
+
+    void bindRenderTargets(Device& device, const std::vector<GLuint>& textures, uint32_t width, uint32_t height, GLuint depthStencil)
+    {
+        Functions& gl = *device;
+        gl.BindFramebuffer(GL_FRAMEBUFFER, device.framebuffer);
+        GLenum drawBuffers[8];
+        for (GLuint i = 0; i < 8; i++)
+        {
+            gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, i < textures.size() ? textures[i] : 0, 0);
+            drawBuffers[i] = GL_COLOR_ATTACHMENT0 + i;
+        }
+        gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depthStencil);
+        gl.DrawBuffers(static_cast<GLsizei>(std::min<size_t>(textures.size(), 8)), drawBuffers);
+        gl.Viewport(0, 0, width, height);
+    }
+
+    namespace
+    {
+        void bindTexture(Functions& gl, GLuint unit, GLenum target, GLuint texture, GLuint sampler)
+        {
+            gl.ActiveTexture(GL_TEXTURE0 + unit);
+            gl.BindTexture(target, texture);
+            gl.BindSampler(unit, sampler);
+        }
+
+        void drawFullScreenTriangle(Device& device)
+        {
+            device->BindVertexArray(device.emptyVao);
+            device->DrawArrays(GL_TRIANGLES, 0, 3);
+        }
+
+        // a single pass over the image: cas, dls, fxaa, deband, color and lut
+        class SimpleEffect : public Effect
+        {
+        public:
+            SimpleEffect(Device& device, const char* name, const char* fragmentSource, const SpecConstants& constants, bool srgb) : srgb(srgb)
+            {
+                program = createProgram(device, shaders::full_screen_triangle_vert, fragmentSource, specDefines(constants.values), name);
+            }
+
+            void apply(Device& device, const Image& input, const Image& output) override
+            {
+                Functions& gl = *device;
+                gl.UseProgram(program);
+                bindTexture(gl, 0, GL_TEXTURE_2D, srgb ? input.srgbView : input.texture, device.linearSampler);
+                bindExtraTextures(device);
+                bindRenderTargets(device, {srgb ? output.srgbView : output.texture}, output.width, output.height);
+                if (srgb)
+                    gl.Enable(GL_FRAMEBUFFER_SRGB);
+                drawFullScreenTriangle(device);
+                if (srgb)
+                    gl.Disable(GL_FRAMEBUFFER_SRGB);
+            }
+
+            void destroy(Device& device) override
+            {
+                device->DeleteProgram(program);
+                program = 0;
+            }
+
+        protected:
+            virtual void bindExtraTextures(Device&)
+            {
+            }
+
+            GLuint program = 0;
+            bool   srgb    = false;
+        };
+
+        class LutEffect : public SimpleEffect
+        {
+        public:
+            LutEffect(Device& device, const LutData& lut) : SimpleEffect(device, "lut", shaders::lut_frag, lut.constants(), false)
+            {
+                Functions& gl = *device;
+                gl.GenTextures(1, &lutTexture);
+                gl.BindTexture(GL_TEXTURE_3D, lutTexture);
+                gl.TexStorage3D(GL_TEXTURE_3D, 1, GL_RGBA8, lut.size, lut.size, lut.size);
+                gl.BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+                gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                gl.TexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, lut.size, lut.size, lut.size, GL_RGBA, GL_UNSIGNED_BYTE, lut.rgba.data());
+                gl.BindTexture(GL_TEXTURE_3D, 0);
+            }
+
+            void destroy(Device& device) override
+            {
+                device->DeleteTextures(1, &lutTexture);
+                SimpleEffect::destroy(device);
+            }
+
+        protected:
+            void bindExtraTextures(Device& device) override
+            {
+                // layout(set = 1, binding = 0) in the shader, binding 8 in OpenGL
+                bindTexture(*device, 8, GL_TEXTURE_3D, lutTexture, device.linearSampler);
+            }
+
+            GLuint lutTexture = 0;
+        };
+
+        // SMAA 1x: edge detection, blending weights, neighborhood blending, like the Vulkan layer
+        class SmaaEffect : public Effect
+        {
+        public:
+            SmaaEffect(Device& device, Config* config, uint32_t width, uint32_t height)
+            {
+                // depth isn't captured in OpenGL: depth edge detection falls back to luma
+                const SmaaSettings settings = smaaSettings(config, width, height, false);
+                const std::string  defines  = specDefines(settings.constants.values);
+                const char*        edgeFrag = settings.edgeDetection == 1 ? shaders::smaa_edge_color_frag : shaders::smaa_edge_luma_frag;
+
+                try
+                {
+                    edgeProgram  = createProgram(device, shaders::smaa_edge_vert, edgeFrag, defines, "smaa edge detection");
+                    blendProgram = createProgram(device, shaders::smaa_blend_vert, shaders::smaa_blend_frag, defines, "smaa blending weights");
+                    neighborProgram =
+                        createProgram(device, shaders::smaa_neighbor_vert, shaders::smaa_neighbor_frag, defines, "smaa neighborhood blending");
+                }
+                catch (...)
+                {
+                    destroy(device);
+                    throw;
+                }
+
+                edges   = createImage(device, GL_RGBA8, width, height);
+                weights = createImage(device, GL_RGBA8, width, height);
+
+                Functions& gl = *device;
+                gl.BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+                gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+                gl.GenTextures(1, &areaTexture);
+                gl.BindTexture(GL_TEXTURE_2D, areaTexture);
+                gl.TexStorage2D(GL_TEXTURE_2D, 1, GL_RG8, AREATEX_WIDTH, AREATEX_HEIGHT);
+                gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, AREATEX_WIDTH, AREATEX_HEIGHT, GL_RG, GL_UNSIGNED_BYTE, areaTexBytes);
+                gl.GenTextures(1, &searchTexture);
+                gl.BindTexture(GL_TEXTURE_2D, searchTexture);
+                gl.TexStorage2D(GL_TEXTURE_2D, 1, GL_R8, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT);
+                gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, GL_RED, GL_UNSIGNED_BYTE, searchTexBytes);
+                gl.BindTexture(GL_TEXTURE_2D, 0);
+            }
+
+            void apply(Device& device, const Image& input, const Image& output) override
+            {
+                Functions&    gl           = *device;
+                const GLfloat clearColor[] = {0.0f, 0.0f, 0.0f, 1.0f};
+
+                // the bindings are those of the Vulkan shaders: 0 color, 1 edges, 2 area, 3 search, 4 weights
+                gl.UseProgram(edgeProgram);
+                bindTexture(gl, 0, GL_TEXTURE_2D, input.texture, device.linearSampler);
+                bindRenderTargets(device, {edges.texture}, edges.width, edges.height);
+                gl.ClearBufferfv(GL_COLOR, 0, clearColor);
+                drawFullScreenTriangle(device);
+
+                gl.UseProgram(blendProgram);
+                bindTexture(gl, 1, GL_TEXTURE_2D, edges.texture, device.linearSampler);
+                bindTexture(gl, 2, GL_TEXTURE_2D, areaTexture, device.linearSampler);
+                bindTexture(gl, 3, GL_TEXTURE_2D, searchTexture, device.linearSampler);
+                bindRenderTargets(device, {weights.texture}, weights.width, weights.height);
+                gl.ClearBufferfv(GL_COLOR, 0, clearColor);
+                drawFullScreenTriangle(device);
+
+                gl.UseProgram(neighborProgram);
+                bindTexture(gl, 0, GL_TEXTURE_2D, input.texture, device.linearSampler);
+                bindTexture(gl, 4, GL_TEXTURE_2D, weights.texture, device.linearSampler);
+                bindRenderTargets(device, {output.texture}, output.width, output.height);
+                drawFullScreenTriangle(device);
+            }
+
+            void destroy(Device& device) override
+            {
+                Functions& gl = *device;
+                for (GLuint* program : {&edgeProgram, &blendProgram, &neighborProgram})
+                {
+                    if (*program)
+                        gl.DeleteProgram(*program);
+                    *program = 0;
+                }
+                for (GLuint* texture : {&areaTexture, &searchTexture})
+                {
+                    if (*texture)
+                        gl.DeleteTextures(1, texture);
+                    *texture = 0;
+                }
+                destroyImage(device, edges);
+                destroyImage(device, weights);
+            }
+
+        private:
+            GLuint edgeProgram     = 0;
+            GLuint blendProgram    = 0;
+            GLuint neighborProgram = 0;
+            GLuint areaTexture     = 0;
+            GLuint searchTexture   = 0;
+            Image  edges;
+            Image  weights;
+        };
+
+        std::string toLower(std::string text)
+        {
+            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+            return text;
+        }
+    } // namespace
+
+    std::unique_ptr<Effect>
+    createEffect(Device& device, Config* config, const std::string& effectName, uint32_t width, uint32_t height, GLenum format)
+    {
+        const bool        hdr  = format == GL_RGBA16F;
+        const std::string name = toLower(effectName);
+        if (name == "cas")
+            return std::make_unique<SimpleEffect>(device, "cas", shaders::cas_frag, casConstants(config, hdr), false);
+        if (name == "dls")
+            return std::make_unique<SimpleEffect>(device, "dls", shaders::dls_frag, dlsConstants(config, hdr), false);
+        if (name == "fxaa")
+            return std::make_unique<SimpleEffect>(device, "fxaa", shaders::fxaa_frag, fxaaConstants(config, width, height), true);
+        if (name == "deband")
+            return std::make_unique<SimpleEffect>(device, "deband", shaders::deband_frag, debandConstants(config, width, height), false);
+        if (name == "color")
+            return std::make_unique<SimpleEffect>(device, "color", shaders::color_frag, colorConstants(config), false);
+        if (name == "lut")
+            return std::make_unique<LutEffect>(device, loadLut(config));
+        if (name == "smaa")
+            return std::make_unique<SmaaEffect>(device, config, width, height);
+        return createReshadeEffect(device, config, effectName, width, height, format);
+    }
+} // namespace vkPost::gl

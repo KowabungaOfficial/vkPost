@@ -14,6 +14,7 @@ vkPost_src = [
     'effect_dls.cpp',
     'effect_fxaa.cpp',
     'effect_lut.cpp',
+    'effect_params.cpp',
     'effect_reshade.cpp',
     'effect_simple.cpp',
     'effect_smaa.cpp',
@@ -33,7 +34,9 @@ vkPost_src = [
     'pixels.cpp',
     'post.cpp',
     'renderpass.cpp',
+    'reshade_common.cpp',
     'reshade_uniforms.cpp',
+    'runtime_control.cpp',
     'sampler.cpp',
     'screenshot.cpp',
     'shader.cpp',
@@ -105,3 +108,87 @@ shared_library(meson.project_name().to_lower(),
     gnu_symbol_visibility: 'hidden',
     install : true,
     install_dir : lib_dir)
+
+# The OpenGL version: libvkpost-gl.so, loaded into OpenGL games with LD_PRELOAD by the vkpost-gl launcher. It shares
+# the config, the controls, the built-in effects' shaders and the ReShade compiler with the Vulkan layer.
+if get_option('opengl')
+    gl_common_src = [
+        'app_info.cpp',
+        'config.cpp',
+        'effect_params.cpp',
+        'keyboard_input.cpp',
+        'logger.cpp',
+        'lut_cube.cpp',
+        'pixels.cpp',
+        'reshade_common.cpp',
+        'reshade_uniforms.cpp',
+        'runtime_control.cpp',
+        'screenshot.cpp',
+        'stb_image.c',
+        'stb_image_resize.c',
+        'stb_image_write.c',
+        'util.cpp',
+    ]
+    if wayland_client_dep.found() and xkbcommon_dep.found()
+        gl_common_src += 'keyboard_input_wayland.cpp'
+    endif
+
+    gl_src = [
+        'gl/gl_api.cpp',
+        'gl/gl_effects.cpp',
+        'gl/gl_hooks.cpp',
+        'gl/gl_reshade.cpp',
+        'gl/gl_runtime.cpp',
+        'gl/gl_state.cpp',
+    ]
+
+    # the built-in shaders as OpenGL GLSL (see gl/embed_shaders.py)
+    gl_shader_files = []
+    foreach shader : shader_src
+        gl_shader_files += files('shader' / shader)
+    endforeach
+    gl_shader_sources = custom_target('gl_shader_sources',
+        input: gl_shader_files,
+        output: 'gl_shader_sources.hpp',
+        command: [find_program('python3'), files('gl/embed_shaders.py'), '@OUTPUT@', '@INPUT@'],
+        depend_files: files('shader/smaa.h', 'shader/smaa_settings.h', 'shader/fxaa3_11.h'))
+
+    gl_version_script = meson.current_source_dir() / 'gl/vkpost-gl.map'
+    gl_link_args = cpp.get_supported_link_arguments(['-Wl,--exclude-libs,ALL', '-Wl,--version-script=' + gl_version_script])
+    if get_option('static_libstdcxx')
+        gl_link_args += ['-static-libstdc++', '-static-libgcc']
+    endif
+
+    shared_library('vkpost-gl',
+        gl_common_src, gl_src, gl_shader_sources,
+        link_with: [keyboard_input_x11_lib],
+        cpp_args: vkPost_cpp_args,
+        c_args: stb_c_args,
+        link_args: gl_link_args,
+        link_depends: gl_version_script,
+        include_directories: [vkPost_include_path, include_directories('gl')],
+        dependencies: [x11_dep, reshade_dep, dependency('dl')] + wayland_deps + stb_deps,
+        gnu_symbol_visibility: 'hidden',
+        name_prefix: 'lib',
+        install: true,
+        install_dir: lib_dir)
+
+    # the launcher, with the library's path for the dynamic loader: <prefix>/$LIB/libvkpost-gl.so, where $LIB is the
+    # library folder of each program, so that one launcher serves 64 and 32-bit games. That only works when the
+    # library is installed into the system's library folders (libdir as the system has it), else the path is fixed.
+    gl_library = get_option('gl_preload_path')
+    if gl_library == ''
+        gl_library = get_option('prefix') / '$LIB' / 'libvkpost-gl.so'
+        if get_option('append_libdir_vkpost')
+            gl_library = get_option('prefix') / lib_dir / 'libvkpost-gl.so'
+        endif
+    endif
+    gl_launcher_conf = configuration_data()
+    gl_launcher_conf.set('gl_library', gl_library)
+    configure_file(input: 'gl/vkpost-gl.in',
+        output: 'vkpost-gl',
+        configuration: gl_launcher_conf,
+        install: true,
+        install_dir: get_option('bindir'),
+        install_mode: 'rwxr-xr-x')
+endif

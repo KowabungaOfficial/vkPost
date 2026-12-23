@@ -1,0 +1,422 @@
+#!/usr/bin/env bash
+# Tests of vkPost's OpenGL version: runs tests/gl/gl_test_app.c (GLX and EGL, core and compatibility profiles, linked
+# and looked up with dlsym like SDL) with libvkpost-gl.so under Xvfb and checks what the window shows, that the
+# program's OpenGL state survives every swap, and that vkPost causes no OpenGL errors (debug contexts).
+#
+# usage: tests/run-gl-tests.sh [build-dir]   (configured with -Dtests=true)
+#
+# needs: Xvfb (if DISPLAY is not set), xdotool and ImageMagick
+# optional: sway, wtype and grim for native Wayland (SDL); Mesa's Zink for vkpost-gl --zink;
+#           RESHADE_SHADERS=/path/to/reshade-shaders[:/path/to/more-shaders] runs every .fx file as an effect;
+#           SANITIZER_PRELOAD=libasan.so:libubsan.so for a sanitizer build of the library
+
+set -u
+
+SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD_DIR="$(cd "${1:-$SRC_DIR/build}" && pwd)"
+LIB="$BUILD_DIR/src/libvkpost-gl.so"
+APP="$BUILD_DIR/tests/vkpost-gl-test-app"
+SDL_APP="$BUILD_DIR/tests/vkpost-gl-sdl-test"
+LAUNCHER="$BUILD_DIR/src/vkpost-gl"
+
+for file in "$LIB" "$APP" "$LAUNCHER"; do
+    if [ ! -f "$file" ]; then
+        echo "$file not found: build with -Dtests=true first" >&2
+        exit 2
+    fi
+done
+
+WORK="$(mktemp -d /tmp/vkpost-gl-tests-XXXXXX)"
+XVFB_PID=""
+cleanup() {
+    [ -n "$XVFB_PID" ] && kill "$XVFB_PID" 2>/dev/null
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+if [ -z "${DISPLAY:-}" ]; then
+    for n in $(seq 80 89); do
+        if [ ! -e "/tmp/.X11-unix/X$n" ]; then
+            Xvfb ":$n" -screen 0 1280x1024x24 >/dev/null 2>&1 &
+            XVFB_PID=$!
+            export DISPLAY=":$n"
+            sleep 2
+            break
+        fi
+    done
+fi
+
+export VKPOST_LOG_LEVEL=info
+export VKPOST_CONFIG_FILE="$WORK/vkPost.conf"
+: >"$VKPOST_CONFIG_FILE"
+PRELOAD="${SANITIZER_PRELOAD:+$SANITIZER_PRELOAD:}$LIB"
+
+PASSED=0
+FAILED=0
+FAILED_NAMES=()
+
+pass() {
+    echo "PASS  $1"
+    PASSED=$((PASSED + 1))
+}
+
+fail() {
+    echo "FAIL  $1: $2"
+    FAILED=$((FAILED + 1))
+    FAILED_NAMES+=("$1")
+}
+
+# within 3 of each component: "r,g,b" "r,g,b"
+color_near() {
+    awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, ","); split(b, y, ","); for (i = 1; i <= 3; i++) { d = x[i] - y[i]; if (d < -3 || d > 3) exit 1 } exit 0 }'
+}
+
+# the common checks of a run: exit code, state, errors, sanitizers, an expected log message, unexpected vkPost errors
+check_run() {
+    local name="$1" code="$2" log="$3" expected="${4:-}"
+    local problems=""
+    [ "$code" -eq 0 ] || problems+="exit code $code; "
+    grep -q '^state ok' "$log" || problems+="$(grep -m1 '^state' "$log" || echo 'no state report'); "
+    grep -q '^gl errors: 0' "$log" || problems+="OpenGL errors after the swaps; "
+    grep -q 'GL DEBUG ERROR' "$log" && problems+="$(grep -m1 'GL DEBUG ERROR' "$log"); "
+    grep -qE 'ERROR: AddressSanitizer|runtime error:' "$log" && problems+="sanitizer report; "
+    if [ -n "$expected" ]; then
+        grep -q "$expected" "$log" || problems+="expected log message missing: $expected; "
+    elif grep -q 'vkPost err' "$log"; then
+        problems+="$(grep -m1 'vkPost err' "$log"); "
+    fi
+    echo "$problems"
+}
+
+# run_app <name> <VKPOST_CONFIG> <expected top> <expected bottom> [expected log message] -- [app options]
+run_app() {
+    local name="$1" config="$2" top="$3" bottom="$4" expected="${5:-}"
+    shift 5
+    [ "${1:-}" = "--" ] && shift
+    local log="$WORK/$name.log"
+    VKPOST_CONFIG="$config" LD_PRELOAD="$PRELOAD" timeout 120 "$APP" --frames 6 --debug "$@" >"$log" 2>&1
+    local problems
+    problems="$(check_run "$name" $? "$log" "$expected")"
+    local gotTop gotBottom
+    gotTop="$(awk '/^pixel top/ { print $3 }' "$log")"
+    gotBottom="$(awk '/^pixel bottom/ { print $3 }' "$log")"
+    if [ -n "$top" ] && ! color_near "${gotTop:-x}" "$top"; then
+        problems+="top is ${gotTop:-unknown}, expected $top; "
+    fi
+    if [ -n "$bottom" ] && ! color_near "${gotBottom:-x}" "$bottom"; then
+        problems+="bottom is ${gotBottom:-unknown}, expected $bottom; "
+    fi
+    if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
+}
+
+# the picture of the test programs, and with colorSaturation = 0
+RED="204,51,51"
+BLUE="51,51,204"
+GRAY_TOP="84,84,84"
+GRAY_BOTTOM="62,62,62"
+GRAY="effects=color;colorSaturation=0"
+
+echo "== contexts and ways of loading OpenGL"
+for variant in "core:--profile core" "compat:--profile compat" "legacy:--profile legacy" "dlsym:--load dlsym" \
+    "egl:--api egl" "egl-dlsym:--api egl --load dlsym" "egl-compat:--api egl --profile compat" \
+    "fbo-bound:--fbo" "resize:--resize-at 3 --frames 8"; do
+    name="${variant%%:*}"
+    read -r -a options <<<"${variant#*:}"
+    run_app "passthrough-$name" "effects=none" "$RED" "$BLUE" "" -- "${options[@]}"
+    run_app "gray-$name" "$GRAY" "$GRAY_TOP" "$GRAY_BOTTOM" "" -- "${options[@]}"
+done
+run_app "opengl-es-skipped" "$GRAY" "$RED" "$BLUE" "OpenGL ES isn't supported" -- --api egl --profile es
+# a multisampled default framebuffer is resolved before the effects and drawn into afterwards
+run_app "multisampled" "$GRAY" "$GRAY_TOP" "$GRAY_BOTTOM" "^samples 4" -- --api egl --samples 4
+
+echo "== built-in effects"
+LUT_CUBE="$WORK/invert.cube"
+printf 'LUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0\n' >"$LUT_CUBE"
+run_app cas "effects=cas;casSharpness=1" "$RED" "$BLUE"
+run_app dls "effects=dls" "$RED" "$BLUE"
+run_app fxaa "effects=fxaa" "$RED" "$BLUE"
+run_app smaa "effects=smaa" "$RED" "$BLUE"
+run_app smaa-color "effects=smaa;smaaEdgeDetection=color" "$RED" "$BLUE"
+run_app deband "effects=deband" "$RED" "$BLUE"
+run_app lut-invert "effects=lut;lutFile=$LUT_CUBE" "51,204,204" "204,204,51"
+run_app chain "effects=smaa:cas:fxaa:dls:deband:color;colorSaturation=0" "$GRAY_TOP" "$GRAY_BOTTOM"
+run_app missing-lut "effects=lut;lutFile=$WORK/missing.cube" "$RED" "$BLUE" 'effect "lut" could not be loaded'
+run_app unknown-effect "effects=nothing" "$RED" "$BLUE" 'effect "nothing" could not be loaded'
+run_app toggled-off "$GRAY;enableOnLaunch=false" "$RED" "$BLUE"
+run_app bypassed "$GRAY;bypassApps=vkpost-gl-test-app" "$RED" "$BLUE" "vkPost is bypassed"
+
+echo "== ReShade effects"
+FX="$WORK/fx"
+mkdir -p "$FX"
+cat >"$FX/Common.fxh" <<'EOF'
+texture BackBufferTex : COLOR;
+sampler BackBuffer { Texture = BackBufferTex; };
+void VS(uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
+{
+    texcoord = float2((id == 2) ? 2.0 : 0.0, (id == 1) ? 2.0 : 0.0);
+    position = float4(texcoord * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+EOF
+cat >"$FX/Identity.fx" <<'EOF'
+#include "Common.fxh"
+float4 PS(float4 position : SV_Position, float2 texcoord : TEXCOORD) : SV_Target { return tex2D(BackBuffer, texcoord); }
+technique Identity { pass { VertexShader = VS; PixelShader = PS; } }
+EOF
+# the top of the screen is texcoord.y = 0 and SV_Position.y = 0, also through a render target of its own
+cat >"$FX/Orientation.fx" <<'EOF'
+#include "Common.fxh"
+texture Half { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA8; };
+sampler HalfSampler { Texture = Half; };
+float4 PS1(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
+{
+    return vpos.y < BUFFER_HEIGHT / 2 ? float4(0.0, 1.0, 0.0, 1.0) : tex2D(BackBuffer, texcoord);
+}
+float4 PS2(float4 vpos : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
+{
+    float4 c = tex2D(HalfSampler, texcoord);
+    return texcoord.y < 0.5 ? c : c * float4(1.0, 1.0, 0.5, 1.0);
+}
+technique Orientation { pass { VertexShader = VS; PixelShader = PS1; RenderTarget = Half; } pass { VertexShader = VS; PixelShader = PS2; } }
+EOF
+cat >"$FX/Uniform.fx" <<'EOF'
+#include "Common.fxh"
+uniform float3 TestColor < ui_type = "color"; > = float3(0.0, 0.0, 1.0);
+uniform bool TestEnable = false;
+uniform float Timer < source = "timer"; >;
+float4 PS(float4 position : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
+{
+    return float4(TestEnable ? TestColor : float3(0.5, 0.5, 0.5), 1.0) + Timer * 0.0;
+}
+technique Uniform { pass { VertexShader = VS; PixelShader = PS; } }
+EOF
+# passes that write the back buffer see what earlier ones wrote; blending and sRGB writes
+cat >"$FX/BackBufferPasses.fx" <<'EOF'
+#include "Common.fxh"
+float4 Half(float4 position : SV_Position, float2 texcoord : TEXCOORD) : SV_Target { return tex2D(BackBuffer, texcoord) * 0.5; }
+float4 Add(float4 position : SV_Position, float2 texcoord : TEXCOORD) : SV_Target { return float4(0.1, 0.1, 0.1, 1.0); }
+technique BackBufferPasses
+{
+    pass { VertexShader = VS; PixelShader = Half; }
+    pass { VertexShader = VS; PixelShader = Half; }
+    pass { VertexShader = VS; PixelShader = Add; BlendEnable = true; SrcBlend = ONE; DestBlend = ONE; }
+}
+EOF
+cat >"$FX/Broken.fx" <<'EOF'
+float4 PS(float4 p : SV_Position) : SV_Target { return oops; }
+technique T { pass { PixelShader = PS; } }
+EOF
+run_app reshade-identity "effects=fx;fx=$FX/Identity.fx" "$RED" "$BLUE"
+run_app reshade-orientation "effects=fx;fx=$FX/Orientation.fx" "0,255,0" "51,51,102"
+run_app reshade-uniform-default "effects=fx;fx=$FX/Uniform.fx" "128,128,128" "128,128,128"
+run_app reshade-uniform-config "effects=fx;fx=$FX/Uniform.fx;TestEnable=true;TestColor=1.0,0.5,0.0" "255,128,0" "255,128,0"
+run_app reshade-back-buffer-passes "effects=fx;fx=$FX/BackBufferPasses.fx" "77,38,38" "38,38,77"
+run_app reshade-broken "effects=fx;fx=$FX/Broken.fx" "$RED" "$BLUE" 'effect "fx" could not be loaded'
+run_app reshade-with-builtins "effects=cas:fx:color;fx=$FX/Identity.fx;colorSaturation=0" "$GRAY_TOP" "$GRAY_BOTTOM" "" -- --profile compat
+
+echo "== controls"
+# png_pixel <file> <x> <y>: "r,g,b"
+png_pixel() {
+    convert "$1" -colorspace sRGB -format "%[fx:int(255*p{$2,$3}.r+0.5)],%[fx:int(255*p{$2,$3}.g+0.5)],%[fx:int(255*p{$2,$3}.b+0.5)]" info: 2>/dev/null
+}
+
+# keys from outside: the program runs a few seconds
+interactive() {
+    local name="$1" config="$2"
+    shift 2
+    local log="$WORK/$name.log"
+    VKPOST_CONFIG="$config" LD_PRELOAD="$PRELOAD" timeout 120 "$APP" --frames 80 --wait-ms 50 --debug "$@" >"$log" 2>&1 &
+    APP_PID=$!
+    sleep 1.5
+}
+
+key() {
+    xdotool keydown "$1"
+    sleep 0.3
+    xdotool keyup "$1"
+}
+
+# waits for the program, its exit code in CODE
+finish() {
+    wait "$APP_PID"
+    CODE=$?
+}
+
+interactive toggle-key "$GRAY;toggleKey=Home"
+key Home
+finish
+problems="$(check_run toggle-key "$CODE" "$WORK/toggle-key.log" "effects off")"
+color_near "$(awk '/^pixel top/ { print $3 }' "$WORK/toggle-key.log")" "$RED" || problems+="effects still on; "
+if [ -z "$problems" ]; then pass toggle-key; else fail toggle-key "$problems"; fi
+
+SHOTS="$WORK/screenshots"
+interactive screenshot-key "$GRAY;screenshotKey=F12;screenshotDir=$SHOTS;screenshotOriginal=on"
+key F12
+finish
+problems="$(check_run screenshot-key "$CODE" "$WORK/screenshot-key.log" "screenshot saved")"
+shot="$(ls "$SHOTS"/*.png 2>/dev/null | grep -v _original | head -n1)"
+original="$(ls "$SHOTS"/*_original.png 2>/dev/null | head -n1)"
+if [ -z "$shot" ] || [ -z "$original" ]; then
+    problems+="screenshots missing; "
+else
+    color_near "$(png_pixel "$shot" 160 60)" "$GRAY_TOP" || problems+="screenshot top is $(png_pixel "$shot" 160 60); "
+    color_near "$(png_pixel "$shot" 8 8)" "255,255,255" || problems+="screenshot is not top down; "
+    color_near "$(png_pixel "$original" 160 180)" "$BLUE" || problems+="original screenshot bottom is $(png_pixel "$original" 160 180); "
+fi
+if [ -z "$problems" ]; then pass screenshot-key; else fail screenshot-key "$problems"; fi
+
+# the before/after view, with the message at launch: screenshots show the view but not the message
+SPLIT_SHOTS="$WORK/split"
+interactive split-view "$GRAY;splitViewOnLaunch=on;osdOnLaunch=on;screenshotAtFrame=3;screenshotDir=$SPLIT_SHOTS" --size 640x480
+sleep 0.5
+import -window "$(xdotool search --name vkpost-gl-test | head -n1)" "$WORK/split-window.png" 2>/dev/null
+finish
+problems="$(check_run split-view "$CODE" "$WORK/split-view.log" "vkPost 0.*: color")"
+shot="$(ls "$SPLIT_SHOTS"/*.png 2>/dev/null | head -n1)"
+if [ -z "$shot" ]; then
+    problems+="no screenshot; "
+else
+    color_near "$(png_pixel "$shot" 160 120)" "$RED" || problems+="left half is $(png_pixel "$shot" 160 120), not the original; "
+    color_near "$(png_pixel "$shot" 480 120)" "$GRAY_TOP" || problems+="right half is $(png_pixel "$shot" 480 120); "
+    color_near "$(png_pixel "$shot" 320 120)" "240,240,235" || problems+="no divider; "
+    color_near "$(png_pixel "$shot" 20 20)" "$RED" || problems+="the message is in the screenshot; "
+fi
+# the message box at the top left of the window
+[ -f "$WORK/split-window.png" ] && ! color_near "$(png_pixel "$WORK/split-window.png" 16 16)" "$RED" || problems+="no message on screen; "
+if [ -z "$problems" ]; then pass split-view; else fail split-view "$problems"; fi
+
+# presets and reloading when the config file changes
+cat >"$WORK/presets.conf" <<'EOF'
+effects = color
+colorSaturation = 0
+presetKey = F10
+[none]
+effects = none
+EOF
+VKPOST_CONFIG_FILE="$WORK/presets.conf" interactive presets ""
+key F10
+sleep 1
+printf 'effects = color\ncolorSaturation = 0\npresetKey = F10\n[none]\neffects = cas\n' >"$WORK/presets.conf"
+sleep 2
+finish
+problems="$(check_run presets "$CODE" "$WORK/presets.log" "preset none: no effects")"
+grep -q "config reloaded \[none\]: cas" "$WORK/presets.log" || problems+="no reload; "
+color_near "$(awk '/^pixel top/ { print $3 }' "$WORK/presets.log")" "$RED" || problems+="preset not applied; "
+if [ -z "$problems" ]; then pass presets; else fail presets "$problems"; fi
+
+echo "== the launcher"
+log="$WORK/launcher.log"
+VKPOST_GL_LIBRARY="$PRELOAD" VKPOST_CONFIG="$GRAY" timeout 120 sh "$LAUNCHER" "$APP" --frames 6 >"$log" 2>&1
+problems="$(check_run launcher $? "$log")"
+color_near "$(awk '/^pixel top/ { print $3 }' "$log")" "$GRAY_TOP" || problems+="no effects; "
+if [ -z "$problems" ]; then pass launcher; else fail launcher "$problems"; fi
+
+# --zink: OpenGL on Vulkan with the Vulkan layer (Zink only uses a CPU driver like lavapipe when told to)
+# (not with a sanitizer build: the layer would be loaded into a program without the sanitizer runtime)
+if [ -z "${SANITIZER_PRELOAD:-}" ] && [ -f "$BUILD_DIR/src/libvkpost.so" ] && [ -f "$BUILD_DIR/config/vkPost.json" ] \
+    && LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink __GLX_VENDOR_LIBRARY_NAME=mesa glxinfo -B 2>/dev/null | grep -q 'renderer string: zink'; then
+    mkdir -p "$WORK/data/vulkan/implicit_layer.d"
+    sed "s|\"library_path\": \"[^\"]*\"|\"library_path\": \"$BUILD_DIR/src/libvkpost.so\"|" "$BUILD_DIR/config/vkPost.json" \
+        >"$WORK/data/vulkan/implicit_layer.d/vkPost.json"
+    log="$WORK/zink.log"
+    XDG_DATA_HOME="$WORK/data" LIBGL_ALWAYS_SOFTWARE=1 VKPOST_CONFIG="$GRAY" timeout 120 sh "$LAUNCHER" --zink "$APP" --frames 6 >"$log" 2>&1
+    problems="$(check_run zink $? "$log")"
+    grep -q "OpenGL 4" "$log" && problems+="vkPost's OpenGL library was loaded; "
+    color_near "$(awk '/^pixel top/ { print $3 }' "$log")" "$GRAY_TOP" || problems+="no effects; "
+    if [ -z "$problems" ]; then pass zink; else fail zink "$problems"; fi
+else
+    echo "== skipping vkpost-gl --zink (needs glxinfo and Mesa's Zink, and the Vulkan layer built)"
+fi
+
+# SDL loads OpenGL with dlopen and dlsym, like most native games
+if [ -f "$SDL_APP" ]; then
+    echo "== SDL"
+    log="$WORK/sdl-x11.log"
+    VKPOST_CONFIG="$GRAY" LD_PRELOAD="$PRELOAD" SDL_VIDEODRIVER=x11 timeout 120 "$SDL_APP" --frames 60 --wait-ms 50 >"$log" 2>&1 &
+    SDL_PID=$!
+    sleep 2
+    import -window "$(xdotool search --name vkpost-gl-sdl-test | head -n1)" "$WORK/sdl-x11.png" 2>/dev/null
+    wait "$SDL_PID"
+    code=$?
+    problems=""
+    [ "$code" -eq 0 ] || problems+="exit code $code; "
+    grep -q 'vkPost err' "$log" && problems+="$(grep -m1 'vkPost err' "$log"); "
+    color_near "$(png_pixel "$WORK/sdl-x11.png" 160 60)" "$GRAY_TOP" || problems+="top is $(png_pixel "$WORK/sdl-x11.png" 160 60); "
+    if [ -z "$problems" ]; then pass sdl-x11; else fail sdl-x11 "$problems"; fi
+
+    if command -v sway >/dev/null && command -v grim >/dev/null; then
+        WL_RUNTIME="$WORK/wayland"
+        mkdir -p "$WL_RUNTIME"
+        chmod 700 "$WL_RUNTIME"
+        printf 'output HEADLESS-1 resolution 640x480\ndefault_border none\nxwayland disable\n' >"$WORK/sway.conf"
+        env -u DISPLAY XDG_RUNTIME_DIR="$WL_RUNTIME" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+            sway -c "$WORK/sway.conf" >"$WORK/sway.log" 2>&1 &
+        SWAY_PID=$!
+        sleep 3
+        WL_SOCKET="$(cd "$WL_RUNTIME" && ls wayland-* 2>/dev/null | grep -v lock | head -n1)"
+        log="$WORK/sdl-wayland.log"
+        problems=""
+        if [ -z "$WL_SOCKET" ]; then
+            problems+="sway did not start; "
+        else
+            env -u DISPLAY XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" SDL_VIDEODRIVER=wayland VKPOST_CONFIG="$GRAY" \
+                LD_PRELOAD="$PRELOAD" timeout 120 "$SDL_APP" --frames 60 --wait-ms 50 >"$log" 2>&1 &
+            SDL_PID=$!
+            sleep 3
+            XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" grim "$WORK/sdl-wayland.png"
+            wait "$SDL_PID"
+            code=$?
+            [ "$code" -eq 0 ] || problems+="exit code $code; "
+            grep -q 'video driver: wayland' "$log" || problems+="not on Wayland; "
+            grep -q 'vkPost err' "$log" && problems+="$(grep -m1 'vkPost err' "$log"); "
+            # the window fills the output: the top half red, the bottom half blue
+            color_near "$(png_pixel "$WORK/sdl-wayland.png" 320 100)" "$GRAY_TOP" || problems+="top is $(png_pixel "$WORK/sdl-wayland.png" 320 100); "
+            color_near "$(png_pixel "$WORK/sdl-wayland.png" 320 400)" "$GRAY_BOTTOM" || problems+="bottom is $(png_pixel "$WORK/sdl-wayland.png" 320 400); "
+        fi
+        kill "$SWAY_PID" 2>/dev/null
+        wait "$SWAY_PID" 2>/dev/null
+        if [ -z "$problems" ]; then pass sdl-wayland; else fail sdl-wayland "$problems"; fi
+    else
+        echo "== skipping SDL on Wayland (needs sway and grim)"
+    fi
+else
+    echo "== skipping SDL (vkpost-gl-sdl-test not built, needs SDL2)"
+fi
+
+if [ -n "${RESHADE_SHADERS:-}" ]; then
+    IFS=':' read -r -a collections <<<"$RESHADE_SHADERS"
+    search_paths=""
+    for collection in "${collections[@]}"; do
+        search_paths+="${search_paths:+:}$collection/**"
+    done
+    for collection in "${collections[@]}"; do
+        echo "== ReShade shaders from $collection"
+        while IFS= read -r fx; do
+            name="reshade-$(basename "$collection")-$(basename "$fx" .fx)"
+            if grep -qx "$(basename "$fx")" "$SRC_DIR/tests/reshade-excluded.txt" 2>/dev/null; then
+                echo "SKIP  $name (excluded, see tests/reshade-excluded.txt)"
+                continue
+            fi
+            log="$WORK/$name.log"
+            VKPOST_CONFIG="effects=shader;shader=$fx;reshadeTexturePath=$search_paths;reshadeIncludePath=$search_paths" \
+                LD_PRELOAD="$PRELOAD" timeout 120 "$APP" --frames 3 --debug >"$log" 2>&1
+            code=$?
+            expected=""
+            if grep -qx "$(basename "$fx")" "$SRC_DIR/tests/reshade-expected-skips.txt" 2>/dev/null; then
+                # shaders that are invalid or use features vkPost doesn't support yet must be skipped cleanly
+                expected="could not be loaded"
+            fi
+            problems="$(check_run "$name" $code "$log" "$expected")"
+            if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
+        done < <(find "$collection" -name '*.fx' | sort)
+    done
+fi
+
+echo
+echo "$PASSED passed, $FAILED failed"
+if [ "$FAILED" -gt 0 ]; then
+    for name in "${FAILED_NAMES[@]}"; do
+        echo "---- $name"
+        tail -n 20 "$WORK/$name.log" 2>/dev/null
+    done
+    exit 1
+fi

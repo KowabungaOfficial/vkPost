@@ -1,4 +1,5 @@
 ReShade FX 6.9.1 (564c6c1)
+effect_codegen_glsl.cpp (the GLSL code generator, used by the OpenGL version) is unchanged.
 SPIR-V headers: KhronosGroup/SPIRV-Headers vulkan-sdk-1.4.370.0 (spirv.hpp, GLSL.std.450.h)
 
 Local change: effect_codegen_spirv.cpp finalize_code() returns one module with all entry points and the

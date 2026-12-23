@@ -17,6 +17,7 @@
 #include "AreaTex.h"
 #include "SearchTex.h"
 #include "shader_sources.hpp"
+#include "spec_info.hpp"
 
 namespace vkPost
 {
@@ -116,45 +117,9 @@ namespace vkPost
         descriptorPool = createDescriptorPool(pLogicalDevice, poolSizes);
         Logger::debug("created descriptorPool");
 
-        // get config options
-        struct SmaaOptions
-        {
-            float   screenWidth;
-            float   screenHeight;
-            float   reverseScreenWidth;
-            float   reverseScreenHeight;
-            float   threshold;
-            float   depthThreshold;
-            int32_t maxSearchSteps;
-            int32_t maxSearchStepsDiag;
-            int32_t cornerRounding;
-            // Depth settings
-            int32_t depthInputIsUpsideDown;
-            int32_t depthInputIsReverse;
-            int32_t depthInputIsLogarithmic;
-            float   depthMultiplier;
-            float   depthLinearizationFarPlane;
-        };
-
-        SmaaOptions smaaOptions;
-        smaaOptions.threshold          = pConfig->getOption<float>("smaaThreshold", 0.05f);
-        smaaOptions.depthThreshold     = pConfig->getOption<float>("smaaDepthThreshold", 0.01f);
-        smaaOptions.maxSearchSteps     = pConfig->getOption<int32_t>("smaaMaxSearchSteps", 32);
-        smaaOptions.maxSearchStepsDiag = pConfig->getOption<int32_t>("smaaMaxSearchStepsDiag", 16);
-        smaaOptions.cornerRounding     = pConfig->getOption<int32_t>("smaaCornerRounding", 25);
-        int detectionType              = parseEdgeDetection(pConfig->getOption<std::string>("smaaEdgeDetection", "luma"));
-        if (detectionType == 2 && !pConfig->getOption<bool>("depthCapture", false))
-        {
-            Logger::warn("smaaEdgeDetection = depth needs depthCapture = on, falling back to luma edge detection");
-            detectionType = 0;
-        }
-        usesDepth = detectionType == 2;
-
-        smaaOptions.depthInputIsUpsideDown      = pConfig->getOption<int32_t>("depthInputIsUpsideDown", 0);
-        smaaOptions.depthInputIsReverse         = pConfig->getOption<int32_t>("depthInputIsReverse", 0);
-        smaaOptions.depthInputIsLogarithmic     = pConfig->getOption<int32_t>("depthInputIsLogarithmic", 0);
-        smaaOptions.depthMultiplier             = pConfig->getOption<float>("depthMultiplier", 1.0f);
-        smaaOptions.depthLinearizationFarPlane  = pConfig->getOption<float>("depthLinearizationFarPlane", 1000.f);
+        const SmaaSettings settings = smaaSettings(pConfig, imageExtent.width, imageExtent.height, pConfig->getOption<bool>("depthCapture", false));
+        const int          detectionType = settings.edgeDetection;
+        usesDepth                        = detectionType == 2;
 
         auto smaa_edge_frag = smaa_edge_luma_frag;
 
@@ -193,22 +158,8 @@ namespace vkPost
         std::vector<VkDescriptorSetLayout> descriptorSetLayouts = {imageSamplerDescriptorSetLayout};
         pipelineLayout                                          = createGraphicsPipelineLayout(pLogicalDevice, descriptorSetLayouts);
 
-        std::vector<VkSpecializationMapEntry> specMapEntrys(14);
-        for (uint32_t i = 0; i < specMapEntrys.size(); i++)
-        {
-            specMapEntrys[i].constantID = i;
-            specMapEntrys[i].offset     = sizeof(float) * i; // TODO not clean to assume that sizeof(int32_t) == sizeof(float)
-            specMapEntrys[i].size       = sizeof(float);
-        }
-        smaaOptions.screenWidth = (float) imageExtent.width, smaaOptions.screenHeight = (float) imageExtent.height,
-        smaaOptions.reverseScreenWidth  = 1.0f / imageExtent.width;
-        smaaOptions.reverseScreenHeight = 1.0f / imageExtent.height;
-
-        VkSpecializationInfo specializationInfo;
-        specializationInfo.mapEntryCount = specMapEntrys.size();
-        specializationInfo.pMapEntries   = specMapEntrys.data();
-        specializationInfo.dataSize      = sizeof(smaaOptions);
-        specializationInfo.pData         = &smaaOptions;
+        std::vector<VkSpecializationMapEntry> specMapEntrys;
+        VkSpecializationInfo                  specializationInfo = vkPost::specializationInfo(settings.constants, specMapEntrys);
 
         edgePipeline = createGraphicsPipeline(pLogicalDevice,
                                               edgeVertexModule,
@@ -386,19 +337,6 @@ namespace vkPost
         Logger::debug("after the second pipeline barrier");
     }
 
-    int SmaaEffect::parseEdgeDetection(std::string mode)
-    {
-        std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) { return std::tolower(c); });
-        // vkBasalt used names, the first vkPost versions numbers. Accept both.
-        if (mode == "luma" || mode == "0")
-            return 0;
-        if (mode == "color" || mode == "colour" || mode == "1")
-            return 1;
-        if (mode == "depth" || mode == "2")
-            return 2;
-        Logger::warn("unknown smaaEdgeDetection \"" + mode + "\", using luma");
-        return 0;
-    }
 
     void SmaaEffect::useDepthImage(VkImageView depthImageView)
     {

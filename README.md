@@ -1,5 +1,5 @@
 # <img style="width: 50px; height: 50px;" src="misc/vkPostLogo.svg">vkPost
-vkPost is a Vulkan post processing layer to enhance the visuals of games. It works with native Vulkan games and with DirectX games through DXVK and VKD3D-Proton (Proton, Wine, Lutris, Heroic).
+vkPost is a Vulkan post processing layer to enhance the visuals of games. It works with native Vulkan games and with DirectX games through DXVK and VKD3D-Proton (Proton, Wine, Lutris, Heroic), and with [OpenGL games](#opengl-games) too.
 
 Built in effects:
 - Contrast Adaptive Sharpening (`cas`)
@@ -29,6 +29,7 @@ vkPost is a continuation of where vkBasalt left off.
 | A missing shader, texture or LUT, or a typo in `effects` | Game crashes | The effect is skipped with a clear error, the game keeps running |
 | `reshadeIncludePath` not set | Game aborts | Includes and textures are found next to the shader |
 | SMAA edge detection | luma, color | luma, color, **depth** (doesn't touch the UI) |
+| OpenGL games | No | **Yes**, with the same effects, config and keys: [`vkpost-gl %command%`](#opengl-games) |
 | Color correction without ReShade | No | `color` effect |
 | Key bindings | One key, X11 only | Key combinations, e.g. `Control_L+F12`, and a reload key, on X11 **and native Wayland** |
 | Presets | One set of settings | `[sections]` in the config, **switched in game** with `presetKey` |
@@ -201,6 +202,21 @@ Per Game Basis
 1. Right click on a game, then click on `Settings`
 2. Go to `ADVANCED` tab and scroll down to `Environment Variables`
 3. Add `ENABLE_VKPOST` to `Variable Name` and `1` to `Value`
+
+### OpenGL Games
+OpenGL games (native Linux games, Minecraft, emulators, older games through Wine without DXVK) are started with the `vkpost-gl` launcher instead of `ENABLE_VKPOST=1`:
+```ini
+vkpost-gl yourgame
+```
+In Steam's launch options:
+```ini
+vkpost-gl %command%
+```
+It uses the same config, effects, ReShade shaders, keys, presets, on-screen messages, screenshots and before/after view as the Vulkan layer. vkPost's OpenGL library is loaded into the game and draws the effects right before each frame is shown, in the game's own OpenGL context, leaving the game's OpenGL state as it was. It needs OpenGL 4.3, which every current Mesa and NVIDIA driver has, and works with GLX and EGL, X11 and native Wayland, and games that load OpenGL themselves like SDL games do. With the portable install (`install.sh`) the launcher is `~/.local/bin/vkpost-gl`.
+
+`vkpost-gl --zink %command%` runs the game's OpenGL on Vulkan with Mesa's Zink driver instead and applies the Vulkan layer. That's for games the OpenGL library doesn't work with, such as OpenGL ES games; it needs Mesa with Zink and a Vulkan driver.
+
+The launcher only sets `LD_PRELOAD` to `/usr/$LIB/libvkpost-gl.so`: the dynamic loader picks the 64 or 32-bit library for every program. `VKPOST_GL_DLSYM=0` turns off the hook of `dlsym` (how SDL and Wine find OpenGL's functions), should a program not get along with it.
 
 ### Configuration Environment Variable
 To override config options for one game use `VKPOST_CONFIG` (`VKBASALT_CONFIG` works too). Options are separated by `;` and effects by `:`, for example:
@@ -422,6 +438,8 @@ ninja -C builddir.32 install
 - `-Dwayland=disabled` builds without native Wayland key input (`auto` by default: used if wayland-client and xkbcommon are found)
 - `-Dsystem_stb=enabled` uses the system's stb headers instead of the bundled ones, for distributions that unbundle libraries
 - `-Doptimize_shaders=disabled` doesn't optimize the built in shaders with `glslangValidator -Os` (`auto` by default: used if glslang supports it)
+- `-Dopengl=false` builds without the OpenGL version (`libvkpost-gl.so` and the `vkpost-gl` launcher); it needs no other dependencies, the OpenGL functions are loaded from the game
+- `-Dgl_preload_path=/path/to/libvkpost-gl.so` sets the library path in the launcher, for installations outside of the system's library folders (default `<prefix>/$LIB/libvkpost-gl.so`)
 
 #### Flatpak
 The Flatpak extension is built from the checkout with:
@@ -443,6 +461,8 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bo
 `meson test -C builddir` runs the unit tests (config parsing, presets, per-game configs, LUTs, key names, text and pixel formats, screenshots).
 
 `tests/run-stress-tests.sh builddir` runs `vkpost-stress-test` without a window (it needs a driver with `VK_EXT_headless_surface`, e.g. lavapipe) under the validation layer with synchronization validation: many swapchain recreations at odd sizes from 1×1, several swapchains presented at once, devices presenting from several threads, the config rewritten while presenting, devices destroyed with their swapchains still alive, devices created like DXVK does, every surface format, on-screen messages, the before/after view and screenshots on every frame, and bypassed applications. Build with `-Db_sanitize=address,undefined` to run it, and the unit and runtime tests, with AddressSanitizer and UndefinedBehaviorSanitizer. `tests/fuzz/fuzz_parsers.cpp` is a libFuzzer harness for the config, `.cube` and key name parsers, the build command is at its top.
+
+`tests/run-gl-tests.sh builddir` tests the OpenGL version (build with `-Dtests=true`; the test programs need the OpenGL, EGL and X11 development files, and SDL2 for the SDL tests): GLX and EGL contexts, core, compatibility and legacy profiles, OpenGL loaded directly or with `dlopen` and `dlsym` like SDL does, multisampled windows, resizes and framebuffer objects left bound, with debug contexts that report every OpenGL error vkPost would cause and a check of the program's OpenGL state after every frame. It checks what the window shows for every built-in effect, ReShade shaders (also the image orientation and passes that write the back buffer), the keys, screenshots, the before/after view, messages, presets, the launcher with `--zink`, and SDL programs on X11 and on native Wayland (with sway). `RESHADE_SHADERS` works like for the runtime tests.
 
 `tests/run-runtime-tests.sh builddir` runs vkcube with vkPost under the Vulkan validation layer (with synchronization validation) for every effect, broken configs, live reload, the toggle key, window resizes, presets, the before/after view, screenshots (and what they contain), on-screen messages, hold to toggle, per-game configs and bypass. It works on a real GPU or with Mesa's software renderer lavapipe, and starts Xvfb if there is no display. Set `RESHADE_SHADERS=/path/to/reshade-shaders:/path/to/SweetFX` to also test every ReShade shader in those folders; shaders listed in `tests/reshade-expected-skips.txt` must be skipped with a clean error, every other shader must run without validation errors. If sway, wtype, grim and vkcube-wayland are installed it also tests the toggle key in a native Wayland window. CI runs all of it on every push, also with the sanitizers, fuzzes the parsers, with pinned versions of the reshade-shaders, SweetFX, prod80, qUINT, FXShaders and AstrayFX collections, builds the Flatpak extension and tests it inside a Flatpak sandbox, and builds the Fedora and Debian packages and installs them on several distributions.
 
@@ -468,8 +488,8 @@ Yes.
 Yes, see [Steam Deck And Other Distros](#-steam-deck-and-other-distros).
 #### Does it work with Flatpak Steam or other Flatpak apps?
 Yes, with the Flatpak extension, see [Flatpak](#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps).
-#### Will there be an OpenGL version?
-I will look into it. In the meantime if anyone wants to add it I will happily include it.
+#### Does it work with OpenGL games?
+Yes, start them with `vkpost-gl`, see [OpenGL Games](#opengl-games).
 #### Does it work on Wayland?
 Yes. Effects and key bindings work in native Wayland games and in XWayland games.
 #### Will there be a GUI in the future?

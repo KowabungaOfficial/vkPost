@@ -8,6 +8,7 @@
 #   ./install.sh --uninstall   remove vkPost again (your config is kept)
 #
 # Afterwards start a game with ENABLE_VKPOST=1, e.g. in the Steam launch options: ENABLE_VKPOST=1 %command%
+# and an OpenGL game with ~/.local/bin/vkpost-gl, e.g. ~/.local/bin/vkpost-gl %command%
 
 set -euo pipefail
 
@@ -18,6 +19,10 @@ CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 LIB64_DIR="$HOME/.local/lib/vkpost"
 LIB32_DIR="$HOME/.local/lib32/vkpost"
 LAYER_DIR="$DATA_HOME/vulkan/implicit_layer.d"
+# the OpenGL library for each architecture in a folder named like the dynamic loader's $LIB (lib64, lib32,
+# lib/x86_64-linux-gnu, ...), so that one LD_PRELOAD path of the launcher fits 64 and 32-bit games
+GL_DIR="$HOME/.local/lib/vkpost-gl"
+BIN_DIR="$HOME/.local/bin"
 CONFIG_DIR="$CONFIG_HOME/vkPost"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)" # "." when piped into bash
@@ -45,7 +50,10 @@ done
 
 uninstall() {
     rm -f "$LAYER_DIR/vkPost.x86_64.json" "$LAYER_DIR/vkPost.x86.json"
-    rm -rf "$LIB64_DIR" "$LIB32_DIR"
+    rm -rf "$LIB64_DIR" "$LIB32_DIR" "$GL_DIR"
+    if grep -q 'vkpost-gl' "$BIN_DIR/vkpost-gl" 2>/dev/null; then
+        rm -f "$BIN_DIR/vkpost-gl"
+    fi
     echo "vkPost was removed. Your config in $CONFIG_DIR was kept."
 }
 
@@ -76,6 +84,52 @@ write_manifest() {
   }
 }
 EOF
+}
+
+# what the dynamic loader makes of $LIB for 64-bit programs: it shows the path of a library it loaded with LD_DEBUG
+lib_folder_64() {
+    local probe candidate
+    probe="$(mktemp -d)"
+    for candidate in lib lib64 lib/x86_64-linux-gnu; do
+        mkdir -p "$probe/$candidate"
+        ln -s "$1" "$probe/$candidate/libvkpost-gl.so"
+    done
+    LD_DEBUG=libs LD_PRELOAD="$probe/\$LIB/libvkpost-gl.so" /bin/true 2>&1 |
+        sed -n "s|.*calling init: $probe/\(.*\)/libvkpost-gl.so.*|\1|p" | head -n1
+    rm -rf "$probe"
+}
+
+# the OpenGL version: the libraries and the vkpost-gl launcher
+install_opengl() {
+    [ -f "$SOURCE/lib/libvkpost-gl.so" ] && [ -f "$SOURCE/vkpost-gl" ] || return 0
+    install -m 755 "$SOURCE/lib/libvkpost-gl.so" "$LIB64_DIR/libvkpost-gl.so"
+    local lib64 name
+    lib64="$(lib_folder_64 "$LIB64_DIR/libvkpost-gl.so")"
+    if [ -z "$lib64" ]; then
+        echo "warning: could not find the library folder names of this system, the OpenGL version is not installed" >&2
+        rm -f "$LIB64_DIR/libvkpost-gl.so"
+        return 0
+    fi
+    # every name $LIB can have, on this system and in the Steam Runtime's containers (Debian's names):
+    # "lib" is 64-bit where $LIB is lib for 64-bit programs (Arch, SteamOS), else 32-bit (Fedora, openSUSE)
+    local names64="lib64 lib/x86_64-linux-gnu" names32="lib32 lib/i386-linux-gnu"
+    if [ "$lib64" = lib ]; then names64="$names64 lib"; else names32="$names32 lib"; fi
+    rm -rf "$GL_DIR"
+    for name in $names64; do
+        mkdir -p "$GL_DIR/$name"
+        ln -s "$LIB64_DIR/libvkpost-gl.so" "$GL_DIR/$name/libvkpost-gl.so"
+    done
+    if [ -f "$SOURCE/lib32/libvkpost-gl.so" ]; then
+        mkdir -p "$LIB32_DIR"
+        install -m 755 "$SOURCE/lib32/libvkpost-gl.so" "$LIB32_DIR/libvkpost-gl.so"
+        for name in $names32; do
+            mkdir -p "$GL_DIR/$name"
+            ln -s "$LIB32_DIR/libvkpost-gl.so" "$GL_DIR/$name/libvkpost-gl.so"
+        done
+    fi
+    mkdir -p "$BIN_DIR"
+    sed "s|^default_library=.*|default_library='$GL_DIR/\$LIB/libvkpost-gl.so'|" "$SOURCE/vkpost-gl" >"$BIN_DIR/vkpost-gl"
+    chmod 755 "$BIN_DIR/vkpost-gl"
 }
 
 if [ "$ACTION" = "uninstall" ]; then
@@ -122,6 +176,7 @@ if [ -f "$SOURCE/lib32/libvkpost.so" ]; then
     write_manifest "$LAYER_DIR/vkPost.x86.json" x86 "$LIB32_DIR/libvkpost.so"
 fi
 
+install_opengl
 if [ -f "$CONFIG_DIR/vkPost.conf" ]; then
     echo "keeping your config $CONFIG_DIR/vkPost.conf"
     [ -f "$SOURCE/vkPost.conf" ] && install -m 644 "$SOURCE/vkPost.conf" "$CONFIG_DIR/vkPost.conf.example"
@@ -134,4 +189,8 @@ echo "vkPost is installed."
 echo "  config: $CONFIG_DIR/vkPost.conf (changes apply while the game is running)"
 echo "  enable it per game with ENABLE_VKPOST=1, in Steam: right click the game > Properties > Launch Options:"
 echo "      ENABLE_VKPOST=1 %command%"
+if [ -f "$BIN_DIR/vkpost-gl" ]; then
+    echo "  for OpenGL games use the launcher instead:"
+    echo "      $BIN_DIR/vkpost-gl %command%"
+fi
 echo "  remove it again with: install.sh --uninstall"

@@ -26,6 +26,7 @@
 #include "format.hpp"
 
 #include "util.hpp"
+#include "reshade_common.hpp"
 
 #include "stb_image.h"
 #include "stb_image_dds.h"
@@ -33,42 +34,6 @@
 
 namespace vkPost
 {
-    namespace
-    {
-        // true, 1, on and yes in any case, like Config::getOption<bool>
-        bool configBool(std::string value)
-        {
-            std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return std::tolower(c); });
-            return value == "true" || value == "1" || value == "on" || value == "yes";
-        }
-
-        // the index-th comma separated value of a config option, without surrounding spaces
-        std::optional<std::string> specConstantComponent(Config* pConfig, const std::string& name, uint32_t index)
-        {
-            const std::string value = pConfig ? pConfig->getOption<std::string>(name) : std::string();
-            if (value.empty())
-            {
-                return std::nullopt;
-            }
-            std::istringstream stream(value);
-            std::string        item;
-            for (uint32_t i = 0; std::getline(stream, item, ','); i++)
-            {
-                if (i == index)
-                {
-                    const size_t first = item.find_first_not_of(" \t");
-                    const size_t last  = item.find_last_not_of(" \t");
-                    if (first == std::string::npos)
-                    {
-                        return std::nullopt;
-                    }
-                    return item.substr(first, last - first + 1);
-                }
-            }
-            return std::nullopt;
-        }
-    } // namespace
-
     ReshadeEffect::ReshadeEffect(LogicalDevice*       pLogicalDevice,
                                  VkFormat             format,
                                  VkExtent2D           imageExtent,
@@ -95,15 +60,7 @@ namespace vkPost
         createReshadeModule();
 
         // like ReShade, refuse to run an effect whose textures are missing (checked before any Vulkan object is created)
-        for (auto& texture : module.textures)
-        {
-            auto source =
-                std::find_if(texture.annotations.begin(), texture.annotations.end(), [](const auto& a) { return a.name == "source"; });
-            if (source != texture.annotations.end() && findTextureFile(source->value.string_data).empty())
-            {
-                throw std::runtime_error("texture " + source->value.string_data + " not found, set reshadeTexturePath to the Textures folder");
-            }
-        }
+        checkReshadeTextureFiles(module, pConfig, effectName);
 
         VkShaderModuleCreateInfo shaderCreateInfo;
         shaderCreateInfo.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
@@ -300,66 +257,22 @@ namespace vkPost
                 int desiredChannels;
                 switch (textureFormatsUNORM[module.textures[i].unique_name])
                 {
-                    case VK_FORMAT_R8_UNORM: desiredChannels = STBI_grey; break;
-                    case VK_FORMAT_R8G8_UNORM:
-                        desiredChannels = STBI_rgb_alpha; // TODO why doesn't STBI_grey_alpha work?
-                        break;
-                    case VK_FORMAT_R8G8B8A8_UNORM: desiredChannels = STBI_rgb_alpha; break;
-                    case VK_FORMAT_R8G8B8A8_SRGB: desiredChannels = STBI_rgb_alpha; break;
+                    case VK_FORMAT_R8_UNORM: desiredChannels = 1; break;
+                    case VK_FORMAT_R8G8_UNORM: desiredChannels = 2; break;
+                    case VK_FORMAT_R8G8B8A8_UNORM: desiredChannels = 4; break;
+                    case VK_FORMAT_R8G8B8A8_SRGB: desiredChannels = 4; break;
                     default:
                         Logger::err("unsupported texture upload format" + std::to_string(textureFormatsUNORM[module.textures[i].unique_name]));
                         desiredChannels = 4;
                         break;
                 }
 
-                std::string filePath = findTextureFile(source->value.string_data);
-                int         width    = 0;
-                int         height   = 0;
-                // RG textures are loaded as RGBA and packed afterwards
-                int      loadChannels = desiredChannels;
-                stbi_uc* pixels       = nullptr;
-
-                FILE* const file = filePath.empty() ? nullptr : fopen(filePath.c_str(), "rb");
-                if (file)
-                {
-                    int channels;
-                    if (stbi_dds_test_file(file))
-                        pixels = stbi_dds_load_from_file(file, &width, &height, &channels, loadChannels);
-                    else
-                        pixels = stbi_load_from_file(file, &width, &height, &channels, loadChannels);
-                    fclose(file);
-                }
-
-                const size_t         texelCount = (size_t) textureExtent.width * textureExtent.height;
-                std::vector<stbi_uc> textureData(texelCount * loadChannels, 0);
-                if (!pixels)
-                {
-                    Logger::err("couldn't load texture " + source->value.string_data + (filePath.empty() ? "" : " from " + filePath)
-                                + ", using a black texture");
-                }
-                else if (static_cast<uint32_t>(width) != textureExtent.width || static_cast<uint32_t>(height) != textureExtent.height)
-                {
-                    vkpost_resize_uint8(pixels, width, height, textureData.data(), textureExtent.width, textureExtent.height, loadChannels);
-                }
-                else
-                {
-                    std::memcpy(textureData.data(), pixels, textureData.size());
-                }
-                if (pixels)
-                {
-                    stbi_image_free(pixels);
-                }
-
-                // change RGBA to RG
-                if (textureFormatsUNORM[module.textures[i].unique_name] == VK_FORMAT_R8G8_UNORM)
-                {
-                    for (size_t j = 0; j < texelCount; j++)
-                    {
-                        textureData[j * 2]     = textureData[j * 4];
-                        textureData[j * 2 + 1] = textureData[j * 4 + 1];
-                    }
-                    textureData.resize(texelCount * 2);
-                }
+                std::vector<uint8_t> textureData =
+                    loadReshadeTextureImage(findReshadeTextureFile(pConfig, effectName, source->value.string_data),
+                                            source->value.string_data,
+                                            textureExtent.width,
+                                            textureExtent.height,
+                                            desiredChannels);
 
                 uploadToImage(pLogicalDevice, images[0], textureExtent, textureData.size(), textureData.data(), module.textures[i].levels);
             }
@@ -664,49 +577,12 @@ namespace vkPost
             std::vector<VkSpecializationMapEntry> specMapEntrys;
             std::vector<char>                     specData;
 
-            // Since ReShade 6.9 there is one entry per uniform, and every scalar component of it has its own
-            // specialization constant ID, assigned consecutively: "name = 1.0,0.5,0.0" sets the components in order.
-            // Components that aren't set in the config keep the shader's default.
-            uint32_t specId = 0;
-            for (auto& opt : module.spec_constants)
+            for (const auto& [specId, bits] : reshadeSpecConstants(module, pConfig))
             {
-                const uint32_t components = opt.type.components();
-                for (uint32_t component = 0; component < components; component++, specId++)
-                {
-                    const std::optional<std::string> value =
-                        opt.name.empty() ? std::nullopt : specConstantComponent(pConfig, opt.name, component);
-                    if (!value)
-                    {
-                        continue;
-                    }
-                    std::istringstream stream(*value);
-                    stream.imbue(std::locale::classic());
-                    uint32_t bits = 0;
-                    switch (opt.type.base)
-                    {
-                        case reshadefx::type::t_bool: bits = configBool(*value) ? 1 : 0; break;
-                        case reshadefx::type::t_int:
-                        case reshadefx::type::t_uint:
-                        {
-                            int64_t i = 0;
-                            stream >> i;
-                            bits = static_cast<uint32_t>(i);
-                            break;
-                        }
-                        case reshadefx::type::t_float:
-                        {
-                            float f = 0.0f;
-                            stream >> f;
-                            std::memcpy(&bits, &f, sizeof(bits));
-                            break;
-                        }
-                        default: continue;
-                    }
-                    const uint32_t offset = static_cast<uint32_t>(specData.size());
-                    specData.resize(offset + sizeof(uint32_t));
-                    std::memcpy(specData.data() + offset, &bits, sizeof(uint32_t));
-                    specMapEntrys.push_back({specId, offset, sizeof(uint32_t)});
-                }
+                const uint32_t offset = static_cast<uint32_t>(specData.size());
+                specData.resize(offset + sizeof(uint32_t));
+                std::memcpy(specData.data() + offset, &bits, sizeof(uint32_t));
+                specMapEntrys.push_back({specId, offset, sizeof(uint32_t)});
             }
 
             VkSpecializationInfo specializationInfo;
@@ -1228,65 +1104,6 @@ namespace vkPost
 
     namespace
     {
-        // "a:b/**" -> a, b and every folder below b (like ReShade's search paths ending in **)
-        std::vector<std::filesystem::path> expandSearchPaths(const std::string& value)
-        {
-            std::vector<std::filesystem::path> paths;
-            std::stringstream                  stream(value);
-            std::string                        entry;
-            while (std::getline(stream, entry, ':'))
-            {
-                if (entry.empty())
-                    continue;
-                bool recursive = entry.size() >= 2 && entry.compare(entry.size() - 2, 2, "**") == 0;
-                if (recursive)
-                {
-                    entry.erase(entry.size() - 2);
-                    while (entry.size() > 1 && entry.back() == '/')
-                        entry.pop_back();
-                }
-                std::error_code error;
-                if (!std::filesystem::is_directory(entry, error))
-                {
-                    Logger::warn("ReShade search path " + entry + " is not a folder");
-                    continue;
-                }
-                paths.push_back(entry);
-                if (recursive)
-                {
-                    // bounded, a search path like ~/** must not hang the game
-                    size_t count = 0;
-                    for (auto it = std::filesystem::recursive_directory_iterator(
-                             entry, std::filesystem::directory_options::skip_permission_denied, error);
-                         !error && it != std::filesystem::recursive_directory_iterator() && count < 2000;
-                         it.increment(error), count++)
-                    {
-                        if (it->is_directory(error))
-                            paths.push_back(it->path());
-                    }
-                }
-            }
-            return paths;
-        }
-
-        // the shader's folder and the folders above it, so that e.g. Shaders/SweetFX/SMAA.fx finds Shaders/ReShade.fxh
-        std::vector<std::filesystem::path> shaderAncestors(const std::filesystem::path& shaderFile, int levels)
-        {
-            std::vector<std::filesystem::path> paths;
-            std::filesystem::path              dir = shaderFile.parent_path();
-            for (int i = 0; i < levels && !dir.empty(); i++)
-            {
-                paths.push_back(dir);
-                if (dir == dir.parent_path())
-                    break;
-                dir = dir.parent_path();
-            }
-            return paths;
-        }
-    } // namespace
-
-    namespace
-    {
         // Vulkan only allows the Offset image operand (an offset that isn't a compile time constant) for gather operations
         bool usesNonConstantImageOffset(const std::vector<uint32_t>& code)
         {
@@ -1324,123 +1141,47 @@ namespace vkPost
         }
     } // namespace
 
-    std::string ReshadeEffect::findTextureFile(const std::string& name)
-    {
-        // reshadeTexturePath (several paths separated by :, ending with ** searches the subfolders too),
-        // else the usual reshade-shaders layout (a Textures folder next to the Shaders folder), else next to the shader
-        std::vector<std::filesystem::path> searchPaths = expandSearchPaths(pConfig->getOption<std::string>("reshadeTexturePath"));
-        const std::filesystem::path        shaderFile  = pConfig->getOption<std::string>(effectName);
-        for (const auto& dir : shaderAncestors(shaderFile, 3))
-        {
-            auto textures = expandSearchPaths((dir.parent_path() / "Textures").string() + "/**");
-            searchPaths.insert(searchPaths.end(), textures.begin(), textures.end());
-        }
-        searchPaths.push_back(shaderFile.parent_path());
-
-        for (const auto& dir : searchPaths)
-        {
-            std::error_code error;
-            if (std::filesystem::is_regular_file(dir / name, error))
-            {
-                return (dir / name).string();
-            }
-        }
-        return std::string();
-    }
-
     void ReshadeEffect::createReshadeModule()
     {
-        const std::string shaderFile = pConfig->getOption<std::string>(effectName);
-        if (shaderFile.empty())
-        {
-            throw std::runtime_error("unknown effect \"" + effectName
-                                     + "\": it is not a built-in effect and no shader file is set for it (add " + effectName
-                                     + " = /path/to/Shader.fx to the config)");
-        }
+        const std::string shaderFile = reshadeShaderFile(pConfig, effectName);
 
-        reshadefx::preprocessor preprocessor;
-        preprocessor.add_macro_definition("__RESHADE__", std::to_string(INT_MAX));
-        preprocessor.add_macro_definition("__RESHADE_PERFORMANCE_MODE__", "1");
-        preprocessor.add_macro_definition("__RENDERER__", "0x20000");
-        preprocessor.add_macro_definition("__VKPOST__", "1");
-        // TODO add more macros
-
-        preprocessor.add_macro_definition("BUFFER_WIDTH", std::to_string(imageExtent.width));
-        preprocessor.add_macro_definition("BUFFER_HEIGHT", std::to_string(imageExtent.height));
-        preprocessor.add_macro_definition("BUFFER_RCP_WIDTH", "(1.0 / BUFFER_WIDTH)");
-        preprocessor.add_macro_definition("BUFFER_RCP_HEIGHT", "(1.0 / BUFFER_HEIGHT)");
-        // macros of ReShade 5 and newer, many shaders (e.g. Deband.fx) need them
-        std::string bitDepth = "8";
+        ReshadeTarget target;
+        target.width  = imageExtent.width;
+        target.height = imageExtent.height;
         switch (inputOutputFormatUNORM)
         {
             case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
-            case VK_FORMAT_A2B10G10R10_UNORM_PACK32: bitDepth = "10"; break;
-            case VK_FORMAT_R16G16B16A16_SFLOAT: bitDepth = "16"; break;
+            case VK_FORMAT_A2B10G10R10_UNORM_PACK32: target.bitDepth = "10"; break;
+            case VK_FORMAT_R16G16B16A16_SFLOAT: target.bitDepth = "16"; break;
             default: break;
         }
-        std::string colorSpaceValue = "1"; // sRGB
         switch (colorSpace)
         {
-            case VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT: colorSpaceValue = "2"; break; // scRGB
-            case VK_COLOR_SPACE_HDR10_ST2084_EXT: colorSpaceValue = "3"; break;
-            case VK_COLOR_SPACE_HDR10_HLG_EXT: colorSpaceValue = "4"; break;
+            case VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT: target.colorSpace = "2"; break; // scRGB
+            case VK_COLOR_SPACE_HDR10_ST2084_EXT: target.colorSpace = "3"; break;
+            case VK_COLOR_SPACE_HDR10_HLG_EXT: target.colorSpace = "4"; break;
             default: break;
         }
-        preprocessor.add_macro_definition("BUFFER_COLOR_DEPTH", bitDepth);
-        preprocessor.add_macro_definition("BUFFER_COLOR_BIT_DEPTH", bitDepth);
-        preprocessor.add_macro_definition("BUFFER_COLOR_SPACE", colorSpaceValue);
-
-        VkPhysicalDeviceProperties deviceProperties;
-        pLogicalDevice->vki.GetPhysicalDeviceProperties(pLogicalDevice->physicalDevice, &deviceProperties);
-        preprocessor.add_macro_definition("__VENDOR__", std::to_string(deviceProperties.vendorID));
-        preprocessor.add_macro_definition("__DEVICE__", std::to_string(deviceProperties.deviceID));
-        preprocessor.add_macro_definition("__APPLICATION__", "0");
-
         // reshade::api::format values (the same as DXGI_FORMAT) of the common swapchain formats
-        std::string colorFormat = "0";
         switch (inputOutputFormatUNORM)
         {
-            case VK_FORMAT_R8G8B8A8_UNORM: colorFormat = "28"; break;
-            case VK_FORMAT_B8G8R8A8_UNORM: colorFormat = "87"; break;
-            case VK_FORMAT_A2B10G10R10_UNORM_PACK32: colorFormat = "24"; break;
-            case VK_FORMAT_R16G16B16A16_SFLOAT: colorFormat = "10"; break;
+            case VK_FORMAT_R8G8B8A8_UNORM: target.colorFormat = "28"; break;
+            case VK_FORMAT_B8G8R8A8_UNORM: target.colorFormat = "87"; break;
+            case VK_FORMAT_A2B10G10R10_UNORM_PACK32: target.colorFormat = "24"; break;
+            case VK_FORMAT_R16G16B16A16_SFLOAT: target.colorFormat = "10"; break;
             default: break;
         }
-        preprocessor.add_macro_definition("BUFFER_COLOR_FORMAT", colorFormat);
+        VkPhysicalDeviceProperties deviceProperties;
+        pLogicalDevice->vki.GetPhysicalDeviceProperties(pLogicalDevice->physicalDevice, &deviceProperties);
+        target.vendor   = deviceProperties.vendorID;
+        target.device   = deviceProperties.deviceID;
+        target.renderer = "0x20000";
 
-        // the same compatibility macros for shaders written for older ReShade versions as ReShade itself adds
-        preprocessor.append_string("#define tex2Doffset(s, coords, offset) tex2D(s, coords, offset)\n"
-                                   "#define tex2Dlodoffset(s, coords, offset) tex2Dlod(s, coords, offset)\n"
-                                   "#define tex2Dgather(s, t, c) tex2Dgather##c(s, t)\n"
-                                   "#define tex2Dgatheroffset(s, t, o, c) tex2Dgather##c(s, t, o)\n"
-                                   "#define tex2Dgather0 tex2DgatherR\n"
-                                   "#define tex2Dgather1 tex2DgatherG\n"
-                                   "#define tex2Dgather2 tex2DgatherB\n"
-                                   "#define tex2Dgather3 tex2DgatherA\n");
-        // includes are searched in reshadeIncludePath (several paths separated by :, ** for subfolders),
-        // then next to the shader and in the folders above it, where ReShade.fxh usually is
-        for (const auto& dir : expandSearchPaths(pConfig->getOption<std::string>("reshadeIncludePath")))
-        {
-            preprocessor.add_include_path(dir);
-        }
-        for (const auto& dir : shaderAncestors(shaderFile, 3))
-        {
-            preprocessor.add_include_path(dir);
-        }
-        if (!preprocessor.append_file(shaderFile))
-        {
-            std::string errors = preprocessor.errors();
-            throw std::runtime_error("failed to load shader file " + shaderFile + " for effect " + effectName
-                                     + " (paths with spaces must be put in \"quotes\")" + (errors.empty() ? "" : ":\n" + errors));
-        }
+        reshadefx::preprocessor preprocessor;
+        preprocessReshadeShader(preprocessor, pConfig, effectName, target);
 
         reshadefx::parser parser;
-
-        std::string errors = preprocessor.errors();
-        if (errors != "")
-        {
-            Logger::warn(errors);
-        }
+        std::string       errors;
 
         parser.set_codegen_spirv(true /* vulkan semantics */,
                                  true /* debug info */,

@@ -1,5 +1,6 @@
 # ReShade FX compiler, from https://github.com/crosire/reshade (v6.9.1, source/effect_*), BSD-3-Clause
 reshade_src = [
+    'effect_codegen_glsl.cpp',
     'effect_codegen_spirv.cpp',
     'effect_expression.cpp',
     'effect_lexer.cpp',

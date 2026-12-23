@@ -1,0 +1,80 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "gl_api.hpp"
+
+namespace vkPost
+{
+    class Config;
+}
+
+namespace vkPost::gl
+{
+    // a 2D image of the effect chain: kept top down like Vulkan's (row 0 is the top of the screen)
+    struct Image
+    {
+        GLuint   texture  = 0;
+        GLuint   srgbView = 0; // the same texels read and written as sRGB, or texture if the format has no sRGB variant
+        GLenum   format   = GL_RGBA8;
+        uint32_t width    = 0;
+        uint32_t height   = 0;
+        uint32_t levels   = 1;
+    };
+
+    // What the effects need from the context: the functions and a few shared objects
+    struct Device
+    {
+        Functions   functions;
+        int         major         = 0;
+        int         minor         = 0;
+        bool        compatibility = false; // compatibility profile: some legacy state (alpha test) exists
+        std::string vendor;
+        std::string renderer;
+        GLuint      emptyVao      = 0; // full-screen triangles are made from gl_VertexID
+        GLuint      linearSampler = 0; // linear, clamp to edge, no mip maps: the sampler of the built-in effects
+        GLuint      framebuffer   = 0; // a framebuffer for the effects' passes
+
+        Functions& operator*()
+        {
+            return functions;
+        }
+        Functions* operator->()
+        {
+            return &functions;
+        }
+    };
+
+    // creates an image with immutable storage (and an sRGB view if the format has an sRGB variant)
+    Image createImage(Device& device, GLenum format, uint32_t width, uint32_t height, uint32_t levels = 1);
+    void  destroyImage(Device& device, Image& image);
+
+    // compiles and links; the sources get "#version 430" and the defines in front. Throws with the driver's log.
+    GLuint createProgram(
+        Device& device, const std::string& vertexSource, const std::string& fragmentSource, const std::string& defines, const std::string& name);
+
+    // "#define VKPOST_SPEC_<i> <bits>u" for each value, the specialization constants of the built-in shaders
+    std::string specDefines(const std::vector<uint32_t>& values);
+
+    // attaches the images (level 0) as color attachments 0.. of device.framebuffer, sets the draw buffers and viewport
+    void bindRenderTargets(Device& device, const std::vector<GLuint>& textures, uint32_t width, uint32_t height, GLuint depthStencil = 0);
+
+    // an effect of the chain: reads input, writes output (both of the chain's size and format)
+    class Effect
+    {
+    public:
+        virtual ~Effect() = default;
+
+        // called with the device's GL state reset by the runtime: no blending, no tests, all colors written
+        virtual void apply(Device& device, const Image& input, const Image& output) = 0;
+
+        // frees the GL objects; the context is current
+        virtual void destroy(Device& device) = 0;
+    };
+
+    // the built-in effects and ReShade shaders by name, like the Vulkan layer; throws if one can't be created
+    std::unique_ptr<Effect> createEffect(Device& device, Config* config, const std::string& name, uint32_t width, uint32_t height, GLenum format);
+} // namespace vkPost::gl

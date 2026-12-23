@@ -1,0 +1,393 @@
+// The entry points of libvkpost-gl.so, loaded into OpenGL applications with LD_PRELOAD (see the vkpost-gl launcher):
+// glXSwapBuffers and eglSwapBuffers apply the effects before the real swap. Applications that load OpenGL themselves
+// (SDL, Wine, ...) get these functions from glXGetProcAddress, eglGetProcAddress or dlsym, which are hooked too.
+
+#include <atomic>
+#include <initializer_list>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+
+#include <dlfcn.h>
+
+#include "gl_runtime.hpp"
+#include "logger.hpp"
+
+#define VKPOST_EXPORT extern "C" __attribute__((visibility("default")))
+// dlsym can be called before vkPost's library is initialized, e.g. by AddressSanitizer while it starts up (in the
+// sanitizer builds of the tests): the dlsym path is never instrumented
+#define VKPOST_NO_SANITIZE __attribute__((no_sanitize("address", "undefined")))
+
+namespace
+{
+    // GLX and EGL types, without their headers
+    using Display     = void;
+    using GLXDrawable = unsigned long;
+    using GLXContext  = void*;
+    using EGLDisplay  = void*;
+    using EGLSurface  = void*;
+    using EGLContext  = void*;
+    using EGLBoolean  = unsigned int;
+    using EGLint      = int32_t;
+    using EGLenum     = unsigned int;
+    using EGLAttrib   = intptr_t;
+
+    constexpr int     GLX_WIDTH                = 0x801D;
+    constexpr int     GLX_HEIGHT               = 0x801E;
+    constexpr EGLint  EGL_HEIGHT               = 0x3056;
+    constexpr EGLint  EGL_WIDTH                = 0x3057;
+    constexpr EGLint  EGL_DRAW                 = 0x3059;
+    constexpr EGLint  EGL_CONTEXT_CLIENT_TYPE  = 0x3097;
+    constexpr EGLint  EGL_OPENGL_ES_API        = 0x30A0;
+    constexpr EGLenum EGL_PLATFORM_WAYLAND_KHR = 0x31D8;
+
+    using DlsymFn = void* (*) (void*, const char*);
+
+    // glibc's dlsym; ours replaces it for the application. Atomic builtins instead of std::atomic here: those would be
+    // functions of their own, instrumented in sanitizer builds.
+    VKPOST_NO_SANITIZE void* realDlsym(void* handle, const char* name)
+    {
+        static DlsymFn real     = nullptr;
+        DlsymFn        function = __atomic_load_n(&real, __ATOMIC_RELAXED);
+        if (!function)
+        {
+            // dlsym moved to libc with version GLIBC_2.34, before it was in libdl with the architecture's first version
+            static const char* const versions[] = {"GLIBC_2.34", "GLIBC_2.2.5", "GLIBC_2.17", "GLIBC_2.0"};
+            for (const char* version : versions)
+            {
+                function = reinterpret_cast<DlsymFn>(dlvsym(RTLD_NEXT, "dlsym", version));
+                if (function)
+                    break;
+            }
+            if (!function)
+            {
+                return nullptr;
+            }
+            __atomic_store_n(&real, function, __ATOMIC_RELAXED);
+        }
+        return function(handle, name);
+    }
+
+    // a function of the window system library, if the application has loaded it
+    void* findReal(const char* name, std::initializer_list<const char*> libraries)
+    {
+        void* function = realDlsym(RTLD_NEXT, name);
+        for (const char* library : libraries)
+        {
+            if (function)
+                break;
+            // already loaded by the application, maybe with RTLD_LOCAL so that RTLD_NEXT doesn't see it
+            if (void* handle = dlopen(library, RTLD_LAZY | RTLD_NOLOAD))
+            {
+                function = realDlsym(handle, name);
+                dlclose(handle);
+            }
+        }
+        return function;
+    }
+
+    // the real functions behind the hooks; set when the application looks them up, else found on first use
+    struct RealFunction
+    {
+        const char* name;
+        bool        egl;
+        void*       function = nullptr; // accessed with atomic builtins
+
+        void* get()
+        {
+            void* f = __atomic_load_n(&function, __ATOMIC_RELAXED);
+            if (!f)
+            {
+                f = egl ? findReal(name, {"libEGL.so.1", "libEGL.so"}) : findReal(name, {"libGLX.so.0", "libGL.so.1", "libGL.so"});
+                __atomic_store_n(&function, f, __ATOMIC_RELAXED);
+            }
+            return f;
+        }
+
+        VKPOST_NO_SANITIZE void offer(void* f)
+        {
+            void* expected = nullptr;
+            __atomic_compare_exchange_n(&function, &expected, f, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        }
+    };
+
+    RealFunction realGlXSwapBuffers{"glXSwapBuffers", false};
+    RealFunction realGlXGetProcAddress{"glXGetProcAddress", false};
+    RealFunction realGlXGetProcAddressARB{"glXGetProcAddressARB", false};
+    RealFunction realGlXDestroyContext{"glXDestroyContext", false};
+    RealFunction realGlXGetCurrentContext{"glXGetCurrentContext", false};
+    RealFunction realGlXGetCurrentDrawable{"glXGetCurrentDrawable", false};
+    RealFunction realGlXQueryDrawable{"glXQueryDrawable", false};
+    RealFunction realEglSwapBuffers{"eglSwapBuffers", true};
+    RealFunction realEglSwapBuffersWithDamageKHR{"eglSwapBuffersWithDamageKHR", true};
+    RealFunction realEglSwapBuffersWithDamageEXT{"eglSwapBuffersWithDamageEXT", true};
+    RealFunction realEglGetProcAddress{"eglGetProcAddress", true};
+    RealFunction realEglGetDisplay{"eglGetDisplay", true};
+    RealFunction realEglGetPlatformDisplay{"eglGetPlatformDisplay", true};
+    RealFunction realEglGetPlatformDisplayEXT{"eglGetPlatformDisplayEXT", true};
+    RealFunction realEglDestroyContext{"eglDestroyContext", true};
+    RealFunction realEglGetCurrentContext{"eglGetCurrentContext", true};
+    RealFunction realEglGetCurrentSurface{"eglGetCurrentSurface", true};
+    RealFunction realEglQuerySurface{"eglQuerySurface", true};
+    RealFunction realEglQueryContext{"eglQueryContext", true};
+
+    template<typename T>
+    T as(void* function)
+    {
+        return reinterpret_cast<T>(function);
+    }
+
+    // loads OpenGL functions for vkPost's own use
+    void* glxProcAddress(const char* name)
+    {
+        void* getProcAddress = realGlXGetProcAddressARB.get();
+        if (!getProcAddress)
+            getProcAddress = realGlXGetProcAddress.get();
+        return getProcAddress ? as<void* (*) (const unsigned char*)>(getProcAddress)(reinterpret_cast<const unsigned char*>(name)) : nullptr;
+    }
+
+    void* eglProcAddress(const char* name)
+    {
+        void* getProcAddress = realEglGetProcAddress.get();
+        return getProcAddress ? as<void* (*) (const char*)>(getProcAddress)(name) : nullptr;
+    }
+
+    void beforeGlxSwap(Display* display, GLXDrawable drawable)
+    {
+        try
+        {
+            if (!vkPost::gl::enabled())
+                return;
+            auto getCurrentContext  = as<GLXContext (*)()>(realGlXGetCurrentContext.get());
+            auto getCurrentDrawable = as<GLXDrawable (*)()>(realGlXGetCurrentDrawable.get());
+            auto queryDrawable      = as<int (*)(Display*, GLXDrawable, int, unsigned int*)>(realGlXQueryDrawable.get());
+            if (!getCurrentContext || !getCurrentDrawable || !queryDrawable)
+                return;
+            GLXContext context = getCurrentContext();
+            // the effects are drawn in the application's context, which has to be current with this drawable
+            if (!context || getCurrentDrawable() != drawable)
+                return;
+            unsigned int width = 0, height = 0;
+            queryDrawable(display, drawable, GLX_WIDTH, &width);
+            queryDrawable(display, drawable, GLX_HEIGHT, &height);
+            vkPost::gl::beforeSwap(context, width, height, glxProcAddress);
+        }
+        catch (const std::exception& e)
+        {
+            vkPost::Logger::err(std::string("vkPost: ") + e.what());
+        }
+    }
+
+    void beforeEglSwap(EGLDisplay display, EGLSurface surface)
+    {
+        try
+        {
+            if (!vkPost::gl::enabled())
+                return;
+            auto getCurrentContext = as<EGLContext (*)()>(realEglGetCurrentContext.get());
+            auto getCurrentSurface = as<EGLSurface (*)(EGLint)>(realEglGetCurrentSurface.get());
+            auto querySurface      = as<EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, EGLint*)>(realEglQuerySurface.get());
+            auto queryContext      = as<EGLBoolean (*)(EGLDisplay, EGLContext, EGLint, EGLint*)>(realEglQueryContext.get());
+            if (!getCurrentContext || !getCurrentSurface || !querySurface || !queryContext)
+                return;
+            EGLContext context = getCurrentContext();
+            if (!context || getCurrentSurface(EGL_DRAW) != surface)
+                return;
+            EGLint api = 0;
+            if (queryContext(display, context, EGL_CONTEXT_CLIENT_TYPE, &api) && api == EGL_OPENGL_ES_API)
+            {
+                static std::atomic<bool> reported{false};
+                if (!reported.exchange(true))
+                    vkPost::Logger::warn("vkPost: OpenGL ES isn't supported, no effects for this application");
+                return;
+            }
+            EGLint width = 0, height = 0;
+            querySurface(display, surface, EGL_WIDTH, &width);
+            querySurface(display, surface, EGL_HEIGHT, &height);
+            if (width > 0 && height > 0)
+                vkPost::gl::beforeSwap(context, uint32_t(width), uint32_t(height), eglProcAddress);
+        }
+        catch (const std::exception& e)
+        {
+            vkPost::Logger::err(std::string("vkPost: ") + e.what());
+        }
+    }
+
+    // a native display of eglGetDisplay is a Wayland display if it starts with a pointer to wl_display_interface
+    void checkWaylandDisplay(void* native)
+    {
+        void* interface = realDlsym(RTLD_DEFAULT, "wl_display_interface");
+        if (native && interface && *static_cast<void**>(native) == interface)
+        {
+            vkPost::gl::useWaylandDisplay(static_cast<wl_display*>(native));
+        }
+    }
+
+    // the hook for a function the application looks up (nullptr if there is none), recording the real one it found
+    VKPOST_NO_SANITIZE void* hookFor(const char* name, void* real);
+
+    // the application may opt out of the dlsym hook with VKPOST_GL_DLSYM=0
+    VKPOST_NO_SANITIZE bool hookDlsym()
+    {
+        // 0 unknown, 1 hook, 2 don't
+        static int hook  = 0;
+        int        value = __atomic_load_n(&hook, __ATOMIC_RELAXED);
+        if (!value)
+        {
+            const char* setting = std::getenv("VKPOST_GL_DLSYM");
+            value               = (setting && setting[0] == '0') ? 2 : 1;
+            __atomic_store_n(&hook, value, __ATOMIC_RELAXED);
+        }
+        return value == 1;
+    }
+} // namespace
+
+VKPOST_EXPORT void glXSwapBuffers(Display* display, GLXDrawable drawable)
+{
+    auto real = as<void (*)(Display*, GLXDrawable)>(realGlXSwapBuffers.get());
+    beforeGlxSwap(display, drawable);
+    if (real)
+        real(display, drawable);
+}
+
+VKPOST_EXPORT void glXDestroyContext(Display* display, GLXContext context)
+{
+    vkPost::gl::contextDestroyed(context);
+    if (auto real = as<void (*)(Display*, GLXContext)>(realGlXDestroyContext.get()))
+        real(display, context);
+}
+
+VKPOST_EXPORT void* glXGetProcAddressARB(const unsigned char* name)
+{
+    auto real = as<void* (*) (const unsigned char*)>(realGlXGetProcAddressARB.get());
+    if (!real)
+        real = as<void* (*) (const unsigned char*)>(realGlXGetProcAddress.get());
+    void* function = real ? real(name) : nullptr;
+    if (function && name)
+    {
+        if (void* hook = hookFor(reinterpret_cast<const char*>(name), function))
+            return hook;
+    }
+    return function;
+}
+
+VKPOST_EXPORT void* glXGetProcAddress(const unsigned char* name)
+{
+    return glXGetProcAddressARB(name);
+}
+
+VKPOST_EXPORT EGLBoolean eglSwapBuffers(EGLDisplay display, EGLSurface surface)
+{
+    auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface)>(realEglSwapBuffers.get());
+    beforeEglSwap(display, surface);
+    return real ? real(display, surface) : 0;
+}
+
+VKPOST_EXPORT EGLBoolean eglSwapBuffersWithDamageKHR(EGLDisplay display, EGLSurface surface, const EGLint* rects, EGLint count)
+{
+    auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface, const EGLint*, EGLint)>(realEglSwapBuffersWithDamageKHR.get());
+    beforeEglSwap(display, surface);
+    // the effects change the whole image: the damage is everything
+    return real ? real(display, surface, rects, 0) : 0;
+}
+
+VKPOST_EXPORT EGLBoolean eglSwapBuffersWithDamageEXT(EGLDisplay display, EGLSurface surface, const EGLint* rects, EGLint count)
+{
+    auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface, const EGLint*, EGLint)>(realEglSwapBuffersWithDamageEXT.get());
+    beforeEglSwap(display, surface);
+    return real ? real(display, surface, rects, 0) : 0;
+}
+
+VKPOST_EXPORT EGLBoolean eglDestroyContext(EGLDisplay display, EGLContext context)
+{
+    vkPost::gl::contextDestroyed(context);
+    auto real = as<EGLBoolean (*)(EGLDisplay, EGLContext)>(realEglDestroyContext.get());
+    return real ? real(display, context) : 0;
+}
+
+VKPOST_EXPORT EGLDisplay eglGetDisplay(void* native)
+{
+    auto real = as<EGLDisplay (*)(void*)>(realEglGetDisplay.get());
+    checkWaylandDisplay(native);
+    return real ? real(native) : nullptr;
+}
+
+VKPOST_EXPORT EGLDisplay eglGetPlatformDisplay(EGLenum platform, void* native, const EGLAttrib* attributes)
+{
+    auto real = as<EGLDisplay (*)(EGLenum, void*, const EGLAttrib*)>(realEglGetPlatformDisplay.get());
+    if (platform == EGL_PLATFORM_WAYLAND_KHR)
+        vkPost::gl::useWaylandDisplay(static_cast<wl_display*>(native));
+    return real ? real(platform, native, attributes) : nullptr;
+}
+
+VKPOST_EXPORT EGLDisplay eglGetPlatformDisplayEXT(EGLenum platform, void* native, const EGLint* attributes)
+{
+    auto real = as<EGLDisplay (*)(EGLenum, void*, const EGLint*)>(realEglGetPlatformDisplayEXT.get());
+    if (platform == EGL_PLATFORM_WAYLAND_KHR)
+        vkPost::gl::useWaylandDisplay(static_cast<wl_display*>(native));
+    return real ? real(platform, native, attributes) : nullptr;
+}
+
+VKPOST_EXPORT void* eglGetProcAddress(const char* name)
+{
+    auto  real     = as<void* (*) (const char*)>(realEglGetProcAddress.get());
+    void* function = real ? real(name) : nullptr;
+    if (function && name)
+    {
+        if (void* hook = hookFor(name, function))
+            return hook;
+    }
+    return function;
+}
+
+// SDL, Wine and others dlopen libGL or libEGL and dlsym the swap functions: hand out the hooks there too
+VKPOST_EXPORT VKPOST_NO_SANITIZE void* dlsym(void* __restrict handle, const char* __restrict name) noexcept
+{
+    void* function = realDlsym(handle, name);
+    if (!function || (name[0] != 'g' && name[0] != 'e') || !hookDlsym())
+        return function;
+    if (void* hook = hookFor(name, function))
+        return hook;
+    return function;
+}
+
+namespace
+{
+    struct Hook
+    {
+        const char*   name;
+        void*         hook;
+        RealFunction* real;
+    };
+
+    // the functions that are handed out instead of the real ones
+    VKPOST_NO_SANITIZE void* hookFor(const char* name, void* real)
+    {
+        static const Hook hooks[] = {
+            {"glXSwapBuffers", reinterpret_cast<void*>(&glXSwapBuffers), &realGlXSwapBuffers},
+            {"glXGetProcAddressARB", reinterpret_cast<void*>(&glXGetProcAddressARB), &realGlXGetProcAddressARB},
+            {"glXGetProcAddress", reinterpret_cast<void*>(&glXGetProcAddress), &realGlXGetProcAddress},
+            {"glXDestroyContext", reinterpret_cast<void*>(&glXDestroyContext), &realGlXDestroyContext},
+            {"eglSwapBuffers", reinterpret_cast<void*>(&eglSwapBuffers), &realEglSwapBuffers},
+            {"eglSwapBuffersWithDamageKHR", reinterpret_cast<void*>(&eglSwapBuffersWithDamageKHR), &realEglSwapBuffersWithDamageKHR},
+            {"eglSwapBuffersWithDamageEXT", reinterpret_cast<void*>(&eglSwapBuffersWithDamageEXT), &realEglSwapBuffersWithDamageEXT},
+            {"eglGetProcAddress", reinterpret_cast<void*>(&eglGetProcAddress), &realEglGetProcAddress},
+            {"eglGetDisplay", reinterpret_cast<void*>(&eglGetDisplay), &realEglGetDisplay},
+            {"eglGetPlatformDisplay", reinterpret_cast<void*>(&eglGetPlatformDisplay), &realEglGetPlatformDisplay},
+            {"eglGetPlatformDisplayEXT", reinterpret_cast<void*>(&eglGetPlatformDisplayEXT), &realEglGetPlatformDisplayEXT},
+            {"eglDestroyContext", reinterpret_cast<void*>(&eglDestroyContext), &realEglDestroyContext},
+        };
+        for (const Hook& hook : hooks)
+        {
+            if (std::strcmp(name, hook.name) == 0)
+            {
+                // dlsym(RTLD_DEFAULT, ...) finds the hook itself (vkPost is loaded first): that's no real function
+                if (real != hook.hook)
+                    hook.real->offer(real);
+                return hook.hook;
+            }
+        }
+        return nullptr;
+    }
+} // namespace

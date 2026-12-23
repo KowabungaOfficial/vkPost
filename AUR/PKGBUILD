@@ -8,13 +8,14 @@
 pkgname='vkpost'
 pkgver=0.7.0
 pkgrel=1
-pkgdesc='A Vulkan Post Processing Layer For Linux. Next Gen vkBasalt.'
+pkgdesc='A Vulkan and OpenGL Post Processing Layer For Linux. Next Gen vkBasalt.'
 arch=('x86_64')
 url='https://github.com/KowabungaOfficial/vkPost'
 license=('Zlib')
 depends=('glibc' 'gcc-libs' 'libx11')
 makedepends=('glslang' 'meson' 'ninja' 'spirv-headers' 'vulkan-headers' 'wayland' 'libxkbcommon')
 optdepends=('reshade-shaders-git: collection of shaders to use with vkPost'
+            'lib32-vkpost: 32-bit games'
             'wayland: key bindings in native Wayland games'
             'libxkbcommon: key bindings in native Wayland games')
 source=("${url}/releases/download/v${pkgver}/vkPost-${pkgver}.tar.gz")

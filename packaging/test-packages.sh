@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs the vkpost packages from a folder in a clean container of a distribution and checks that the Vulkan loader
-# loads the layer, 64 and 32-bit, with /etc/vkPost.conf as config. Runs as root, e.g.:
+# loads the layer, 64 and 32-bit, with /etc/vkPost.conf as config, and that the OpenGL launcher loads the OpenGL library. Runs as root, e.g.:
 #   docker run --rm -v "$PWD:/src:ro" -w /src fedora:latest packaging/test-packages.sh /src/packages
 # Fedora and openSUSE use the .rpm packages, Debian and Ubuntu the .deb packages (both architectures together,
 # in an i386 container only the i386 one). Mesa's lavapipe is the Vulkan driver (32-bit RADV on openSUSE).
@@ -87,6 +87,12 @@ for bits in $ARCHES; do
     env -i PATH="$PATH" HOME="$home" VKPOST_LOG_LEVEL=info "/tmp/vulkan-instance-test-$bits" >"/tmp/disabled-$bits.log" 2>&1
     ! grep -q vkPost "/tmp/disabled-$bits.log"
     check "$bits-bit: the layer stays off without ENABLE_VKPOST" $?
+    # the OpenGL launcher preloads the library of the program's architecture ($LIB in its path)
+    env -i PATH="$PATH" HOME="$home" LD_DEBUG=libs vkpost-gl "/tmp/vulkan-instance-test-$bits" >"/tmp/opengl-$bits.log" 2>&1
+    grep -q 'calling init: .*/libvkpost-gl.so' "/tmp/opengl-$bits.log" && ! grep -q 'cannot be preloaded' "/tmp/opengl-$bits.log"
+    if ! check "$bits-bit: vkpost-gl loads libvkpost-gl.so" $?; then
+        grep -E 'libvkpost-gl|preload' "/tmp/opengl-$bits.log" | head -n 10
+    fi
     rm -rf "$home"
 done
 

@@ -1,5 +1,5 @@
-// libFuzzer harness for the ReShade FX compiler in src/reshade (preprocessor, parser, SPIR-V code generation), with the
-// options vkPost uses. Built without asserts like vkPost builds the compiler.
+// libFuzzer harness for the ReShade FX compiler in src/reshade (preprocessor, parser, SPIR-V code generation for Vulkan
+// and GLSL code generation for OpenGL), with the options vkPost uses. Built without asserts like vkPost builds the compiler.
 //   clang++ -g -O1 -std=c++20 -DNDEBUG -fsanitize=fuzzer,address,undefined -Isrc/reshade tests/fuzz/fuzz_reshade.cpp \
 //       src/reshade/effect_*.cpp -o fuzz_reshade
 //   mkdir -p corpus && cp /path/to/reshade-shaders/Shaders/*.fx corpus/ && ./fuzz_reshade -max_len=65536 -timeout=10 corpus
@@ -11,6 +11,7 @@
 #include "effect_preprocessor.hpp"
 
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
@@ -31,6 +32,26 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
     if (parser.parse(preprocessor.output()) && parser.output())
     {
         (void) parser.output()->finalize_code();
+    }
+
+    // the OpenGL version: one piece of code per entry point of each pass
+    reshadefx::parser glslParser;
+    glslParser.set_codegen_glsl(false, false, true, false, true);
+    if (glslParser.parse(preprocessor.output()) && glslParser.output())
+    {
+        const reshadefx::codegen* codegen = glslParser.output();
+        for (const auto& technique : codegen->module().techniques)
+        {
+            for (const auto& pass : technique.passes)
+            {
+                std::string code, assembly, errors;
+                for (const std::string* entryPoint : {&pass.vs_entry_point, &pass.ps_entry_point, &pass.cs_entry_point})
+                {
+                    if (!entryPoint->empty())
+                        (void) codegen->assemble_code_for_entry_point(*entryPoint, code, assembly, errors);
+                }
+            }
+        }
     }
     return 0;
 }

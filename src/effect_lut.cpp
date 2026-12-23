@@ -18,6 +18,7 @@
 #include "stb_image.h"
 
 #include "shader_sources.hpp"
+#include "spec_info.hpp"
 
 namespace vkPost
 {
@@ -31,55 +32,11 @@ namespace vkPost
         vertexCode   = full_screen_triangle_vert;
         fragmentCode = lut_frag;
 
-        std::string lutFile = pConfig->getOption<std::string>("lutFile");
-        if (lutFile.empty())
-        {
-            throw std::runtime_error("the lut effect needs lutFile = /path/to/lut.cube (or a .png) in the config");
-        }
-
-        std::string lowerCaseFile = lutFile;
-        std::transform(lowerCaseFile.begin(), lowerCaseFile.end(), lowerCaseFile.begin(), [](unsigned char c) { return std::tolower(c); });
-
-        int      height;
-        LutCube  lutCube;
-        stbi_uc* pixels;
-        int32_t  usingPNG = (int32_t) (lowerCaseFile.size() < 5 || lowerCaseFile.substr(lowerCaseFile.size() - 5) != ".cube");
-        if (!usingPNG)
-        {
-            lutCube = LutCube(lutFile); // throws on invalid files
-            pixels  = lutCube.colorCube.data();
-            height  = lutCube.size;
-        }
-        else
-        {
-            int channels, width;
-            pixels = stbi_load(lutFile.c_str(), &width, &height, &channels, STBI_rgb_alpha);
-            if (!pixels)
-            {
-                throw std::runtime_error("could not load lut image " + lutFile + ": " + stbi_failure_reason());
-            }
-            if (width != height * height)
-            {
-                stbi_image_free(pixels);
-                throw std::runtime_error("bad lut image " + lutFile + ": the width must be height * height, e.g. 256x16 or 4096x64, but it is "
-                                         + std::to_string(width) + "x" + std::to_string(height));
-            }
-        }
-
-        std::vector<VkSpecializationMapEntry> specMapEntrys(2);
-        for (uint32_t i = 0; i < specMapEntrys.size(); i++)
-        {
-            specMapEntrys[i].constantID = i;
-            specMapEntrys[i].offset     = sizeof(int32_t) * i;
-            specMapEntrys[i].size       = sizeof(int32_t);
-        }
-        std::vector<int32_t> specData = {height, usingPNG};
-
-        VkSpecializationInfo fragmentSpecializationInfo;
-        fragmentSpecializationInfo.mapEntryCount = specMapEntrys.size();
-        fragmentSpecializationInfo.pMapEntries   = specMapEntrys.data();
-        fragmentSpecializationInfo.dataSize      = specMapEntrys.size() * sizeof(int32_t);
-        fragmentSpecializationInfo.pData         = specData.data();
+        const LutData                         lut       = loadLut(pConfig); // throws with a message for the user
+        const SpecConstants                   constants = lut.constants();
+        std::vector<VkSpecializationMapEntry> specMapEntrys;
+        VkSpecializationInfo                  fragmentSpecializationInfo = specializationInfo(constants, specMapEntrys);
+        const int                             height                     = lut.size;
 
         pVertexSpecInfo   = nullptr;
         pFragmentSpecInfo = &fragmentSpecializationInfo;
@@ -94,12 +51,7 @@ namespace vkPost
                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                                 lutMemory)[0];
 
-        uploadToImage(pLogicalDevice, lutImage, lutImageExtent, height * height * height * 4, pixels);
-
-        if (usingPNG)
-        {
-            stbi_image_free(pixels);
-        }
+        uploadToImage(pLogicalDevice, lutImage, lutImageExtent, lut.rgba.size(), lut.rgba.data());
 
         lutImageView = createImageViews(pLogicalDevice, VK_FORMAT_R8G8B8A8_UNORM, std::vector<VkImage>(1, lutImage), VK_IMAGE_VIEW_TYPE_3D)[0];
 
