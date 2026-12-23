@@ -415,7 +415,7 @@ jobs:
             file "$DIR/lib/$library" | grep -q 'ELF 64-bit'
             file "$DIR/lib32/$library" | grep -q 'ELF 32-bit'
           done
-          cp config/vkPost.conf install.sh README.md LICENSE build64/src/vkpost-gl "$DIR/"
+          cp config/vkPost.conf install.sh README.md LICENSE build64/src/vkpost "$DIR/"
           tar -czf "$DIR.tar.gz" "$DIR"
           echo "ARCHIVE=$DIR.tar.gz" >> "$GITHUB_ENV"
 

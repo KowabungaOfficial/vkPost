@@ -6,7 +6,7 @@
 # usage: tests/run-gl-tests.sh [build-dir]   (configured with -Dtests=true)
 #
 # needs: Xvfb (if DISPLAY is not set), xdotool and ImageMagick
-# optional: sway, wtype and grim for native Wayland (SDL); Mesa's Zink for vkpost-gl --zink;
+# optional: sway, wtype and grim for native Wayland (SDL); Mesa's Zink and vkcube for the vkpost launcher's Vulkan side;
 #           RESHADE_SHADERS=/path/to/reshade-shaders[:/path/to/more-shaders] runs every .fx file as an effect;
 #           SANITIZER_PRELOAD=libasan.so:libubsan.so for a sanitizer build of the library
 
@@ -17,7 +17,7 @@ BUILD_DIR="$(cd "${1:-$SRC_DIR/build}" && pwd)"
 LIB="$BUILD_DIR/src/libvkpost-gl.so"
 APP="$BUILD_DIR/tests/vkpost-gl-test-app"
 SDL_APP="$BUILD_DIR/tests/vkpost-gl-sdl-test"
-LAUNCHER="$BUILD_DIR/src/vkpost-gl"
+LAUNCHER="$BUILD_DIR/src/vkpost"
 
 for file in "$LIB" "$APP" "$LAUNCHER"; do
     if [ ! -f "$file" ]; then
@@ -314,21 +314,64 @@ problems="$(check_run launcher $? "$log")"
 color_near "$(awk '/^pixel top/ { print $3 }' "$log")" "$GRAY_TOP" || problems+="no effects; "
 if [ -z "$problems" ]; then pass launcher; else fail launcher "$problems"; fi
 
-# --zink: OpenGL on Vulkan with the Vulkan layer (Zink only uses a CPU driver like lavapipe when told to)
-# (not with a sanitizer build: the layer would be loaded into a program without the sanitizer runtime)
-if [ -z "${SANITIZER_PRELOAD:-}" ] && [ -f "$BUILD_DIR/src/libvkpost.so" ] && [ -f "$BUILD_DIR/config/vkPost.json" ] \
-    && LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink __GLX_VENDOR_LIBRARY_NAME=mesa glxinfo -B 2>/dev/null | grep -q 'renderer string: zink'; then
+# the Vulkan side of the launcher: the layer, registered for the tests only (not with a sanitizer build: the layer
+# would be loaded into programs without the sanitizer runtime)
+VULKAN_LAYER=0
+if [ -z "${SANITIZER_PRELOAD:-}" ] && [ -f "$BUILD_DIR/src/libvkpost.so" ] && [ -f "$BUILD_DIR/config/vkPost.json" ]; then
     mkdir -p "$WORK/data/vulkan/implicit_layer.d"
     sed "s|\"library_path\": \"[^\"]*\"|\"library_path\": \"$BUILD_DIR/src/libvkpost.so\"|" "$BUILD_DIR/config/vkPost.json" \
         >"$WORK/data/vulkan/implicit_layer.d/vkPost.json"
+    VULKAN_LAYER=1
+fi
+
+# a Vulkan game started with the launcher gets the Vulkan layer (ENABLE_VKPOST=1)
+if [ "$VULKAN_LAYER" = 1 ] && command -v vkcube >/dev/null; then
+    log="$WORK/launcher-vulkan.log"
+    XDG_DATA_HOME="$WORK/data" VKPOST_GL_LIBRARY="$PRELOAD" VKPOST_CONFIG="$GRAY" VKPOST_LOG_LEVEL=info \
+        timeout 120 sh "$LAUNCHER" vkcube --c 20 >"$log" 2>&1
+    code=$?
+    problems=""
+    [ "$code" -eq 0 ] || problems+="exit code $code; "
+    grep -q '^vkPost info:  application: vkcube' "$log" || problems+="the Vulkan layer wasn't loaded; "
+    grep -q 'vkPost err' "$log" && problems+="$(grep -m1 'vkPost err' "$log"); "
+    if [ -z "$problems" ]; then pass launcher-vulkan; else fail launcher-vulkan "$problems"; fi
+else
+    echo "== skipping the launcher with a Vulkan program (needs vkcube and the Vulkan layer built)"
+fi
+
+# OpenGL on Vulkan with Mesa's Zink (only on a CPU driver like lavapipe when told to)
+if [ "$VULKAN_LAYER" = 1 ] \
+    && LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink __GLX_VENDOR_LIBRARY_NAME=mesa glxinfo -B 2>/dev/null | grep -q 'renderer string: zink'; then
+    # --zink: the Vulkan layer and no OpenGL library
     log="$WORK/zink.log"
     XDG_DATA_HOME="$WORK/data" LIBGL_ALWAYS_SOFTWARE=1 VKPOST_CONFIG="$GRAY" timeout 120 sh "$LAUNCHER" --zink "$APP" --frames 6 >"$log" 2>&1
     problems="$(check_run zink $? "$log")"
     grep -q "OpenGL 4" "$log" && problems+="vkPost's OpenGL library was loaded; "
     color_near "$(awk '/^pixel top/ { print $3 }' "$log")" "$GRAY_TOP" || problems+="no effects; "
     if [ -z "$problems" ]; then pass zink; else fail zink "$problems"; fi
+
+    # an OpenGL game whose OpenGL runs on Zink anyway (the default on some drivers, NVK for example), started with the
+    # launcher: both the OpenGL library and the Vulkan layer are there, the effects must be applied once. An inverting
+    # LUT shows it: applied twice, the colors would be the original ones again.
+    log="$WORK/launcher-zink.log"
+    XDG_DATA_HOME="$WORK/data" LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink __GLX_VENDOR_LIBRARY_NAME=mesa \
+        VKPOST_GL_LIBRARY="$PRELOAD" VKPOST_CONFIG="effects=lut;lutFile=$LUT_CUBE" \
+        timeout 120 sh "$LAUNCHER" "$APP" --frames 6 >"$log" 2>&1
+    problems="$(check_run launcher-zink $? "$log")"
+    grep -q "Vulkan layer applies the effects" "$log" || problems+="the OpenGL library didn't leave Zink to the Vulkan layer; "
+    color_near "$(awk '/^pixel top/ { print $3 }' "$log")" "51,204,204" || problems+="top is $(awk '/^pixel top/ { print $3 }' "$log"), the LUT wasn't applied once; "
+    color_near "$(awk '/^pixel bottom/ { print $3 }' "$log")" "204,204,51" || problems+="bottom is $(awk '/^pixel bottom/ { print $3 }' "$log"); "
+    if [ -z "$problems" ]; then pass launcher-zink; else fail launcher-zink "$problems"; fi
+
+    # only the OpenGL library (LD_PRELOAD without the launcher): it applies the effects on Zink itself
+    log="$WORK/opengl-on-zink.log"
+    LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink __GLX_VENDOR_LIBRARY_NAME=mesa LD_PRELOAD="$PRELOAD" \
+        VKPOST_CONFIG="effects=lut;lutFile=$LUT_CUBE" timeout 120 "$APP" --frames 6 --debug >"$log" 2>&1
+    problems="$(check_run opengl-on-zink $? "$log")"
+    color_near "$(awk '/^pixel top/ { print $3 }' "$log")" "51,204,204" || problems+="top is $(awk '/^pixel top/ { print $3 }' "$log"); "
+    if [ -z "$problems" ]; then pass opengl-on-zink; else fail opengl-on-zink "$problems"; fi
 else
-    echo "== skipping vkpost-gl --zink (needs glxinfo and Mesa's Zink, and the Vulkan layer built)"
+    echo "== skipping Zink (needs glxinfo, Mesa's Zink and the Vulkan layer built)"
 fi
 
 # waits until the SDL test program has drawn 10 frames (slow with the sanitizers), 0 if it has

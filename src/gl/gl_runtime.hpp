@@ -21,4 +21,10 @@ namespace vkPost::gl
 
     // false when vkPost is bypassed for this application (bypass, bypassApps): the hooks then only pass calls on
     bool enabled();
+
+    // Called by vkPost's Vulkan layer when Mesa's Zink (OpenGL on Vulkan) creates a Vulkan instance in this process with
+    // the layer enabled, as the vkpost launcher does for every game: the layer then applies the effects to Zink's
+    // swapchains, and OpenGL contexts that run on Zink are left alone, so that the effects are applied only once.
+    void vulkanLayerHandlesZink();
+    bool zinkHandledByVulkanLayer();
 } // namespace vkPost::gl

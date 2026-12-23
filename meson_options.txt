@@ -6,5 +6,5 @@ option('static_libstdcxx', type: 'boolean', value: false, description: 'Link lib
 option('wayland', type: 'feature', value: 'auto', description: 'Native Wayland key input (needs wayland-client and xkbcommon)')
 option('system_stb', type: 'feature', value: 'disabled', description: 'Use the stb headers of the system (pkg-config stb) instead of the bundled ones')
 option('optimize_shaders', type: 'feature', value: 'auto', description: 'Optimize the built-in shaders with glslangValidator -Os (needs glslang with SPIRV-Tools)')
-option('opengl', type: 'boolean', value: true, description: 'Build and install the OpenGL version, libvkpost-gl.so and the vkpost-gl launcher')
-option('gl_preload_path', type: 'string', value: '', description: 'The path of libvkpost-gl.so in the vkpost-gl launcher (default <prefix>/$LIB/libvkpost-gl.so, which the dynamic loader expands for 64 and 32-bit programs)')
+option('opengl', type: 'boolean', value: true, description: 'Build and install the OpenGL version, libvkpost-gl.so, and the vkpost launcher (for Vulkan and OpenGL games)')
+option('gl_preload_path', type: 'string', value: '', description: 'The path of libvkpost-gl.so in the vkpost launcher (default <prefix>/$LIB/libvkpost-gl.so, which the dynamic loader expands for 64 and 32-bit programs)')

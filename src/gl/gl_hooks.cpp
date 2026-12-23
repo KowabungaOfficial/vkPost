@@ -1,4 +1,4 @@
-// The entry points of libvkpost-gl.so, loaded into OpenGL applications with LD_PRELOAD (see the vkpost-gl launcher):
+// The entry points of libvkpost-gl.so, loaded into OpenGL applications with LD_PRELOAD (see the vkpost launcher):
 // glXSwapBuffers and eglSwapBuffers apply the effects before the real swap. Applications that load OpenGL themselves
 // (SDL, Wine, ...) get these functions from glXGetProcAddress, eglGetProcAddress or dlsym, which are hooked too.
 
@@ -198,7 +198,8 @@ namespace
             if (queryContext(display, context, EGL_CONTEXT_CLIENT_TYPE, &api) && api == EGL_OPENGL_ES_API)
             {
                 static std::atomic<bool> reported{false};
-                if (!reported.exchange(true))
+                // OpenGL ES on Zink gets the effects from the Vulkan layer
+                if (!vkPost::gl::zinkHandledByVulkanLayer() && !reported.exchange(true))
                     vkPost::Logger::warn("vkPost: OpenGL ES isn't supported, no effects for this application");
                 return;
             }
@@ -339,6 +340,12 @@ VKPOST_EXPORT void* eglGetProcAddress(const char* name)
             return hook;
     }
     return function;
+}
+
+// looked up by vkPost's Vulkan layer when Mesa's Zink creates a Vulkan instance, see vulkanLayerHandlesZink
+VKPOST_EXPORT void vkPostGlZinkUsesVulkanLayer()
+{
+    vkPost::gl::vulkanLayerHandlesZink();
 }
 
 // SDL, Wine and others dlopen libGL or libEGL and dlsym the swap functions: hand out the hooks there too

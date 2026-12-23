@@ -7,8 +7,8 @@
 #   ./install.sh --version v0.5.0   download and install a specific release
 #   ./install.sh --uninstall   remove vkPost again (your config is kept)
 #
-# Afterwards start a game with ENABLE_VKPOST=1, e.g. in the Steam launch options: ENABLE_VKPOST=1 %command%
-# and an OpenGL game with ~/.local/bin/vkpost-gl, e.g. ~/.local/bin/vkpost-gl %command%
+# Afterwards start a game with the launcher ~/.local/bin/vkpost, e.g. in the Steam launch options:
+# ~/.local/bin/vkpost %command% (Vulkan, DirectX and OpenGL games), or with ENABLE_VKPOST=1 (Vulkan and DirectX games)
 
 set -euo pipefail
 
@@ -51,8 +51,8 @@ done
 uninstall() {
     rm -f "$LAYER_DIR/vkPost.x86_64.json" "$LAYER_DIR/vkPost.x86.json"
     rm -rf "$LIB64_DIR" "$LIB32_DIR" "$GL_DIR"
-    if grep -q 'vkpost-gl' "$BIN_DIR/vkpost-gl" 2>/dev/null; then
-        rm -f "$BIN_DIR/vkpost-gl"
+    if grep -q 'ENABLE_VKPOST' "$BIN_DIR/vkpost" 2>/dev/null; then
+        rm -f "$BIN_DIR/vkpost"
     fi
     echo "vkPost was removed. Your config in $CONFIG_DIR was kept."
 }
@@ -99,15 +99,25 @@ lib_folder_64() {
     rm -rf "$probe"
 }
 
-# the OpenGL version: the libraries and the vkpost-gl launcher
+# the vkpost launcher (for every game: it enables the Vulkan layer and loads the OpenGL library), with the path of
+# the OpenGL library, or none if the OpenGL version can't be installed
+write_launcher() {
+    mkdir -p "$BIN_DIR"
+    sed "s|^default_library=.*|default_library='$1'|" "$SOURCE/vkpost" >"$BIN_DIR/vkpost"
+    chmod 755 "$BIN_DIR/vkpost"
+}
+
+# the OpenGL version: the libraries, and the launcher
 install_opengl() {
-    [ -f "$SOURCE/lib/libvkpost-gl.so" ] && [ -f "$SOURCE/vkpost-gl" ] || return 0
+    [ -f "$SOURCE/vkpost" ] || return 0
+    [ -f "$SOURCE/lib/libvkpost-gl.so" ] || { write_launcher ""; return 0; }
     install -m 755 "$SOURCE/lib/libvkpost-gl.so" "$LIB64_DIR/libvkpost-gl.so"
     local lib64 name
     lib64="$(lib_folder_64 "$LIB64_DIR/libvkpost-gl.so")"
     if [ -z "$lib64" ]; then
         echo "warning: could not find the library folder names of this system, the OpenGL version is not installed" >&2
         rm -f "$LIB64_DIR/libvkpost-gl.so"
+        write_launcher ""
         return 0
     fi
     # every name $LIB can have, on this system and in the Steam Runtime's containers (Debian's names):
@@ -127,9 +137,7 @@ install_opengl() {
             ln -s "$LIB32_DIR/libvkpost-gl.so" "$GL_DIR/$name/libvkpost-gl.so"
         done
     fi
-    mkdir -p "$BIN_DIR"
-    sed "s|^default_library=.*|default_library='$GL_DIR/\$LIB/libvkpost-gl.so'|" "$SOURCE/vkpost-gl" >"$BIN_DIR/vkpost-gl"
-    chmod 755 "$BIN_DIR/vkpost-gl"
+    write_launcher "$GL_DIR/\$LIB/libvkpost-gl.so"
 }
 
 if [ "$ACTION" = "uninstall" ]; then
@@ -187,10 +195,13 @@ fi
 echo
 echo "vkPost is installed."
 echo "  config: $CONFIG_DIR/vkPost.conf (changes apply while the game is running)"
-echo "  enable it per game with ENABLE_VKPOST=1, in Steam: right click the game > Properties > Launch Options:"
-echo "      ENABLE_VKPOST=1 %command%"
-if [ -f "$BIN_DIR/vkpost-gl" ]; then
-    echo "  for OpenGL games use the launcher instead:"
-    echo "      $BIN_DIR/vkpost-gl %command%"
+if [ -f "$BIN_DIR/vkpost" ]; then
+    echo "  start a game with the launcher, it works for Vulkan, DirectX and OpenGL games."
+    echo "  In Steam: right click the game > Properties > Launch Options:"
+    echo "      $BIN_DIR/vkpost %command%"
+    echo "  (ENABLE_VKPOST=1 %command% works too, for Vulkan and DirectX games)"
+else
+    echo "  enable it per game with ENABLE_VKPOST=1, in Steam: right click the game > Properties > Launch Options:"
+    echo "      ENABLE_VKPOST=1 %command%"
 fi
 echo "  remove it again with: install.sh --uninstall"
