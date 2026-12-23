@@ -2,10 +2,14 @@
 // which loads OpenGL with dlopen and dlsym: the way most native Linux games do it. Works on X11 (GLX) and on Wayland
 // (EGL, SDL_VIDEODRIVER=wayland).
 //
-//   gl_sdl_test [--frames N] [--wait-ms N] [--profile core|compat]
+//   gl_sdl_test [--frames N] [--wait-ms N] [--profile core|compat] [--stop-file PATH]
+//
+// With --stop-file it ends cleanly once that file exists (signals are no good for that: SDL turns SIGTERM into a quit
+// event, but timeout(1) programs differ in the exit code they return after passing a signal on).
 
 #include <SDL2/SDL.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,6 +27,7 @@ int main(int argc, char** argv)
     int         frames  = 100;
     int         waitMs  = 50;
     const char* profile = "core";
+    const char* stopFile = NULL;
     for (int i = 1; i + 1 < argc; i += 2)
     {
         if (!strcmp(argv[i], "--frames"))
@@ -31,6 +36,8 @@ int main(int argc, char** argv)
             waitMs = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--profile"))
             profile = argv[i + 1];
+        else if (!strcmp(argv[i], "--stop-file"))
+            stopFile = argv[i + 1];
     }
 
     if (SDL_Init(SDL_INIT_VIDEO) != 0)
@@ -43,7 +50,8 @@ int main(int argc, char** argv)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, strcmp(profile, "core") ? SDL_GL_CONTEXT_PROFILE_COMPATIBILITY : SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
-    SDL_Window* window = SDL_CreateWindow("vkpost-gl-sdl-test", 0, 0, 320, 240, SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN);
+    // resizable: a Wayland compositor like sway tiles it instead of floating it
+    SDL_Window* window = SDL_CreateWindow("vkpost-gl-sdl-test", 0, 0, 320, 240, SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
     if (!window)
     {
         fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError());
@@ -96,6 +104,8 @@ int main(int argc, char** argv)
             if (event.type == SDL_QUIT)
                 frame = frames;
         }
+        if (stopFile && access(stopFile, F_OK) == 0)
+            frame = frames;
         SDL_Delay(waitMs);
     }
     printf("frames done\n");
