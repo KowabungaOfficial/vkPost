@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 ### New
 - Presets: `[name]` sections in the config are sets of options to switch between in game with `presetKey`; `preset = name` picks the one to start with. The active preset survives reloads

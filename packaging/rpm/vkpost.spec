@@ -4,10 +4,10 @@
 # architectures of one package, like openSUSE's own -32bit packages.
 # packaging/build-rpm.sh builds both in a Fedora container and sets Version from meson.build.
 Name:           vkpost%{?name_suffix}
-Version:        0.6.2
+Version:        0.7.0
 Release:        1%{?dist}
 Summary:        Vulkan post processing layer for games, the continuation of vkBasalt%{?name_suffix: (32-bit)}
-License:        Zlib AND BSD-3-Clause AND (MIT OR Unlicense)
+License:        Zlib AND BSD-3-Clause AND (MIT OR Unlicense) AND LicenseRef-Fedora-Public-Domain
 URL:            https://github.com/KowabungaOfficial/vkPost
 Source0:        %{url}/releases/download/v%{version}/vkPost-%{version}.tar.gz
 
@@ -55,6 +55,9 @@ install -Dpm644 config/vkPost.conf %{buildroot}%{_sysconfdir}/vkPost.conf
 %config(noreplace) %{_sysconfdir}/vkPost.conf
 
 %changelog
+* Tue Dec 22 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 0.7.0-1
+- Presets, per-game configs, screenshots, before/after view and on-screen messages, see CHANGELOG.md
+
 * Tue Dec 22 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 0.6.2-1
 - First release with Fedora and openSUSE packages, see CHANGELOG.md
 
