@@ -27,7 +27,7 @@ endif
 configure_file(
     input: 'vkPost.json.in',
     output: json_name,
-    configuration: {'layer_name': layer_name, 'library_path': library_path},
+    configuration: {'layer_name': layer_name, 'library_path': library_path, 'api_version': vulkan_api_version},
     install: true,
     install_dir: vulkan_layer_dir
 )

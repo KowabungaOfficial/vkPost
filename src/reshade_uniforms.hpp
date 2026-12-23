@@ -16,7 +16,7 @@
 
 namespace vkPost
 {
-    void enumerateReshadeUniforms(reshadefx::effect_module module);
+    void enumerateReshadeUniforms(reshadefx::effect::effect_module module);
 
     class ReshadeUniform
     {
@@ -30,17 +30,17 @@ namespace vkPost
     };
 
     // pConfig: uniforms without a source annotation can be set in the config under their name
-    std::vector<std::shared_ptr<ReshadeUniform>> createReshadeUniforms(reshadefx::effect_module module, Config* pConfig);
+    std::vector<std::shared_ptr<ReshadeUniform>> createReshadeUniforms(reshadefx::effect::effect_module module, Config* pConfig);
 
     // value of the "source" annotation of a uniform, empty if it has none
-    std::string getUniformSource(const reshadefx::uniform& uniformInfo);
+    std::string getUniformSource(const reshadefx::effect::uniform& uniformInfo);
 
     // A uniform without a source annotation. ReShade 5+ keeps uniforms without an initializer (and arrays) in the
     // uniform buffer instead of making them specialization constants. Filled from the config or the initializer.
     class StaticUniform : public ReshadeUniform
     {
     public:
-        StaticUniform(reshadefx::uniform uniformInfo, Config* pConfig);
+        StaticUniform(reshadefx::effect::uniform uniformInfo, Config* pConfig);
         void virtual update(void* mapedBuffer) override;
         virtual ~StaticUniform();
 
@@ -51,7 +51,7 @@ namespace vkPost
     class FrameTimeUniform : public ReshadeUniform
     {
     public:
-        FrameTimeUniform(reshadefx::uniform uniformInfo);
+        FrameTimeUniform(reshadefx::effect::uniform uniformInfo);
         void virtual update(void* mapedBuffer) override;
         virtual ~FrameTimeUniform();
 
@@ -62,7 +62,7 @@ namespace vkPost
     class FrameCountUniform : public ReshadeUniform
     {
     public:
-        FrameCountUniform(reshadefx::uniform uniformInfo);
+        FrameCountUniform(reshadefx::effect::uniform uniformInfo);
         void virtual update(void* mapedBuffer) override;
         virtual ~FrameCountUniform();
 
@@ -73,7 +73,7 @@ namespace vkPost
     class DateUniform : public ReshadeUniform
     {
     public:
-        DateUniform(reshadefx::uniform uniformInfo);
+        DateUniform(reshadefx::effect::uniform uniformInfo);
         void virtual update(void* mapedBuffer) override;
         virtual ~DateUniform();
     };
@@ -81,7 +81,7 @@ namespace vkPost
     class TimerUniform : public ReshadeUniform
     {
     public:
-        TimerUniform(reshadefx::uniform uniformInfo);
+        TimerUniform(reshadefx::effect::uniform uniformInfo);
         void virtual update(void* mapedBuffer) override;
         virtual ~TimerUniform();
 
@@ -92,7 +92,7 @@ namespace vkPost
     class PingPongUniform : public ReshadeUniform
     {
     public:
-        PingPongUniform(reshadefx::uniform uniformInfo);
+        PingPongUniform(reshadefx::effect::uniform uniformInfo);
         void virtual update(void* mapedBuffer) override;
         virtual ~PingPongUniform();
 
@@ -110,7 +110,7 @@ namespace vkPost
     class RandomUniform : public ReshadeUniform
     {
     public:
-        RandomUniform(reshadefx::uniform uniformInfo);
+        RandomUniform(reshadefx::effect::uniform uniformInfo);
         void virtual update(void* mapedBuffer) override;
         virtual ~RandomUniform();
 
@@ -122,7 +122,7 @@ namespace vkPost
     class KeyUniform : public ReshadeUniform
     {
     public:
-        KeyUniform(reshadefx::uniform uniformInfo);
+        KeyUniform(reshadefx::effect::uniform uniformInfo);
         void virtual update(void* mapedBuffer) override;
         virtual ~KeyUniform();
     };
@@ -130,7 +130,7 @@ namespace vkPost
     class MouseButtonUniform : public ReshadeUniform
     {
     public:
-        MouseButtonUniform(reshadefx::uniform uniformInfo);
+        MouseButtonUniform(reshadefx::effect::uniform uniformInfo);
         void virtual update(void* mapedBuffer) override;
         virtual ~MouseButtonUniform();
     };
@@ -138,7 +138,7 @@ namespace vkPost
     class MousePointUniform : public ReshadeUniform
     {
     public:
-        MousePointUniform(reshadefx::uniform uniformInfo);
+        MousePointUniform(reshadefx::effect::uniform uniformInfo);
         void virtual update(void* mapedBuffer) override;
         virtual ~MousePointUniform();
     };
@@ -146,7 +146,7 @@ namespace vkPost
     class MouseDeltaUniform : public ReshadeUniform
     {
     public:
-        MouseDeltaUniform(reshadefx::uniform uniformInfo);
+        MouseDeltaUniform(reshadefx::effect::uniform uniformInfo);
         void virtual update(void* mapedBuffer) override;
         virtual ~MouseDeltaUniform();
     };
@@ -154,7 +154,7 @@ namespace vkPost
     class DepthUniform : public ReshadeUniform
     {
     public:
-        DepthUniform(reshadefx::uniform uniformInfo);
+        DepthUniform(reshadefx::effect::uniform uniformInfo);
         void virtual update(void* mapedBuffer) override;
         virtual ~DepthUniform();
     };
@@ -162,7 +162,7 @@ namespace vkPost
     class RuntimeUniform : public ReshadeUniform
     {
     public:
-        RuntimeUniform(reshadefx::uniform uniformInfo);
+        RuntimeUniform(reshadefx::effect::uniform uniformInfo);
         void virtual update(void* mapedBuffer) override;
         virtual ~RuntimeUniform();
 

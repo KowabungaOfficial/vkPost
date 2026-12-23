@@ -17,14 +17,14 @@ const std::string defaultRuntimePathnamePrefix = "/tmp/shader_runtime_";
 
 namespace vkPost
 {
-    std::string getUniformSource(const reshadefx::uniform& uniformInfo)
+    std::string getUniformSource(const reshadefx::effect::uniform& uniformInfo)
     {
         auto source =
             std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         return source == uniformInfo.annotations.end() ? std::string() : source->value.string_data;
     }
 
-    void enumerateReshadeUniforms(reshadefx::effect_module module)
+    void enumerateReshadeUniforms(reshadefx::effect::effect_module module)
     {
         for (auto& uniform : module.uniforms)
         {
@@ -34,7 +34,7 @@ namespace vkPost
         }
     }
 
-    std::vector<std::shared_ptr<ReshadeUniform>> createReshadeUniforms(reshadefx::effect_module module, Config* pConfig)
+    std::vector<std::shared_ptr<ReshadeUniform>> createReshadeUniforms(reshadefx::effect::effect_module module, Config* pConfig)
     {
         std::vector<std::shared_ptr<ReshadeUniform>> uniforms;
         for (auto& uniform : module.uniforms)
@@ -98,7 +98,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    FrameTimeUniform::FrameTimeUniform(reshadefx::uniform uniformInfo)
+    FrameTimeUniform::FrameTimeUniform(reshadefx::effect::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "frametime")
@@ -122,7 +122,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    FrameCountUniform::FrameCountUniform(reshadefx::uniform uniformInfo)
+    FrameCountUniform::FrameCountUniform(reshadefx::effect::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "framecount")
@@ -142,7 +142,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    DateUniform::DateUniform(reshadefx::uniform uniformInfo)
+    DateUniform::DateUniform(reshadefx::effect::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "date")
@@ -171,7 +171,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    TimerUniform::TimerUniform(reshadefx::uniform uniformInfo)
+    TimerUniform::TimerUniform(reshadefx::effect::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "timer")
@@ -194,7 +194,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    PingPongUniform::PingPongUniform(reshadefx::uniform uniformInfo)
+    PingPongUniform::PingPongUniform(reshadefx::effect::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "pingpong")
@@ -269,7 +269,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    RandomUniform::RandomUniform(reshadefx::uniform uniformInfo)
+    RandomUniform::RandomUniform(reshadefx::effect::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "random")
@@ -301,7 +301,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    KeyUniform::KeyUniform(reshadefx::uniform uniformInfo)
+    KeyUniform::KeyUniform(reshadefx::effect::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "key")
@@ -321,7 +321,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    MouseButtonUniform::MouseButtonUniform(reshadefx::uniform uniformInfo)
+    MouseButtonUniform::MouseButtonUniform(reshadefx::effect::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "mousebutton")
@@ -341,7 +341,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    MousePointUniform::MousePointUniform(reshadefx::uniform uniformInfo)
+    MousePointUniform::MousePointUniform(reshadefx::effect::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "mousepoint")
@@ -361,7 +361,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    MouseDeltaUniform::MouseDeltaUniform(reshadefx::uniform uniformInfo)
+    MouseDeltaUniform::MouseDeltaUniform(reshadefx::effect::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "mousedelta")
@@ -381,7 +381,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    DepthUniform::DepthUniform(reshadefx::uniform uniformInfo)
+    DepthUniform::DepthUniform(reshadefx::effect::uniform uniformInfo)
     {
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (source->value.string_data != "bufready_depth")
@@ -401,7 +401,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    RuntimeUniform::RuntimeUniform(reshadefx::uniform uniformInfo)
+    RuntimeUniform::RuntimeUniform(reshadefx::effect::uniform uniformInfo)
     {
         offset = uniformInfo.offset;
         size   = uniformInfo.size;
@@ -505,7 +505,7 @@ namespace vkPost
     }
 
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
-    StaticUniform::StaticUniform(reshadefx::uniform uniformInfo, Config* pConfig)
+    StaticUniform::StaticUniform(reshadefx::effect::uniform uniformInfo, Config* pConfig)
     {
         offset = uniformInfo.offset;
         size   = uniformInfo.size;

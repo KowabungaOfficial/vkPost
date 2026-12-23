@@ -1,10 +1,14 @@
 project('vkPost', ['c', 'cpp'],
-    default_options: ['c_std=c11', 'cpp_std=c++2a', 'b_ndebug=if-release'],
+    default_options: ['c_std=c11', 'cpp_std=c++20', 'b_ndebug=if-release'],
     version: '0.7.0',
     license: 'Zlib'
 )
 
 cpp = meson.get_compiler('cpp')
+
+# The Vulkan version vkPost is tested with, in the layer manifest and reported by the layer. Loaders up to 1.3.227 only
+# load an implicit layer for applications that ask for this version or older, so it should be the newest one.
+vulkan_api_version = '1.4.372'
 
 # Define include directories for vkPost (only 'src' for now, adjust as needed)
 vkPost_include_path = include_directories('src')

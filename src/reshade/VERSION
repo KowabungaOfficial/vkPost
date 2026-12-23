@@ -1,5 +1,25 @@
-ReShade FX 6.8.0 (18deaa5)
+ReShade FX 6.9.1 (564c6c1)
+SPIR-V headers: KhronosGroup/SPIRV-Headers vulkan-sdk-1.4.370.0 (spirv.hpp, GLSL.std.450.h)
 
 Local change: effect_codegen_spirv.cpp finalize_code() returns one module with all entry points and the
 default bindings (assemble_module(nullptr, ...)), instead of an empty string. vkPost uses one descriptor set
 layout for all passes of an effect, like it did with ReShade 4.
+
+Local change: effect_parser_exp.cpp, conditional operator: "type.is_matrix() ? 1u : type.rows" instead of "? 1 :", Clang
+refuses the narrowing from int to uint32_t in the initializer list (GCC only warns).
+
+Local change: effect_codegen_spirv.cpp, _current_block_data starts out pointing to a block that is never written to the
+module instead of nullptr. Code outside of functions, such as the non-constant global initializer in
+"float c, c = -c;", crashed the compiler (a null pointer write, in 6.8 too); now the parser reports error X3011.
+
+Local change: effect_preprocessor.cpp, expand_macro() argument prescan: stops at a token that ends with the argument
+end marker (an unterminated string literal in a macro argument swallows it) and, with an error, when all input is used
+up (checked before consume(), like the argument collection in evaluate_identifier_as_macro() does: at the end consume()
+keeps returning the last token, never end_of_file). Before, shaders like "#define f(s) s" / "f(()\"" / ")" and
+"#define f(a) a" / "f(f(\"" / "))" made the preprocessor loop forever and use memory without limit (new in 6.9; 6.8
+stopped with an error before getting there).
+
+Local change: effect_preprocessor.cpp, read_file() only reads regular files and checks that ftell worked. #include of a
+named pipe blocked forever in fopen, a directory (#include "" names the including file's own directory) gave ext4's
+LONG_MAX as its size, so std::string::resize threw std::length_error, and for a device where ftell fails the size of -1
+made fread write past the end of the string (in 6.8 too).

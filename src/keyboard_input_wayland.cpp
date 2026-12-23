@@ -151,6 +151,8 @@ namespace vkPost
             xkb_context*       context  = nullptr;
             xkb_keymap*        keymap   = nullptr;
             std::set<uint32_t> pressedKeyCodes; // evdev key codes of the keys that are down
+            // keys pressed since the last poll, so that a tap shorter than a frame still counts as one press
+            std::set<uint32_t> tappedKeyCodes;
         };
 
         std::mutex      waylandMutex;
@@ -193,14 +195,20 @@ namespace vkPost
         void keyboardLeave(void*, wl_keyboard*, uint32_t, wl_surface*)
         {
             wayland.pressedKeyCodes.clear();
+            wayland.tappedKeyCodes.clear();
         }
 
         void keyboardKey(void*, wl_keyboard*, uint32_t, uint32_t, uint32_t key, uint32_t state)
         {
             if (state == WL_KEYBOARD_KEY_STATE_PRESSED)
+            {
                 wayland.pressedKeyCodes.insert(key);
+                wayland.tappedKeyCodes.insert(key);
+            }
             else
+            {
                 wayland.pressedKeyCodes.erase(key);
+            }
         }
 
         void keyboardModifiers(void*, wl_keyboard*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)
@@ -233,6 +241,7 @@ namespace vkPost
                 wl_keyboard_destroy(wayland.keyboard);
                 wayland.keyboard = nullptr;
                 wayland.pressedKeyCodes.clear();
+                wayland.tappedKeyCodes.clear();
             }
         }
 
@@ -347,6 +356,7 @@ namespace vkPost
         {
             return false;
         }
+        wayland.tappedKeyCodes.clear();
         readEvents();
         return true;
     }
@@ -358,14 +368,24 @@ namespace vkPost
         {
             return false;
         }
-        for (uint32_t keyCode : wayland.pressedKeyCodes)
-        {
+        auto matches = [keySym](uint32_t keyCode) {
             // compare with the symbol of the first shift level, so that e.g. F12 still matches while Shift is held
             const xkb_keysym_t* syms  = nullptr;
             int                 count = xkb_keymap_key_get_syms_by_level(wayland.keymap, keyCode + 8, 0, 0, &syms);
             for (int i = 0; i < count; i++)
             {
                 if (syms[i] == keySym)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+        for (const std::set<uint32_t>* keyCodes : {&wayland.pressedKeyCodes, &wayland.tappedKeyCodes})
+        {
+            for (uint32_t keyCode : *keyCodes)
+            {
+                if (matches(keyCode))
                 {
                     return true;
                 }

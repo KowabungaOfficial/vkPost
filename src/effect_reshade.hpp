@@ -78,7 +78,7 @@ namespace vkPost
         std::vector<VkSampler>                samplers;
         Config*                               pConfig;
         std::string                           effectName;
-        reshadefx::effect_module                     module;
+        reshadefx::effect::effect_module                     module;
         std::vector<uint32_t>                        spirvCode;
         VkColorSpaceKHR                              colorSpace;
         std::vector<VkDeviceMemory>           textureMemory;
@@ -105,11 +105,11 @@ namespace vkPost
 
         void          createReshadeModule();
         std::string   findTextureFile(const std::string& name);
-        VkFormat      convertReshadeFormat(reshadefx::texture_format texFormat);
-        VkCompareOp   convertReshadeCompareOp(reshadefx::stencil_func compareOp);
-        VkStencilOp   convertReshadeStencilOp(reshadefx::stencil_op stencilOp);
-        VkBlendOp     convertReshadeBlendOp(reshadefx::blend_op blendOp);
-        VkBlendFactor convertReshadeBlendFactor(reshadefx::blend_factor blendFactor);
+        VkFormat      convertReshadeFormat(reshadefx::effect::texture_format texFormat);
+        VkCompareOp   convertReshadeCompareOp(reshadefx::effect::stencil_func compareOp);
+        VkStencilOp   convertReshadeStencilOp(reshadefx::effect::stencil_op stencilOp);
+        VkBlendOp     convertReshadeBlendOp(reshadefx::effect::blend_op blendOp);
+        VkBlendFactor convertReshadeBlendFactor(reshadefx::effect::blend_factor blendFactor);
     };
 } // namespace vkPost
 

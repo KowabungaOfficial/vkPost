@@ -1,4 +1,4 @@
-# ReShade FX compiler, from https://github.com/crosire/reshade (v6.8.0, source/effect_*), BSD-3-Clause
+# ReShade FX compiler, from https://github.com/crosire/reshade (v6.9.1, source/effect_*), BSD-3-Clause
 reshade_src = [
     'effect_codegen_spirv.cpp',
     'effect_expression.cpp',
@@ -10,6 +10,9 @@ reshade_src = [
 ]
 
 cpp_args_reshade = cpp.get_supported_arguments(['-Wno-unknown-pragmas', '-Wno-range-loop-construct'])
+# The compiler's asserts are internal checks for ReShade's own debug builds. In a debug build of vkPost a shader that
+# trips one would abort the game, so they are always off, like in the ReShade releases.
+cpp_args_reshade += '-DNDEBUG'
 
 reshade_lib = static_library('reshade', reshade_src,
     include_directories: [vkPost_include_path, include_directories('.')],
