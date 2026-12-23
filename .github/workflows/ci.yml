@@ -69,6 +69,9 @@ jobs:
           fetch /tmp/shaders/FXShaders https://github.com/luluco250/FXShaders 76365e35c48e30170985ca371e67d8daf8eb9a98
           fetch /tmp/shaders/AstrayFX https://github.com/BlueSkyDefender/AstrayFX 59bae8b33e34f37a8e521e666864085ccbf08535
 
+      - name: Stress tests
+        run: tests/run-stress-tests.sh build
+
       - name: Runtime tests
         env:
           RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX
@@ -80,6 +83,69 @@ jobs:
         with:
           name: runtime-test-logs
           path: /tmp/vkpost-runtime-*/
+          if-no-files-found: ignore
+
+  sanitizers:
+    name: Tests with AddressSanitizer and UndefinedBehaviorSanitizer, fuzzing
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
+            libwayland-dev libxkbcommon-dev clang libclang-rt-18-dev \
+            mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
+            xvfb xdotool x11-utils imagemagick locales sway wtype grim
+          sudo locale-gen de_DE.UTF-8
+
+      - name: Build
+        run: |
+          meson setup --buildtype=debug -Db_sanitize=address,undefined -Db_lundef=false -Dtests=true build
+          ninja -C build
+
+      - name: Unit tests
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: meson test -C build --print-errorlogs
+
+      - name: Stress tests
+        run: tests/run-stress-tests.sh build
+
+      - name: Runtime tests
+        run: |
+          # vkcube isn't built with the sanitizers, their runtimes have to be loaded first
+          mkdir -p /tmp/sanitizer-bin
+          preload="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)"
+          for cube in vkcube vkcube-wayland; do
+            printf '#!/bin/sh\nexport LD_PRELOAD="%s"\nexport ASAN_OPTIONS=detect_leaks=0:halt_on_error=1\nexport UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1\nexec /usr/bin/%s "$@"\n' \
+              "$preload" "$cube" >/tmp/sanitizer-bin/$cube
+            chmod +x /tmp/sanitizer-bin/$cube
+          done
+          PATH="/tmp/sanitizer-bin:$PATH" tests/run-runtime-tests.sh build
+
+      - name: Fuzz the config, LUT and key parsers
+        run: |
+          clang++ -g -O1 -std=c++20 -fsanitize=fuzzer,address,undefined -Isrc -Ibuild/src tests/fuzz/fuzz_parsers.cpp \
+            src/app_info.cpp src/config.cpp src/logger.cpp src/lut_cube.cpp src/keyboard_input.cpp src/keyboard_input_x11.cpp \
+            -lX11 -o fuzz_parsers
+          mkdir -p corpus
+          cp config/vkPost.conf corpus/
+          printf 'effects=cas\n[a]\neffects=smaa\n[b]\ncasSharpness=1\n' >corpus/presets.conf
+          printf 'LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n' >corpus/lut.cube
+          ./fuzz_parsers -max_total_time=120 -timeout=10 -rss_limit_mb=2048 corpus
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sanitizer-test-logs
+          path: |
+            /tmp/vkpost-runtime-*/
+            crash-*
           if-no-files-found: ignore
 
   build-32bit:

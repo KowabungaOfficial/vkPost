@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### New
+- Presets: `[name]` sections in the config are sets of options to switch between in game with `presetKey`; `preset = name` picks the one to start with. The active preset survives reloads
+- Per-game configs: `~/.config/vkPost/apps/<game>.conf` (or `/etc/vkPost/apps/`) overrides options of the main config for one game. The name is the executable's, for Proton and Wine games the Windows executable without `.exe` (`Cyberpunk2077`); `VKPOST_LOG_LEVEL=info` prints it, `VKPOST_APP_NAME` overrides it. Reloaded when saved, picked up when created while the game runs
+- Screenshots: `screenshotKey` saves the frame with the effects as a PNG (default `~/Pictures/vkPost`, `screenshotDir` changes it), `screenshotOriginal = on` also saves it without effects. Written on a separate thread; 10-bit, HDR10 and scRGB swapchains are supported. `screenshotAtFrame` takes screenshots at given frames, for scripts
+- Before/after view: `splitKey` shows the frame without effects left of a line and with effects right of it (`splitPosition`, `splitViewOnLaunch`)
+- `toggleMode = hold`: the toggle key switches the effects only while it is held
+- On-screen messages for effects on/off, preset changes, reloads, screenshots and effects that failed to load, also at startup (`osd`, `osdDuration`, `osdPosition`, `osdScale`, `osdOnLaunch`)
+- `bypassApps = a:b` and `bypass = on` (per game) keep vkPost completely out of the way of programs, for `ENABLE_VKPOST=1` set globally
+- Headless stress tests (`tests/run-stress-tests.sh`): swapchain recreation at odd sizes, several swapchains per present, several threads, config rewrites while presenting, every surface format, messages/split view/screenshots on every frame; a libFuzzer harness for the config, `.cube` and key name parsers. CI runs the unit, stress and runtime tests with AddressSanitizer and UndefinedBehaviorSanitizer too
+
+### Fixed
+- Use-after-free when a game destroyed its Vulkan device or instance (inherited from vkBasalt): the layer read the handle after the driver had freed it
+- Devices created with `VkPhysicalDeviceFeatures2` (DXVK, VKD3D-Proton and most engines) got `pEnabledFeatures` set as well, which is invalid; `shaderImageGatherExtended` was also forced on for devices that don't support it, which made device creation fail there
+- ReShade passes used clear values from a stack array that no longer existed, so the depth/stencil clear value was garbage (inherited from vkBasalt)
+- ReShade uniforms (timer, frame count, random, keys, ...) were written while the GPU could still read them for the previous frame; every swapchain image has its own uniform buffer now
+- The `date` uniform used the thread-unsafe `localtime`
+
 ## 0.6.2
 
 ### New

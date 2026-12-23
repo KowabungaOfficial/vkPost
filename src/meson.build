@@ -4,6 +4,7 @@ subdir('reshade')
 vkPost_src = [
     'buffer.cpp',
     'command_buffer.cpp',
+    'app_info.cpp',
     'config.cpp',
     'descriptor_set.cpp',
     'effect_cas.cpp',
@@ -28,13 +29,17 @@ vkPost_src = [
     'logical_swapchain.cpp',
     'lut_cube.cpp',
     'memory.cpp',
+    'overlay.cpp',
+    'pixels.cpp',
     'post.cpp',
     'renderpass.cpp',
     'reshade_uniforms.cpp',
     'sampler.cpp',
+    'screenshot.cpp',
     'shader.cpp',
     'stb_image.c',
     'stb_image_resize.c',
+    'stb_image_write.c',
     'util.cpp',
     'vkdispatch.cpp',
 ]
@@ -67,6 +72,7 @@ endif
 conf_paths = configuration_data()
 conf_paths.set_quoted('SYSCONFDIR', join_paths(get_option('prefix'), get_option('sysconfdir')))
 conf_paths.set_quoted('DATADIR', join_paths(get_option('prefix'), get_option('datadir')))
+conf_paths.set_quoted('VKPOST_VERSION', meson.project_version())
 
 configure_file(output: 'config_paths.hpp',
                configuration : conf_paths)

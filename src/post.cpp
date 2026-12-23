@@ -13,7 +13,9 @@
 #include <stdexcept>
 
 #include "util.hpp"
+#include "app_info.hpp"
 #include "keyboard_input.hpp"
+#include "screenshot.hpp"
 #if VKPOST_WAYLAND
 #include "keyboard_input_wayland.hpp"
 #endif
@@ -34,6 +36,7 @@
 #include "renderpass.hpp"
 #include "format.hpp"
 #include "logger.hpp"
+#include "config_paths.hpp"
 
 #include "effect.hpp"
 #include "effect_fxaa.hpp"
@@ -80,34 +83,169 @@ namespace vkPost
     using scoped_lock = std::lock_guard<std::mutex>;
 #endif
 
-    // State for runtime control: effect toggle, reload key and reloading when the config file changes
+    // depth capture is off and nothing is intercepted but what a layer needs, when the app is excluded in the config
+    bool bypassEnabled = false;
+
+    uint64_t nowNs();
+
+    // A key binding with edge detection: pressed() is true once per key press
+    struct KeyAction
+    {
+        KeyBinding binding;
+        bool       held = false;
+
+        void set(const std::string& keys)
+        {
+            binding = parseKeyBinding(keys);
+        }
+
+        // updates the state, returns true on the frame the key goes down
+        bool pressed(const KeyboardState& keyboard)
+        {
+            bool down    = binding.valid() && keyboard.isPressed(binding);
+            bool pressed = down && !held;
+            held         = down;
+            return pressed;
+        }
+    };
+
+    // State for runtime control: keys, presets, on-screen messages and reloading when the config file changes
     struct RuntimeControl
     {
         bool          initialized    = false;
         bool          effectsEnabled = true;
+        bool          holdToToggle        = false; // effects are toggled only while the toggle key is held
         bool          autoReload     = true;
+        bool          splitView           = false;
+        bool          screenshotRequested = false;
         KeyboardState keyboard;
-        KeyBinding    toggleKey;
-        KeyBinding    reloadKey;
-        bool          toggleHeld        = false;
-        bool          reloadHeld        = false;
+        KeyAction     toggleKey;
+        KeyAction     reloadKey;
+        KeyAction     presetKey;
+        KeyAction     screenshotKey;
+        KeyAction     splitKey;
         uint64_t      lastConfigCheckNs = 0;
+
+        // on-screen messages
+        bool        osdEnabled    = true;
+        uint64_t    osdDurationNs = 2500000000;
+        std::string osdPosition   = "top-left";
+        uint32_t    osdScale      = 0;
+        std::string message;
+        uint64_t    messageUntilNs = 0;
+
+        bool                  screenshotOriginal = false;
+        std::string           screenshotDir;
+        float                 splitPosition = 0.5f;
+        uint64_t              frameCount    = 0;
+        std::vector<uint64_t> screenshotFrames; // automatic screenshots, e.g. for comparing presets in scripts
 
         void applyConfig(Config* config)
         {
-            toggleKey  = parseKeyBinding(config->getOption<std::string>("toggleKey", "Home"));
-            reloadKey  = parseKeyBinding(config->getOption<std::string>("reloadKey", ""));
-            autoReload = config->getOption<bool>("reloadOnConfigChange", true);
+            toggleKey.set(config->getOption<std::string>("toggleKey", "Home"));
+            reloadKey.set(config->getOption<std::string>("reloadKey", ""));
+            presetKey.set(config->getOption<std::string>("presetKey", ""));
+            screenshotKey.set(config->getOption<std::string>("screenshotKey", ""));
+            splitKey.set(config->getOption<std::string>("splitKey", ""));
+            autoReload   = config->getOption<bool>("reloadOnConfigChange", true);
+            holdToToggle = toLowerCopy(config->getOption<std::string>("toggleMode", "press")) == "hold";
+
+            osdEnabled    = config->getOption<bool>("osd", true);
+            osdDurationNs = uint64_t(std::clamp(config->getOption<float>("osdDuration", 2.5f), 0.1f, 60.0f) * 1e9);
+            osdPosition   = toLowerCopy(config->getOption<std::string>("osdPosition", "top-left"));
+            osdScale      = uint32_t(std::clamp(config->getOption<int32_t>("osdScale", 0), 0, 16));
+
+            screenshotOriginal = config->getOption<bool>("screenshotOriginal", false);
+            screenshotDir      = config->getOption<std::string>("screenshotDir", "");
+            if (screenshotDir.empty())
+            {
+                screenshotDir = getDefaultScreenshotDirectory();
+            }
+            else if (screenshotDir[0] == '~')
+            {
+                const char* home = std::getenv("HOME");
+                screenshotDir    = std::string(home ? home : "") + screenshotDir.substr(1);
+            }
+            splitPosition = std::clamp(config->getOption<float>("splitPosition", 0.5f), 0.0f, 1.0f);
+
+            screenshotFrames.clear();
+            for (const auto& frame : config->getOption<std::vector<std::string>>("screenshotAtFrame", {}))
+            {
+                try
+                {
+                    screenshotFrames.push_back(std::stoull(frame));
+                }
+                catch (...)
+                {
+                    Logger::warn("invalid frame number in screenshotAtFrame: " + frame);
+                }
+            }
+        }
+
+        // effects shown this frame: in hold mode holding the toggle key flips the state
+        bool effectsActive() const
+        {
+            return holdToToggle && toggleKey.held ? !effectsEnabled : effectsEnabled;
+        }
+
+        static std::string toLowerCopy(std::string text)
+        {
+            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+            return text;
         }
     };
     RuntimeControl control;
+
+    // Shows a message on screen (if enabled) and logs it
+    void notify(const std::string& text, bool error = false)
+    {
+        if (error)
+            Logger::err(text);
+        else
+            Logger::info(text);
+        control.message        = text;
+        control.messageUntilNs = nowNs() + control.osdDurationNs * (error ? 2 : 1);
+    }
+
+    std::string effectList(const std::vector<std::string>& names)
+    {
+        if (names.empty())
+            return "no effects";
+        std::string list;
+        for (const auto& name : names)
+        {
+            list += (list.empty() ? "" : ", ") + name;
+        }
+        return list;
+    }
 
     void initConfig()
     {
         static std::once_flag configOnce;
         std::call_once(configOnce, []() {
-            pConfig             = std::make_shared<Config>();
-            depthCaptureEnabled = pConfig->getOption<bool>("depthCapture", false);
+            pConfig = std::make_shared<Config>();
+            Logger::info("application: " + pConfig->getAppName());
+
+            bypassEnabled = pConfig->getOption<bool>("bypass", false);
+            for (const auto& app : pConfig->getOption<std::vector<std::string>>("bypassApps", {}))
+            {
+                if (RuntimeControl::toLowerCopy(app) == RuntimeControl::toLowerCopy(pConfig->getAppName()))
+                {
+                    bypassEnabled = true;
+                }
+            }
+            if (bypassEnabled)
+            {
+                Logger::info("vkPost is bypassed for " + pConfig->getAppName() + " (bypass/bypassApps in the config)");
+            }
+
+            depthCaptureEnabled = !bypassEnabled && pConfig->getOption<bool>("depthCapture", false);
+
+            std::string preset = pConfig->getOption<std::string>("preset", "");
+            if (!preset.empty() && !pConfig->setActivePreset(preset))
+            {
+                Logger::warn("preset " + preset + " is not defined in the config");
+            }
         });
     }
 
@@ -226,6 +364,7 @@ namespace vkPost
     void buildEffectChain(LogicalSwapchain* pLogicalSwapchain)
     {
         LogicalDevice* pLogicalDevice = pLogicalSwapchain->pLogicalDevice;
+        pLogicalSwapchain->effectErrors.clear();
         const uint32_t imageCount     = pLogicalSwapchain->imageCount;
 
         std::vector<std::string> effectStrings = getConfiguredEffects();
@@ -271,6 +410,7 @@ namespace vkPost
             catch (const std::exception& e)
             {
                 Logger::err("effect \"" + effectStrings[i] + "\" could not be loaded and is skipped: " + e.what());
+                pLogicalSwapchain->effectErrors.push_back(effectStrings[i] + ": " + e.what());
                 effect = std::make_shared<TransferEffect>(
                     pLogicalDevice, pLogicalSwapchain->format, pLogicalSwapchain->imageExtent, inputImages, outputImages, pConfig.get());
             }
@@ -295,15 +435,12 @@ namespace vkPost
         recordEffectCommandBuffers(pLogicalSwapchain);
     }
 
-    // Re-reads the config and rebuilds the effects of every swapchain.
+    // Rebuilds the effects of every swapchain, after the config was read again or another preset was chosen.
     // Called from vkQueuePresentKHR, presentQueue is the queue the application presents on and is safe to use here.
-    void reloadConfig(LogicalDevice* pPresentDevice, VkQueue presentQueue)
+    // Returns the effects that failed to load.
+    std::vector<std::string> rebuildEffectChains(LogicalDevice* pPresentDevice, VkQueue presentQueue, std::vector<std::string>& effectNames)
     {
-        auto start = std::chrono::steady_clock::now();
-
-        pConfig->reload();
-        control.applyConfig(pConfig.get());
-
+        std::vector<std::string> errors;
         for (auto& it : swapchainMap)
         {
             LogicalSwapchain* pLogicalSwapchain = it.second.get();
@@ -326,10 +463,68 @@ namespace vkPost
             buildEffectChain(pLogicalSwapchain);
 
             pLogicalDevice->uploadQueue = pLogicalDevice->queue;
+
+            effectNames = pLogicalSwapchain->effectNames;
+            for (const auto& error : pLogicalSwapchain->effectErrors)
+            {
+                if (std::find(errors.begin(), errors.end(), error) == errors.end())
+                    errors.push_back(error);
+            }
         }
+        return errors;
+    }
+
+    // a short on-screen summary: the effects in use, and what failed
+    std::string chainSummary(const std::string& prefix, const std::vector<std::string>& names, const std::vector<std::string>& errors)
+    {
+        std::string text = prefix + effectList(names);
+        for (const auto& error : errors)
+        {
+            text += "\nfailed: " + error;
+        }
+        return text;
+    }
+
+    // Re-reads the config and rebuilds the effects of every swapchain.
+    void reloadConfig(LogicalDevice* pPresentDevice, VkQueue presentQueue)
+    {
+        auto start = std::chrono::steady_clock::now();
+
+        pConfig->reload();
+        control.applyConfig(pConfig.get());
+
+        std::vector<std::string> names  = getConfiguredEffects();
+        std::vector<std::string> errors = rebuildEffectChains(pPresentDevice, presentQueue, names);
 
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         Logger::info("config reloaded in " + std::to_string(ms) + " ms");
+        std::string preset = pConfig->getActivePreset().empty() ? "" : " [" + pConfig->getActivePreset() + "]";
+        notify(chainSummary("config reloaded" + preset + ": ", names, errors), !errors.empty());
+    }
+
+    // Switches to the next preset ([sections] of the config), after the last one back to the settings outside of them
+    void nextPreset(LogicalDevice* pPresentDevice, VkQueue presentQueue)
+    {
+        const auto& presets = pConfig->getPresetNames();
+        if (presets.empty())
+        {
+            notify("no presets: add [name] sections to the config");
+            return;
+        }
+
+        std::string current = pConfig->getActivePreset();
+        auto        it      = std::find(presets.begin(), presets.end(), current);
+        std::string next    = current.empty() ? presets.front() : (it == presets.end() || it + 1 == presets.end() ? "" : *(it + 1));
+        pConfig->setActivePreset(next);
+        control.applyConfig(pConfig.get());
+
+        auto                     start  = std::chrono::steady_clock::now();
+        std::vector<std::string> names  = getConfiguredEffects();
+        std::vector<std::string> errors = rebuildEffectChains(pPresentDevice, presentQueue, names);
+        auto                     ms     = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        Logger::info("preset switched in " + std::to_string(ms) + " ms");
+
+        notify(chainSummary("preset " + (next.empty() ? std::string("default") : next) + ": ", names, errors), !errors.empty());
     }
 
     VkResult VKAPI_CALL vkPost_CreateInstance(const VkInstanceCreateInfo*  pCreateInfo,
@@ -411,13 +606,15 @@ namespace vkPost
 
         Logger::trace("vkDestroyInstance");
 
-        InstanceDispatch dispatchTable = instanceDispatchMap[GetKey(instance)];
+        // the key lives inside the instance object, read it before the instance is freed
+        void*            key           = GetKey(instance);
+        InstanceDispatch dispatchTable = instanceDispatchMap[key];
 
         dispatchTable.DestroyInstance(instance, pAllocator);
 
-        instanceDispatchMap.erase(GetKey(instance));
-        instanceMap.erase(GetKey(instance));
-        instanceVersionMap.erase(GetKey(instance));
+        instanceDispatchMap.erase(key);
+        instanceMap.erase(key);
+        instanceVersionMap.erase(key);
     }
 
     VkResult VKAPI_CALL vkPost_CreateDevice(VkPhysicalDevice             physicalDevice,
@@ -450,6 +647,27 @@ namespace vkPost
         PFN_vkCreateDevice createFunc = (PFN_vkCreateDevice) gipa(VK_NULL_HANDLE, "vkCreateDevice");
 
         InstanceDispatch& vki = instanceDispatchMap[GetKey(physicalDevice)];
+
+        if (bypassEnabled)
+        {
+            // don't change anything about the device, only keep what vkGetDeviceProcAddr and vkDestroyDevice need
+            VkResult ret = createFunc(physicalDevice, pCreateInfo, pAllocator, pDevice);
+            if (ret != VK_SUCCESS)
+                return ret;
+            std::shared_ptr<LogicalDevice> pLogicalDevice(new LogicalDevice());
+            pLogicalDevice->vki                   = vki;
+            pLogicalDevice->device                = *pDevice;
+            pLogicalDevice->physicalDevice        = physicalDevice;
+            pLogicalDevice->instance              = instanceMap[GetKey(physicalDevice)];
+            pLogicalDevice->queue                 = VK_NULL_HANDLE;
+            pLogicalDevice->uploadQueue           = VK_NULL_HANDLE;
+            pLogicalDevice->queueFamilyIndex      = 0;
+            pLogicalDevice->commandPool           = VK_NULL_HANDLE;
+            pLogicalDevice->supportsMutableFormat = false;
+            fillDispatchTableDevice(*pDevice, gdpa, &pLogicalDevice->vkd);
+            deviceMap[GetKey(*pDevice)] = pLogicalDevice;
+            return VK_SUCCESS;
+        }
 
         // check and activate extentions
         uint32_t extensionCount = 0;
@@ -499,16 +717,56 @@ namespace vkPost
         modifiedCreateInfo.ppEnabledExtensionNames = enabledExtensionNames.data();
         modifiedCreateInfo.enabledExtensionCount   = enabledExtensionNames.size();
 
-        // Active needed Features
-        VkPhysicalDeviceFeatures deviceFeatures = {};
-        if (modifiedCreateInfo.pEnabledFeatures)
+        // shaderImageGatherExtended is used by some ReShade shaders. Enable it if the device has it, either in pEnabledFeatures
+        // or, when the application uses VkPhysicalDeviceFeatures2 (DXVK, VKD3D-Proton, most engines), in that structure:
+        // pEnabledFeatures must stay NULL then.
+        VkPhysicalDeviceFeatures supportedFeatures = {};
+        vki.GetPhysicalDeviceFeatures(physicalDevice, &supportedFeatures);
+
+        VkPhysicalDeviceFeatures2* appFeatures2 = nullptr;
+        for (auto pNext = (const VkBaseInStructure*) pCreateInfo->pNext; pNext; pNext = pNext->pNext)
         {
-            deviceFeatures = *(modifiedCreateInfo.pEnabledFeatures);
+            if (pNext->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2)
+            {
+                appFeatures2 = (VkPhysicalDeviceFeatures2*) pNext;
+            }
         }
-        deviceFeatures.shaderImageGatherExtended = VK_TRUE;
-        modifiedCreateInfo.pEnabledFeatures      = &deviceFeatures;
+
+        VkPhysicalDeviceFeatures deviceFeatures      = {};
+        bool                     restoreAppFeatures2 = false;
+        if (supportedFeatures.shaderImageGatherExtended)
+        {
+            if (appFeatures2)
+            {
+                // The chain is the application's, it can't be copied without knowing every structure in it. Set the feature
+                // for the duration of the call and restore the application's value afterwards.
+                if (!appFeatures2->features.shaderImageGatherExtended)
+                {
+                    appFeatures2->features.shaderImageGatherExtended = VK_TRUE;
+                    restoreAppFeatures2                              = true;
+                }
+            }
+            else
+            {
+                if (modifiedCreateInfo.pEnabledFeatures)
+                {
+                    deviceFeatures = *(modifiedCreateInfo.pEnabledFeatures);
+                }
+                deviceFeatures.shaderImageGatherExtended = VK_TRUE;
+                modifiedCreateInfo.pEnabledFeatures      = &deviceFeatures;
+            }
+        }
+        else
+        {
+            Logger::debug("device does not support shaderImageGatherExtended");
+        }
 
         VkResult ret = createFunc(physicalDevice, &modifiedCreateInfo, pAllocator, pDevice);
+
+        if (restoreAppFeatures2)
+        {
+            appFeatures2->features.shaderImageGatherExtended = VK_FALSE;
+        }
 
         if (ret != VK_SUCCESS)
             return ret;
@@ -590,7 +848,9 @@ namespace vkPost
 
         Logger::trace("vkDestroyDevice");
 
-        LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
+        // the key lives inside the device object, read it before the device is freed
+        void*          deviceKey      = GetKey(device);
+        LogicalDevice* pLogicalDevice = findDevice(deviceKey);
         if (!pLogicalDevice)
             return;
 
@@ -622,7 +882,7 @@ namespace vkPost
 
         pLogicalDevice->vkd.DestroyDevice(device, pAllocator);
 
-        deviceMap.erase(GetKey(device));
+        deviceMap.erase(deviceKey);
     }
 
     VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateSwapchainKHR(VkDevice                        device,
@@ -698,6 +958,20 @@ namespace vkPost
 
         modifiedCreateInfo.imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
+        // screenshots copy from the swapchain images, if the surface allows it
+        bool canReadBack = false;
+        if (pLogicalDevice->vki.GetPhysicalDeviceSurfaceCapabilitiesKHR)
+        {
+            VkSurfaceCapabilitiesKHR capabilities = {};
+            if (pLogicalDevice->vki.GetPhysicalDeviceSurfaceCapabilitiesKHR(pLogicalDevice->physicalDevice, pCreateInfo->surface, &capabilities)
+                    == VK_SUCCESS
+                && (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
+            {
+                modifiedCreateInfo.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+                canReadBack = true;
+            }
+        }
+
         Logger::debug("format " + std::to_string(modifiedCreateInfo.imageFormat));
 
         VkResult result = pLogicalDevice->vkd.CreateSwapchainKHR(device, &modifiedCreateInfo, pAllocator, pSwapchain);
@@ -722,6 +996,7 @@ namespace vkPost
         pLogicalSwapchain->imageExtent                               = modifiedCreateInfo.imageExtent;
         pLogicalSwapchain->format                                    = modifiedCreateInfo.imageFormat;
         pLogicalSwapchain->mutableFormat                             = useMutableFormat;
+        pLogicalSwapchain->canReadBack                               = canReadBack;
         pLogicalSwapchain->imageCount                                = 0;
 
         swapchainMap[*pSwapchain] = pLogicalSwapchain;
@@ -787,6 +1062,13 @@ namespace vkPost
                             VK_FORMAT_UNDEFINED,
                             pLogicalSwapchain->commandBuffersNoEffect);
 
+        pLogicalSwapchain->overlay = std::make_unique<SwapchainOverlay>(pLogicalSwapchain, pLogicalSwapchain->canReadBack);
+        if (!pLogicalSwapchain->overlay->supportsText())
+        {
+            Logger::info("on-screen messages, the before/after view and screenshots are not supported for swapchain format "
+                         + std::to_string(pLogicalSwapchain->format));
+        }
+
         Logger::trace("vkGetSwapchainImagesKHR done");
 
         *pCount = std::min<uint32_t>(*pCount, pLogicalSwapchain->imageCount);
@@ -794,35 +1076,68 @@ namespace vkPost
         return *pCount < pLogicalSwapchain->imageCount ? VK_INCOMPLETE : VK_SUCCESS;
     }
 
-    // Toggle key, reload key and reload on config change. Runs at the start of every present.
+    // Keys, presets, reload on config change and screenshot results. Runs at the start of every present.
     void handleRuntimeControl(LogicalDevice* pLogicalDevice, VkQueue queue)
     {
         if (!control.initialized)
         {
             control.initialized    = true;
             control.effectsEnabled = pConfig->getOption<bool>("enableOnLaunch", true);
+            control.splitView      = pConfig->getOption<bool>("splitViewOnLaunch", false);
             control.applyConfig(pConfig.get());
             control.lastConfigCheckNs = nowNs();
+
+            // effects that failed to load at startup are the most common "vkPost does nothing" problem: say so on screen
+            std::vector<std::string> errors;
+            for (auto& it : swapchainMap)
+            {
+                for (const auto& error : it.second->effectErrors)
+                {
+                    if (std::find(errors.begin(), errors.end(), error) == errors.end())
+                        errors.push_back(error);
+                }
+            }
+            if (!errors.empty())
+            {
+                std::string text = "vkPost: some effects could not be loaded";
+                for (const auto& error : errors)
+                    text += "\nfailed: " + error;
+                notify(text, true);
+            }
+            else if (pConfig->getOption<bool>("osdOnLaunch", false))
+            {
+                notify("vkPost " VKPOST_VERSION ": " + effectList(getConfiguredEffects()));
+            }
         }
 
         control.keyboard.update();
 
-        bool toggleDown = control.keyboard.isPressed(control.toggleKey);
-        if (toggleDown && !control.toggleHeld)
+        if (control.toggleKey.pressed(control.keyboard) && !control.holdToToggle)
         {
             control.effectsEnabled = !control.effectsEnabled;
-            Logger::info(control.effectsEnabled ? "effects enabled" : "effects disabled");
+            notify(control.effectsEnabled ? "effects on" : "effects off");
         }
-        control.toggleHeld = toggleDown;
 
-        bool reloadDown = control.keyboard.isPressed(control.reloadKey);
-        bool reload     = reloadDown && !control.reloadHeld;
-        control.reloadHeld = reloadDown;
+        if (control.splitKey.pressed(control.keyboard))
+        {
+            control.splitView = !control.splitView;
+            notify(control.splitView ? "before/after view on" : "before/after view off");
+        }
+
+        control.frameCount++;
+        if (control.screenshotKey.pressed(control.keyboard)
+            || std::find(control.screenshotFrames.begin(), control.screenshotFrames.end(), control.frameCount) != control.screenshotFrames.end())
+        {
+            control.screenshotRequested = true;
+        }
+
+        bool preset = control.presetKey.pressed(control.keyboard);
+        bool reload = control.reloadKey.pressed(control.keyboard);
 
         if (!reload && control.autoReload)
         {
             uint64_t now = nowNs();
-            // checking the file costs a stat() call, twice a second is plenty
+            // checking the files costs a few stat() calls, twice a second is plenty
             if (now - control.lastConfigCheckNs > 500000000)
             {
                 control.lastConfigCheckNs = now;
@@ -837,6 +1152,15 @@ namespace vkPost
         if (reload)
         {
             reloadConfig(pLogicalDevice, queue);
+        }
+        else if (preset)
+        {
+            nextPreset(pLogicalDevice, queue);
+        }
+
+        for (const auto& result : ScreenshotWriter::takeResults())
+        {
+            notify(result, result.rfind("screenshot saved", 0) != 0);
         }
     }
 
@@ -879,15 +1203,11 @@ namespace vkPost
         std::vector<VkCommandBuffer> commandBuffers;
         std::vector<VkSemaphore>     presentSemaphores;
         std::vector<VkFence>         fences;
+        LogicalSwapchain*            screenshotSwapchain = nullptr;
         for (size_t i = 0; i < logicalSwapchains.size(); i++)
         {
             LogicalSwapchain* pLogicalSwapchain = logicalSwapchains[i];
             uint32_t          index             = imageIndices[i];
-
-            for (auto& effect : pLogicalSwapchain->effects)
-            {
-                effect->updateEffect();
-            }
 
             // usually already signaled: the presentation engine released the image, so our last submission for it is done
             if (pLogicalSwapchain->fenceSubmitted[index])
@@ -896,13 +1216,57 @@ namespace vkPost
                     pLogicalDevice->vkd.WaitForFences(pLogicalDevice->device, 1, &pLogicalSwapchain->fences[index], VK_TRUE, UINT64_MAX);
                 ASSERT_VULKAN(result);
             }
+
+            // only now the per-image data (e.g. ReShade uniforms) of this image index isn't read by the GPU anymore
+            for (auto& effect : pLogicalSwapchain->effects)
+            {
+                effect->updateEffect(index);
+            }
             pLogicalDevice->vkd.ResetFences(pLogicalDevice->device, 1, &pLogicalSwapchain->fences[index]);
             pLogicalSwapchain->fenceSubmitted[index] = true;
 
-            commandBuffers.push_back(control.effectsEnabled ? pLogicalSwapchain->commandBuffersEffect[index]
-                                                            : pLogicalSwapchain->commandBuffersNoEffect[index]);
+            const bool effectsActive = control.effectsActive();
+            commandBuffers.push_back(effectsActive ? pLogicalSwapchain->commandBuffersEffect[index]
+                                                   : pLogicalSwapchain->commandBuffersNoEffect[index]);
             presentSemaphores.push_back(pLogicalSwapchain->semaphores[index]);
             fences.push_back(pLogicalSwapchain->fences[index]);
+
+            // messages, before/after view and screenshots, after the effects
+            if (pLogicalSwapchain->overlay)
+            {
+                OverlayFrame frame;
+                if (control.osdEnabled && control.messageUntilNs > nowNs())
+                {
+                    frame.message = control.message;
+                }
+                frame.position = control.osdPosition;
+                frame.scale    = control.osdScale;
+                frame.split    = control.splitView && effectsActive;
+                frame.splitAt  = control.splitPosition;
+                if (control.screenshotRequested && !screenshotSwapchain)
+                {
+                    if (pLogicalSwapchain->overlay->supportsScreenshots())
+                    {
+                        frame.screenshot         = true;
+                        frame.screenshotOriginal = control.screenshotOriginal;
+                        screenshotSwapchain      = pLogicalSwapchain;
+                    }
+                    else
+                    {
+                        notify("screenshots are not supported for this swapchain", true);
+                    }
+                    control.screenshotRequested = false;
+                }
+                VkCommandBuffer overlayCommands = pLogicalSwapchain->overlay->record(index, frame);
+                if (overlayCommands != VK_NULL_HANDLE)
+                {
+                    commandBuffers.push_back(overlayCommands);
+                }
+                else if (screenshotSwapchain == pLogicalSwapchain)
+                {
+                    screenshotSwapchain = nullptr; // couldn't be recorded, e.g. out of memory
+                }
+            }
         }
 
         // One batch for all swapchains: all of them have to wait for the application's semaphores
@@ -933,6 +1297,31 @@ namespace vkPost
                 logicalSwapchains[i]->fenceSubmitted[imageIndices[i]] = false;
             }
             return vr;
+        }
+
+        if (screenshotSwapchain)
+        {
+            // the copy is in this submission: wait for it (one frame of delay, only when a screenshot is taken)
+            // and write the PNG on another thread
+            vr = pLogicalDevice->vkd.WaitForFences(pLogicalDevice->device, 1, &fences[0], VK_TRUE, UINT64_MAX);
+            std::vector<uint8_t> processed, original;
+            if (vr == VK_SUCCESS && screenshotSwapchain->overlay->readScreenshot(processed, control.screenshotOriginal ? &original : nullptr))
+            {
+                const VkExtent2D  extent     = screenshotSwapchain->imageExtent;
+                const VkFormat    format     = screenshotSwapchain->format;
+                const auto        colorSpace = screenshotSwapchain->swapchainCreateInfo.imageColorSpace;
+                const std::string base       = makeScreenshotPath(control.screenshotDir, pConfig->getAppName(), "");
+                ScreenshotWriter::queue(std::move(processed), extent.width, extent.height, format, colorSpace, base);
+                if (!original.empty())
+                {
+                    std::string originalPath = base.substr(0, base.size() - 4) + "_original.png";
+                    ScreenshotWriter::queue(std::move(original), extent.width, extent.height, format, colorSpace, originalPath);
+                }
+            }
+            if (vr != VK_SUCCESS)
+            {
+                return vr;
+            }
         }
 
         VkPresentInfoKHR presentInfo   = *pPresentInfo;
@@ -1246,24 +1635,32 @@ extern "C"
     */
 
     // vkGetDeviceProcAddr needs to behave like vkGetInstanceProcAddr thanks to some games
+    // When vkPost is bypassed for the application only the functions every layer needs are intercepted.
 #define INTERCEPT_CALLS \
     /* instance chain functions we intercept */ \
     if (!std::strcmp(pName, "vkGetInstanceProcAddr")) \
-        return (PFN_vkVoidFunction) &vkPost_GetInstanceProcAddr; \
+        return (PFN_vkVoidFunction) & vkPost_GetInstanceProcAddr; \
     GETPROCADDR(EnumerateInstanceLayerProperties); \
     GETPROCADDR(EnumerateInstanceExtensionProperties); \
     GETPROCADDR(CreateInstance); \
     GETPROCADDR(DestroyInstance); \
-    GETPROCADDR(CreateWaylandSurfaceKHR); \
-    GETPROCADDR(DestroySurfaceKHR); \
 \
     /* device chain functions we intercept*/ \
     if (!std::strcmp(pName, "vkGetDeviceProcAddr")) \
-        return (PFN_vkVoidFunction) &vkPost_GetDeviceProcAddr; \
+        return (PFN_vkVoidFunction) & vkPost_GetDeviceProcAddr; \
     GETPROCADDR(EnumerateDeviceLayerProperties); \
     GETPROCADDR(EnumerateDeviceExtensionProperties); \
     GETPROCADDR(CreateDevice); \
     GETPROCADDR(DestroyDevice); \
+\
+    if (!vkPost::bypassEnabled) \
+    { \
+        INTERCEPT_EFFECT_CALLS \
+    }
+
+#define INTERCEPT_EFFECT_CALLS \
+    GETPROCADDR(CreateWaylandSurfaceKHR); \
+    GETPROCADDR(DestroySurfaceKHR); \
     GETPROCADDR(CreateSwapchainKHR); \
     GETPROCADDR(GetSwapchainImagesKHR); \
     GETPROCADDR(QueuePresentKHR); \

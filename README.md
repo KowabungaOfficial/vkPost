@@ -31,15 +31,21 @@ vkPost is a continuation of where vkBasalt left off.
 | SMAA edge detection | luma, color | luma, color, **depth** (doesn't touch the UI) |
 | Color correction without ReShade | No | `color` effect |
 | Key bindings | One key, X11 only | Key combinations, e.g. `Control_L+F12`, and a reload key, on X11 **and native Wayland** |
+| Presets | One set of settings | `[sections]` in the config, **switched in game** with `presetKey` |
+| Per-game settings | A config in the game's folder | `~/.config/vkPost/apps/<game>.conf`, found by executable name, also for Proton/Wine games |
+| Comparing | Toggle on and off | **Before/after split view**, or hold the toggle key to see the original |
+| Screenshots | | **PNG with the effects**, optionally also without, from a key (also HDR and 10-bit swapchains) |
+| Feedback in game | None, check the terminal | **On-screen messages**: on/off, presets, reloads, screenshots and effects that failed to load |
+| Excluding games when enabled globally | | `bypassApps = steamwebhelper:obs` or `bypass = on` per game |
 | ReShade compiler | ReShade 4.x | **ReShade 6.8**, tested in CI with SweetFX, prod80, qUINT, FXShaders and AstrayFX |
 | Several shader collections | One include and texture path | `:`-separated paths, `**` searches subfolders |
 | ReShade shader settings in the config | Single values | Single values, vectors (`Tint = 1.0,0.8,0.6`) and on/off switches |
 | Config after installing from the AUR | Copy the example yourself | Ready to use in `/etc/vkPost.conf`, set up for reshade-shaders-git |
 | Steam Deck / distros without a package | Build it yourself | [`install.sh`](#-steam-deck-and-other-distros), no root needed |
 | Existing `vkBasalt.conf` (e.g. from GOverlay) | | Used automatically if you have no `vkPost.conf` of your own |
-| Validation | | Tested in CI with the Vulkan validation and synchronization validation layers |
+| Validation | | Tested in CI with the Vulkan validation and synchronization validation layers, AddressSanitizer and UndefinedBehaviorSanitizer, headless stress tests and a fuzzer for the config and LUT parsers |
 
-vkPost also fixes Vulkan synchronization bugs inherited from vkBasalt (depth buffer, multiple swapchains, ReShade passes and mipmaps), no longer blocks other game threads while waiting for vsync, and submits its work on the game's own present queue.
+vkPost also fixes bugs inherited from vkBasalt: Vulkan synchronization (depth buffer, multiple swapchains, ReShade passes and mipmaps, ReShade settings written while the GPU still read them), a use-after-free when a game closes its device, garbage clear values in ReShade passes, and devices created by DXVK, VKD3D-Proton and most engines (`VkPhysicalDeviceFeatures2`) got an invalid feature setup. It no longer blocks other game threads while waiting for vsync, and submits its work on the game's own present queue.
 
 ---------------------------------------------------------
 
@@ -224,6 +230,52 @@ The config file is searched for in the following locations, the first one found 
 
 Your own configs always come before the system-wide ones, so a `~/.config/vkPost/vkPost.conf` or a vkBasalt config of yours is used even when the AUR package's `/etc/vkPost.conf` is installed. To see which file is used, start the game with `VKPOST_LOG_LEVEL=info`, vkPost prints `config file: ...`.
 
+### Per-Game Configs
+
+A config in `~/.config/vkPost/apps/<game>.conf` (or `/etc/vkPost/apps/<game>.conf`) overrides options of the main config for one game, so the main config can keep the shader paths and the per-game config only says what is different:
+
+```ini
+# ~/.config/vkPost/apps/Cyberpunk2077.conf
+effects = smaa:cas
+casSharpness = 0.8
+```
+
+`<game>` is the name of the executable: `vkcube` for `/usr/bin/vkcube`, and for Proton and Wine games the Windows executable without `.exe`, e.g. `Cyberpunk2077` for `Cyberpunk2077.exe`. Upper and lower case both work (`cyberpunk2077.conf`). Start the game with `VKPOST_LOG_LEVEL=info` and vkPost prints `application: <name>`; `VKPOST_APP_NAME=name` sets the name by hand. A per-game config is reloaded when saved and picked up when created while the game runs. `VKPOST_CONFIG` still overrides both files.
+
+### Presets
+
+Presets are named sets of options to switch between while playing. A `[name]` line starts a preset, and every option after it belongs to that preset until the next one, so presets go at the end of the file. Options a preset doesn't set come from the rest of the config:
+
+```ini
+effects = cas
+presetKey = End
+preset = sharp     # optional: the preset to start with
+
+[sharp]
+effects = smaa:cas
+casSharpness = 1.0
+
+[cinematic]
+effects = deband:color:vignette
+colorContrast = 1.1
+vignette = /opt/reshade/shaders/Vignette.fx
+```
+
+`presetKey` goes through `sharp`, `cinematic` and back to the settings without a preset. Per-game configs can have presets too, they are added to the main config's (a preset with the same name in both is merged). The active preset is kept when the config is reloaded.
+
+### Before/After View, Screenshots And Messages
+
+* **`splitKey`** shows the frame without effects left of a line and with effects right of it, labeled "original" and "vkPost". `splitPosition` moves the line (0.0 to 1.0) and `splitViewOnLaunch = on` starts with it.
+* **`toggleMode = hold`** makes the toggle key switch the effects only while it is held, for a quick look at the original.
+* **`screenshotKey`** saves the frame with the effects as a PNG in `screenshotDir` (default: your pictures folder + `/vkPost`, e.g. `~/Pictures/vkPost/Cyberpunk2077_2026-12-24_18-30-05-123.png`). With `screenshotOriginal = on` the frame without effects is saved next to it (`..._original.png`), for comparisons. On-screen messages are never in screenshots. The PNG is written on a separate thread; HDR (HDR10 and scRGB) frames are saved clipped to SDR. `screenshotAtFrame = 300:600` takes screenshots at those frames, e.g. to compare presets in a script.
+* **On-screen messages** show what happens: effects on/off, the preset and its effects, reloads, screenshots, and effects that failed to load (also at startup, the most common reason for "vkPost does nothing"). `osd = off` turns them off, `osdDuration`, `osdPosition` (`top-left`, `top-right`, `bottom-left`, `bottom-right`) and `osdScale` change them, `osdOnLaunch = on` shows the effects when the game starts.
+
+These are drawn with copies, without shaders, in formats `B8G8R8A8`, `R8G8B8A8`, `A2B10G10R10`, `A2R10G10B10` and `R16G16B16A16_SFLOAT` (the formats games use), with the brightness adjusted for HDR.
+
+### Excluding Games
+
+With `ENABLE_VKPOST=1` set for everything (e.g. in `~/.config/environment.d`), `bypassApps = steamwebhelper:obs:SomeGame` in the main config or `bypass = on` in a per-game config keeps vkPost out of the way completely for those programs: no effects, no keys, no extra copies, no changes to their Vulkan device. Names are the same as for per-game configs, upper and lower case don't matter.
+
 ### Effects
 
 Effects are applied in the order they are listed, the same effect can be used several times:
@@ -270,7 +322,15 @@ The built in compiler is ReShade 6.8, so shaders written for current ReShade wor
 
 #### In-Game Input
 
-The [HOME](https://en.wikipedia.org/wiki/Home_key) key toggles the effects on and off, change it with `toggleKey`. Combinations like `toggleKey = Control_L+F12` work too. `reloadKey` re-reads the config.
+The [HOME](https://en.wikipedia.org/wiki/Home_key) key toggles the effects on and off, change it with `toggleKey`. Combinations like `toggleKey = Control_L+F12` work too. The other keys are off until you set them:
+
+| Option | Does |
+|---|---|
+| `toggleKey` | Effects on/off (default `Home`), with `toggleMode = hold` only while held |
+| `reloadKey` | Re-read the config |
+| `presetKey` | Next preset |
+| `splitKey` | Before/after view on/off |
+| `screenshotKey` | Save a screenshot |
 
 ##### Key Names
 Keys use X11 names, for example `Home`, `End`, `Insert`, `Delete`, `Prior` (Page Up), `Next` (Page Down), `F1` to `F12`, `Scroll_Lock`, `Pause`, `Control_L`, `Shift_L`, `Alt_L`, letters (`a`) and digits (`1`). The full list is in `/usr/include/X11/keysymdef.h` (without the `XK_` prefix).
@@ -353,7 +413,11 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bo
 `packaging/test-packages.sh /src/packages` installs them in a clean container (e.g. `ubuntu:24.04`) and checks that the 64 and 32-bit layers load with `/etc/vkPost.conf`.
 
 #### Tests
-`tests/run-runtime-tests.sh builddir` runs vkcube with vkPost under the Vulkan validation layer (with synchronization validation) for every effect, broken configs, live reload, the toggle key and window resizes. It works on a real GPU or with Mesa's software renderer lavapipe, and starts Xvfb if there is no display. Set `RESHADE_SHADERS=/path/to/reshade-shaders:/path/to/SweetFX` to also test every ReShade shader in those folders; shaders listed in `tests/reshade-expected-skips.txt` must be skipped with a clean error, every other shader must run without validation errors. If sway, wtype, grim and vkcube-wayland are installed it also tests the toggle key in a native Wayland window. CI runs all of it on every push, with pinned versions of the reshade-shaders, SweetFX, prod80, qUINT, FXShaders and AstrayFX collections, builds the Flatpak extension and tests it inside a Flatpak sandbox, and builds the Fedora and Debian packages and installs them on several distributions.
+`meson test -C builddir` runs the unit tests (config parsing, presets, per-game configs, LUTs, key names, text and pixel formats, screenshots).
+
+`tests/run-stress-tests.sh builddir` runs `vkpost-stress-test` without a window (it needs a driver with `VK_EXT_headless_surface`, e.g. lavapipe) under the validation layer with synchronization validation: many swapchain recreations at odd sizes from 1×1, several swapchains presented at once, devices presenting from several threads, the config rewritten while presenting, devices destroyed with their swapchains still alive, devices created like DXVK does, every surface format, on-screen messages, the before/after view and screenshots on every frame, and bypassed applications. Build with `-Db_sanitize=address,undefined` to run it, and the unit and runtime tests, with AddressSanitizer and UndefinedBehaviorSanitizer. `tests/fuzz/fuzz_parsers.cpp` is a libFuzzer harness for the config, `.cube` and key name parsers, the build command is at its top.
+
+`tests/run-runtime-tests.sh builddir` runs vkcube with vkPost under the Vulkan validation layer (with synchronization validation) for every effect, broken configs, live reload, the toggle key, window resizes, presets, the before/after view, screenshots (and what they contain), on-screen messages, hold to toggle, per-game configs and bypass. It works on a real GPU or with Mesa's software renderer lavapipe, and starts Xvfb if there is no display. Set `RESHADE_SHADERS=/path/to/reshade-shaders:/path/to/SweetFX` to also test every ReShade shader in those folders; shaders listed in `tests/reshade-expected-skips.txt` must be skipped with a clean error, every other shader must run without validation errors. If sway, wtype, grim and vkcube-wayland are installed it also tests the toggle key in a native Wayland window. CI runs all of it on every push, also with the sanitizers, fuzzes the parsers, with pinned versions of the reshade-shaders, SweetFX, prod80, qUINT, FXShaders and AstrayFX collections, builds the Flatpak extension and tests it inside a Flatpak sandbox, and builds the Fedora and Debian packages and installs them on several distributions.
 
 #### Debug Output
 
@@ -384,6 +448,6 @@ I will look into it. In the meantime if anyone wants to add it I will happily in
 #### Does it work on Wayland?
 Yes. Effects and key bindings work in native Wayland games and in XWayland games.
 #### Will there be a GUI in the future?
-Not for this project, but if anyone wants to make one they are free to. Since the config reloads live, any text editor works as a GUI, and tools that write a `vkBasalt.conf` such as GOverlay work too.
+Not for this project, but if anyone wants to make one they are free to. Since the config reloads live, any text editor works as a GUI, and tools that write a `vkBasalt.conf` such as GOverlay work too. In game, presets, the before/after view and on-screen messages cover what a menu is mostly used for.
 #### Do ReShade shaders work?
 Yes, see [Reshade Fx Shaders](#reshade-fx-shaders). The built in compiler is ReShade 6.8. Compute shaders are the biggest missing piece, contributions are welcome.

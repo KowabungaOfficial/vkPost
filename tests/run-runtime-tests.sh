@@ -252,6 +252,132 @@ FX
                 FAILED_NAMES+=("uniform-$label") ;;
         esac
     done
+
+    echo "== interactive: presets, before/after view, screenshots, messages, hold to toggle, per-app config, bypass"
+
+    press() { xdotool keydown "$1"; sleep 0.3; xdotool keyup "$1"; sleep "${2:-2}"; }
+    # mean saturation of a region (WxH+X+Y) of a PNG
+    region_saturation() { convert "$1" -crop "$2" +repage -colorspace HSL -channel G -separate -format '%[fx:mean]' info:; }
+    start_cube() { # <log> [env...]: starts vkcube in the background, sets WID
+        local log="$1"
+        shift
+        env "$@" VKPOST_LOG_LEVEL=info timeout 120 vkcube --width 320 --height 240 >"$log" 2>&1 &
+        CUBE_PID=$!
+        sleep 4
+        WID="$(cube_window)"
+    }
+    stop_cube() { kill "$CUBE_PID" 2>/dev/null; wait "$CUBE_PID" 2>/dev/null; }
+    # report <name> <problems> <log>
+    report() {
+        if [ -z "$2" ]; then
+            check_log "$1" 0 "$3"
+        else
+            echo "FAIL  $1: $2"
+            FAILED=$((FAILED + 1))
+            FAILED_NAMES+=("$1")
+        fi
+    }
+
+    SHOTS="$WORK/shots"
+    cat >"$WORK/features.conf" <<CONF
+effects = cas
+presetKey = F9
+splitKey = F11
+screenshotKey = F12
+screenshotDir = $SHOTS
+screenshotOriginal = on
+osd = off
+[gray]
+effects = color
+colorSaturation = 0
+CONF
+    log="$WORK/features.log"
+    start_cube "$log" VKPOST_CONFIG_FILE="$WORK/features.conf" VKPOST_CONFIG=""
+    problems=""
+    [ -n "$WID" ] || problems+="vkcube window not found (crashed?); "
+    s=$(saturation "$WID"); is_gray "$s" && problems+="default preset is gray; "
+    press F9
+    s=$(saturation "$WID"); is_gray "$s" || problems+="preset key did not switch to the gray preset (saturation $s); "
+    grep -q 'preset gray: color' "$log" || problems+="no preset message; "
+    press F9
+    s=$(saturation "$WID"); is_gray "$s" && problems+="preset key did not switch back to the default; "
+    press F9
+    press F11
+    if [ -n "$WID" ] && timeout 20 import -window "$WID" "$WORK/split.png"; then
+        left=$(region_saturation "$WORK/split.png" 150x240+0+0)
+        right=$(region_saturation "$WORK/split.png" 150x240+170+0)
+        awk -v l="$left" -v r="$right" 'BEGIN { exit !(l > 0.02 && r < 0.01) }' \
+            || problems+="split view: left half should be in color, right half gray (left $left, right $right); "
+    fi
+    press F12 3
+    processed=$(find "$SHOTS" -name 'vkcube_*.png' ! -name '*_original.png' 2>/dev/null | head -n1)
+    original=$(find "$SHOTS" -name 'vkcube_*_original.png' 2>/dev/null | head -n1)
+    if [ -z "$processed" ] || [ -z "$original" ]; then
+        problems+="screenshot files missing ($(ls "$SHOTS" 2>/dev/null | tr '\n' ' ')); "
+    else
+        [ "$(identify -format '%wx%h' "$processed")" = "320x240" ] || problems+="screenshot has the wrong size; "
+        right=$(region_saturation "$processed" 150x240+170+0)
+        left=$(region_saturation "$processed" 150x240+0+0)
+        awk -v l="$left" -v r="$right" 'BEGIN { exit !(l > 0.02 && r < 0.01) }' \
+            || problems+="screenshot doesn't show what's on screen (left $left, right $right); "
+        s=$(region_saturation "$original" 150x240+170+0)
+        is_gray "$s" && problems+="the original screenshot has effects applied; "
+    fi
+    grep -q 'screenshot saved: vkcube_' "$log" || problems+="no screenshot message; "
+    stop_cube
+    report features "$problems" "$log"
+
+    # the message box is drawn: a gray image gets the colored accent bar of the box in the top left corner
+    log="$WORK/osd.log"
+    start_cube "$log" VKPOST_CONFIG="effects=color;colorSaturation=0;osdOnLaunch=on;osdDuration=60"
+    problems=""
+    if [ -n "$WID" ] && timeout 20 import -window "$WID" "$WORK/osd.png"; then
+        box=$(region_saturation "$WORK/osd.png" 4x20+12+12)
+        rest=$(region_saturation "$WORK/osd.png" 300x150+10+80)
+        awk -v b="$box" 'BEGIN { exit !(b > 0.2) }' || problems+="no message box drawn (saturation $box); "
+        is_gray "$rest" || problems+="the image outside of the message isn't gray ($rest); "
+    else
+        problems+="vkcube window not found; "
+    fi
+    grep -q 'vkPost [0-9.]*: color' "$log" || problems+="no launch message; "
+    stop_cube
+    report osd "$problems" "$log"
+
+    # toggleMode = hold: effects are off only while the key is held
+    log="$WORK/hold.log"
+    start_cube "$log" VKPOST_CONFIG="effects=color;colorSaturation=0;toggleMode=hold"
+    problems=""
+    s=$(saturation "$WID"); is_gray "$s" || problems+="effects not applied; "
+    xdotool keydown Home; sleep 1.5
+    s=$(saturation "$WID"); is_gray "$s" && problems+="holding the toggle key did not show the original; "
+    xdotool keyup Home; sleep 1.5
+    s=$(saturation "$WID"); is_gray "$s" || problems+="releasing the toggle key did not bring the effects back; "
+    stop_cube
+    report hold-toggle "$problems" "$log"
+
+    # per-application config: ~/.config/vkPost/apps/vkcube.conf overrides the main config
+    APPCONF="$WORK/xdg-config"
+    mkdir -p "$APPCONF/vkPost/apps"
+    printf 'effects = color\ncolorSaturation = 0\n' >"$APPCONF/vkPost/apps/vkcube.conf"
+    log="$WORK/app-config.log"
+    start_cube "$log" XDG_CONFIG_HOME="$APPCONF" VKPOST_CONFIG=""
+    problems=""
+    s=$(saturation "$WID"); is_gray "$s" || problems+="per-app config not applied (saturation $s); "
+    grep -q "app config file: $APPCONF/vkPost/apps/vkcube.conf" "$log" || problems+="app config not logged; "
+    grep -q 'application: vkcube' "$log" || problems+="application name not detected; "
+    stop_cube
+    report app-config "$problems" "$log"
+
+    # bypass: nothing is applied, even with depth capture on
+    printf 'effects = color\ncolorSaturation = 0\nbypass = on\ndepthCapture = on\n' >"$APPCONF/vkPost/apps/vkcube.conf"
+    log="$WORK/bypass.log"
+    start_cube "$log" XDG_CONFIG_HOME="$APPCONF" VKPOST_CONFIG=""
+    problems=""
+    [ -n "$WID" ] || problems+="vkcube window not found; "
+    s=$(saturation "$WID"); is_gray "$s" && problems+="effects applied although bypassed; "
+    grep -q 'vkPost is bypassed for vkcube' "$log" || problems+="no bypass message; "
+    stop_cube
+    report bypass "$problems" "$log"
 else
     echo "== skipping interactive tests (needs xdotool, x11-utils and ImageMagick)"
 fi
@@ -295,7 +421,7 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
         sleep 2.8
         s=$(wl_saturation)
         is_gray_wl "$s" || problems+="Wayland toggle key did not enable effects again; "
-        grep -q 'effects disabled' "$log" || problems+="no toggle message; "
+        grep -q 'effects off' "$log" || problems+="no toggle message; "
         sleep 2
         kill "$CUBE_PID" 2>/dev/null
         wait "$CUBE_PID" 2>/dev/null

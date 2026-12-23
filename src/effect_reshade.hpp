@@ -34,7 +34,7 @@ namespace vkPost
                       std::string          effectName,
                       VkColorSpaceKHR      colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
         void virtual applyEffect(uint32_t imageIndex, VkCommandBuffer commandBuffer) override;
-        void virtual updateEffect() override;
+        void virtual updateEffect(uint32_t imageIndex) override;
         void virtual useDepthImage(VkImageView depthImageView) override;
         virtual ~ReshadeEffect();
 
@@ -94,10 +94,12 @@ namespace vkPost
         std::vector<VkImage>     backBufferImages;
         std::vector<VkImageView> backBufferImageViewsUNORM;
         std::vector<VkImageView> backBufferImageViewsSRGB;
-        VkBuffer                 stagingBuffer;
-        VkDeviceMemory           stagingBufferMemory;
-        uint32_t                 bufferSize;
-        VkDescriptorSet          bufferDescriptorSet;
+        // one uniform buffer per swapchain image: the CPU writes the buffer of a frame while earlier frames still run
+        std::vector<VkBuffer>        uniformBuffers;
+        std::vector<VkDeviceMemory>  uniformBufferMemory;
+        std::vector<void*>           uniformBufferData; // persistently mapped
+        uint32_t                     bufferSize = 0;
+        std::vector<VkDescriptorSet> bufferDescriptorSets;
 
         std::vector<std::shared_ptr<ReshadeUniform>> uniforms;
 
