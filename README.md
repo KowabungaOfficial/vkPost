@@ -460,8 +460,6 @@ If colors look wrong or the game shows garbage with vkPost, try `VKPOST_DISABLE_
 
 ## <img style="width: 18px; height: 18px;" src="misc/vkPostRightArrow.svg"> FAQ
 
-#### Where can I see what's being worked on?
-Here you go my friend: [To Do List](https://github.com/KowabungaOfficial/vkPost/discussions/5)
 #### Why is it called vkPost?
 Based on vkBasalt, but takes the word Basalt out for Post, which hints at Post-Processing.
 #### Does vkPost work with dxvk and vkd3d?
