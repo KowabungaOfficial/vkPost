@@ -126,6 +126,52 @@ run_cube bad-lut "effects=lut;lutFile=$BROKEN_FX" 'effect "lut" could not be loa
 run_cube broken-shader "effects=cas:broken;broken=$BROKEN_FX" 'effect "broken" could not be loaded'
 run_cube missing-shader "effects=missing;missing=/does/not/exist.fx" 'effect "missing" could not be loaded'
 
+echo "== sharpening: cas and dls against a model of the shader, and what their options promise"
+SHARP="$WORK/sharpening"
+NOISE_FX="$WORK/Noise.fx"
+cat >"$NOISE_FX" <<'FX'
+texture BackBufferTex : COLOR;
+sampler BackBuffer { Texture = BackBufferTex; };
+void VS(uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
+{
+    texcoord = float2((id == 2) ? 2.0 : 0.0, (id == 1) ? 2.0 : 0.0);
+    position = float4(texcoord * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+float hash(float2 p) { return frac(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453); }
+float4 PS(float4 position : SV_Position, float2 texcoord : TEXCOORD) : SV_Target
+{
+    return float4(saturate(tex2D(BackBuffer, texcoord).rgb + (hash(floor(position.xy)) - 0.5) * 0.10), 1.0);
+}
+technique Noise { pass { VertexShader = VS; PixelShader = PS; } }
+FX
+# vkcube draws the same picture at the same frame, the screenshots of every case show frame 40
+for case in "cas-default|effects=cas" \
+    "cas-1.0|effects=cas;casSharpness=1.0" \
+    "cas-2.5|effects=cas;casSharpness=2.5" \
+    "cas-luma|effects=cas;casSharpness=1.0;casLumaOnly=on" \
+    "cas-antihalo|effects=cas;casSharpness=2.0;casAntiHalo=1.0" \
+    "noise|effects=noise" \
+    "noise-cas|effects=noise:cas;casSharpness=1.0" \
+    "noise-cas-denoise|effects=noise:cas;casSharpness=1.0;casDenoise=1.0" \
+    "noise-cas-all|effects=noise:cas;casSharpness=2.0;casDenoise=1.0;casAntiHalo=0.5;casLumaOnly=on" \
+    "dls-denoise-0|effects=dls;dlsDenoise=0.0" \
+    "dls-denoise-1|effects=dls;dlsDenoise=1.0"; do
+    name="${case%%|*}"
+    log="$WORK/sharpening-$name.log"
+    VKPOST_CONFIG="${case#*|};noise=$NOISE_FX;osd=off;screenshotAtFrame=40;screenshotOriginal=on;screenshotDir=$SHARP/$name" \
+        VKPOST_CONFIG_FILE="" timeout 120 vkcube --width 512 --height 384 --c 45 >"$log" 2>&1
+    check_log "sharpening-$name" $? "$log"
+done
+if python3 -c 'import numpy, PIL' 2>/dev/null; then
+    output="$(python3 "$SRC_DIR/tests/check_sharpening.py" "$SHARP")"
+    echo "$output"
+    PASSED=$((PASSED + $(grep -c '^PASS' <<<"$output")))
+    FAILED=$((FAILED + $(grep -c '^FAIL' <<<"$output")))
+    while read -r name; do FAILED_NAMES+=("$name"); done < <(grep '^FAIL' <<<"$output" | awk '{print $2}' | tr -d ':')
+else
+    echo "== skipping the sharpening image checks (needs python3 with numpy and Pillow)"
+fi
+
 if [ -n "${RESHADE_SHADERS:-}" ]; then
     # RESHADE_SHADERS: one or more shader collections separated by :, each searched for .fx files.
     # All collections are search paths for includes and textures, like ReShade's search paths ending in **

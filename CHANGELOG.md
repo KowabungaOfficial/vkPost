@@ -10,6 +10,9 @@
 - `toggleMode = hold`: the toggle key switches the effects only while it is held
 - On-screen messages for effects on/off, preset changes, reloads, screenshots and effects that failed to load, also at startup (`osd`, `osdDuration`, `osdPosition`, `osdScale`, `osdOnLaunch`)
 - `bypassApps = a:b` and `bypass = on` (per game) keep vkPost completely out of the way of programs, for `ENABLE_VKPOST=1` set globally
+- Sharpening: `casSharpness` above 1.0 (up to 3.0) for stronger sharpening than CAS allows; `casAntiHalo` limits overshoot (halos); `casLumaOnly` sharpens brightness only (no color fringes); `casDenoise` doesn't sharpen differences at the level of film grain and noise. All off by default, `casSharpness` from 0 to 1 is AMD's CAS as before
+- `cas` and `dls` sharpen HDR: highlights of scRGB (16-bit float) swapchains are sharpened and no longer clipped to SDR white
+- Sharpening tests: `tests/check_sharpening.py` compares `cas` on the GPU with a model of the shader and checks each option (stronger edges, no overshoot, unchanged colors, unamplified grain), and that `dlsDenoise` works
 - Headless stress tests (`tests/run-stress-tests.sh`): swapchain recreation at odd sizes, several swapchains per present, several threads, config rewrites while presenting, every surface format, messages/split view/screenshots on every frame; a libFuzzer harness for the config, `.cube` and key name parsers. CI runs the unit, stress and runtime tests with AddressSanitizer and UndefinedBehaviorSanitizer too
 
 ### Fixed
@@ -18,6 +21,9 @@
 - ReShade passes used clear values from a stack array that no longer existed, so the depth/stencil clear value was garbage (inherited from vkBasalt)
 - ReShade uniforms (timer, frame count, random, keys, ...) were written while the GPU could still read them for the previous frame; every swapchain image has its own uniform buffer now
 - The `date` uniform used the thread-unsafe `localtime`
+- `dlsDenoise` did nothing (inherited from vkBasalt): only the first of the two shader constants was passed, so it was always 0.17. Its kernel also went to infinity around 0.01 (wrong sign of a constant)
+- `cas` used `inversesqrt(0)` and `0/0` in black and white areas, which GLSL leaves undefined (inherited from vkBasalt)
+- `dlsSharpness` and `dlsDenoise` are limited to the range the shader works in (sharpness above about 1.15 divided by zero)
 
 ## 0.6.2
 
