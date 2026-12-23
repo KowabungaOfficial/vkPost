@@ -26,6 +26,8 @@ modules:
     config-opts: &vkpost-config-opts
       - --buildtype=release
       - -Dappend_libdir_vkpost=true
+      # the OpenGL version is loaded with LD_PRELOAD, which a Vulkan layer extension can't do
+      - -Dopengl=false
     # post-install runs in meson's build folder inside the source
     post-install:
       # used when there is no config of the user's own (~/.var/app/<app id>/config/vkPost/vkPost.conf)

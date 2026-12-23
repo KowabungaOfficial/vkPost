@@ -23,3 +23,20 @@ if vulkan_dep.found()
         dependencies : [vulkan_dep, dependency('threads')],
         install : false)
 endif
+
+# OpenGL programs for tests/run-gl-tests.sh
+gl_dep  = dependency('gl', required: false)
+egl_dep = dependency('egl', required: false)
+if get_option('opengl') and gl_dep.found() and egl_dep.found()
+    executable('vkpost-gl-test-app',
+        'gl/gl_test_app.c',
+        dependencies : [gl_dep, egl_dep, x11_dep, dependency('dl')],
+        install : false)
+    sdl_dep = dependency('sdl2', required: false)
+    if sdl_dep.found()
+        executable('vkpost-gl-sdl-test',
+            'gl/gl_sdl_test.c',
+            dependencies : [sdl_dep],
+            install : false)
+    endif
+endif

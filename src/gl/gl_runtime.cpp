@@ -1,0 +1,626 @@
+// The OpenGL runtime: per context an effect chain that processes the back buffer right before the swap, in the
+// application's context with its state saved and restored, plus the controls the Vulkan layer has (keys, presets,
+// reloading, messages, before/after view, screenshots), shared with it through runtime_control.cpp.
+
+#include "gl_runtime.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "gl_common.hpp"
+#include "gl_state.hpp"
+
+#include "config.hpp"
+#include "config_paths.hpp"
+#include "logger.hpp"
+#include "pixels.hpp"
+#include "runtime_control.hpp"
+#include "screenshot.hpp"
+#if VKPOST_WAYLAND
+#include "keyboard_input_wayland.hpp"
+#endif
+
+namespace vkPost
+{
+    Logger Logger::s_instance;
+}
+
+namespace vkPost::gl
+{
+    namespace
+    {
+        constexpr const char* presentVertexShader = R"glsl(
+void main()
+{
+    gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0);
+}
+)glsl";
+
+        // the chain's images are top down, the default framebuffer bottom up: flipped while copying, texel for pixel
+        constexpr const char* presentFragmentShader = R"glsl(
+layout(binding = 0) uniform sampler2D image;
+layout(location = 0) out vec4 color;
+void main()
+{
+    ivec2 size = textureSize(image, 0);
+    color = texelFetch(image, ivec2(int(gl_FragCoord.x), size.y - 1 - int(gl_FragCoord.y)), 0);
+}
+)glsl";
+
+        // texture units the effects may use: up to 16 samplers of a ReShade pass, the LUT at 8
+        constexpr int textureUnits = 16;
+
+        struct NamedEffect
+        {
+            std::string             name;
+            std::unique_ptr<Effect> effect;
+        };
+
+        // per context
+        struct ContextState
+        {
+            bool        usable = false;
+            std::string unusableReason;
+            Device      device;
+            StateBlock  state;
+            GLuint      presentProgram  = 0;
+            GLuint      readFramebuffer = 0;
+
+            // the chain, for the size and format of the drawable
+            uint32_t                 width  = 0;
+            uint32_t                 height = 0;
+            GLenum                   format = GL_NONE;
+            bool                     built  = false;
+            Image                    images[2];
+            Image                    original;           // without effects, for the before/after view and screenshots
+            Image                    multisampleResolve; // for multisampled default framebuffers
+            Image                    text;               // on-screen messages
+            std::vector<NamedEffect> effects;
+            std::vector<std::string> errors;
+        };
+
+        std::mutex                                               mutex;
+        std::shared_ptr<Config>                                  config;
+        bool                                                     bypassed = false;
+        RuntimeControl                                           control;
+        std::unordered_map<void*, std::unique_ptr<ContextState>> contexts;
+
+        void initConfig()
+        {
+            static std::once_flag once;
+            std::call_once(once, []() {
+                config   = std::make_shared<Config>();
+                bypassed = isBypassed(config.get());
+                Logger::info("OpenGL application: " + config->getAppName());
+                if (bypassed)
+                {
+                    Logger::info("vkPost is bypassed for " + config->getAppName() + " (bypass/bypassApps in the config)");
+                }
+                std::string preset = config->getOption<std::string>("preset", "");
+                if (!preset.empty() && !config->setActivePreset(preset))
+                {
+                    Logger::warn("preset " + preset + " is not defined in the config");
+                }
+            });
+        }
+
+        // the context's functions and version; false (with a reason) if vkPost can't work with it
+        bool initContext(ContextState& state, Functions::GetProcAddress getProcAddress)
+        {
+            Functions&  gl      = *state.device;
+            const char* missing = nullptr;
+
+            auto        getString = reinterpret_cast<const GLubyte* (*) (GLenum)>(getProcAddress("glGetString"));
+            const char* version   = getString ? reinterpret_cast<const char*>(getString(GL_VERSION)) : nullptr;
+            if (!version)
+            {
+                state.unusableReason = "no OpenGL version";
+                return false;
+            }
+            if (std::strstr(version, "OpenGL ES"))
+            {
+                state.unusableReason = std::string("OpenGL ES isn't supported (") + version + ")";
+                return false;
+            }
+            if (!gl.load(getProcAddress, &missing))
+            {
+                state.unusableReason = std::string("the OpenGL function ") + missing + " is missing";
+                return false;
+            }
+            gl.GetIntegerv(GL_MAJOR_VERSION, &state.device.major);
+            gl.GetIntegerv(GL_MINOR_VERSION, &state.device.minor);
+            if (state.device.major < 4 || (state.device.major == 4 && state.device.minor < 3))
+            {
+                state.unusableReason = std::string("vkPost needs OpenGL 4.3, the context has ") + version;
+                return false;
+            }
+            if (state.device.major == 4 && state.device.minor < 5)
+            {
+                gl.ClipControl = nullptr; // only from OpenGL 4.5 on (the address can exist without the function)
+            }
+            GLint profile = 0;
+            gl.GetIntegerv(GL_CONTEXT_PROFILE_MASK, &profile);
+            state.device.compatibility = (profile & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) || !(profile & GL_CONTEXT_CORE_PROFILE_BIT);
+            const char* vendor         = reinterpret_cast<const char*>(gl.GetString(GL_VENDOR));
+            const char* renderer       = reinterpret_cast<const char*>(gl.GetString(GL_RENDERER));
+            state.device.vendor        = vendor ? vendor : "";
+            state.device.renderer      = renderer ? renderer : "";
+            Logger::info(std::string("OpenGL ") + version + " (" + state.device.renderer + ", "
+                         + (state.device.compatibility ? "compatibility" : "core") + " profile)");
+            return true;
+        }
+
+        // objects that live as long as the context (created with the state saved)
+        void createContextObjects(ContextState& state)
+        {
+            Device&    device = state.device;
+            Functions& gl     = *device;
+            gl.GenVertexArrays(1, &device.emptyVao);
+            gl.GenFramebuffers(1, &device.framebuffer);
+            gl.GenFramebuffers(1, &state.readFramebuffer);
+            gl.GenSamplers(1, &device.linearSampler);
+            gl.SamplerParameteri(device.linearSampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            gl.SamplerParameteri(device.linearSampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            gl.SamplerParameteri(device.linearSampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            gl.SamplerParameteri(device.linearSampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            gl.SamplerParameteri(device.linearSampler, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+            state.presentProgram = createProgram(device, presentVertexShader, presentFragmentShader, "", "vkPost present");
+        }
+
+        void destroyChain(ContextState& state)
+        {
+            for (auto& effect : state.effects)
+            {
+                effect.effect->destroy(state.device);
+            }
+            state.effects.clear();
+            state.errors.clear();
+            for (Image* image : {&state.images[0], &state.images[1], &state.original, &state.multisampleResolve, &state.text})
+            {
+                destroyImage(state.device, *image);
+            }
+            state.built = false;
+        }
+
+        // the effects of the config; one that fails to load is left out (and reported), the game keeps running
+        void buildChain(ContextState& state, uint32_t width, uint32_t height, GLenum format)
+        {
+            destroyChain(state);
+            state.width  = width;
+            state.height = height;
+            state.format = format;
+            for (Image& image : state.images)
+            {
+                image = createImage(state.device, format, width, height);
+            }
+            for (const auto& name : getConfiguredEffects(config.get()))
+            {
+                try
+                {
+                    state.effects.push_back({name, createEffect(state.device, config.get(), name, width, height, format)});
+                    Logger::debug("created effect " + name);
+                }
+                catch (const std::exception& e)
+                {
+                    Logger::err("effect \"" + name + "\" could not be loaded and is skipped: " + e.what());
+                    state.errors.push_back(name + ": " + e.what());
+                }
+            }
+            state.built = true;
+        }
+
+        std::vector<std::string> allErrors()
+        {
+            std::vector<std::string> errors;
+            for (auto& [context, state] : contexts)
+            {
+                for (const auto& error : state->errors)
+                {
+                    if (std::find(errors.begin(), errors.end(), error) == errors.end())
+                        errors.push_back(error);
+                }
+            }
+            return errors;
+        }
+
+        // the default framebuffer's color format: what the chain's images are made of
+        GLenum defaultFramebufferFormat(Functions& gl, GLenum colorBuffer)
+        {
+            GLint redBits = 8, componentType = GL_NONE;
+            gl.GetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, colorBuffer, GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE, &redBits);
+            gl.GetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, colorBuffer, GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE, &componentType);
+            if (componentType == GL_FLOAT)
+                return GL_RGBA16F;
+            if (redBits == 10)
+                return GL_RGB10_A2;
+            return GL_RGBA8;
+        }
+
+        void blitImage(ContextState& state, const Image& source, const Image& destination, int32_t x, int32_t y)
+        {
+            Functions& gl = *state.device;
+            gl.BindFramebuffer(GL_READ_FRAMEBUFFER, state.readFramebuffer);
+            gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source.texture, 0);
+            gl.ReadBuffer(GL_COLOR_ATTACHMENT0);
+            gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, state.device.framebuffer);
+            for (GLuint i = 0; i < 8; i++)
+            {
+                gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, i == 0 ? destination.texture : 0, 0);
+            }
+            gl.FramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+            const GLenum drawBuffer = GL_COLOR_ATTACHMENT0;
+            gl.DrawBuffers(1, &drawBuffer);
+            gl.BlitFramebuffer(0, 0, source.width, source.height, x, y, x + source.width, y + source.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        }
+
+        // reads an image of the chain as RGBA8, top row first
+        std::vector<uint8_t> readImage(ContextState& state, const Image& image)
+        {
+            Functions& gl = *state.device;
+            gl.BindFramebuffer(GL_READ_FRAMEBUFFER, state.readFramebuffer);
+            gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image.texture, 0);
+            gl.ReadBuffer(GL_COLOR_ATTACHMENT0);
+            std::vector<uint8_t> pixels(size_t(image.width) * image.height * 4);
+            gl.PixelStorei(GL_PACK_ALIGNMENT, 1);
+            gl.ReadPixels(0, 0, image.width, image.height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+            gl.PixelStorei(GL_PACK_ALIGNMENT, 4);
+            return pixels;
+        }
+
+        // the message and the labels of the before/after view, like the Vulkan layer's overlay
+        void drawText(ContextState& state, const Image& target, const std::string& message, bool split)
+        {
+            Functions&     gl     = *state.device;
+            const uint32_t width  = target.width;
+            const uint32_t height = target.height;
+            const uint32_t scale  = control.osdScale ? control.osdScale : std::max(1u, (height + 270) / 540);
+            const int32_t  margin = int32_t(12 * scale);
+
+            struct Box
+            {
+                TextBox box;
+                int32_t x, y;
+            };
+            std::vector<Box> boxes;
+            const uint32_t   maxColumns = std::max<uint32_t>(4, (width > uint32_t(2 * margin) ? width - 2 * margin : 0) / (8 * scale));
+            if (!message.empty())
+            {
+                Box b;
+                b.box       = layoutText(message, scale, std::min<uint32_t>(maxColumns, 96));
+                bool right  = control.osdPosition.find("right") != std::string::npos;
+                bool bottom = control.osdPosition.find("bottom") != std::string::npos;
+                b.x         = right ? int32_t(width) - int32_t(b.box.width) - margin : margin;
+                b.y         = bottom ? int32_t(height) - int32_t(b.box.height) - margin : margin;
+                boxes.push_back(std::move(b));
+            }
+            if (split)
+            {
+                int32_t splitX = int32_t(control.splitPosition * width);
+                Box     left;
+                left.box = layoutText("original", scale);
+                left.x   = splitX - int32_t(left.box.width) - margin;
+                left.y   = int32_t(height) - int32_t(left.box.height) - margin;
+                boxes.push_back(std::move(left));
+                Box right;
+                right.box = layoutText("vkPost", scale);
+                right.x   = splitX + margin;
+                right.y   = int32_t(height) - int32_t(right.box.height) - margin;
+                boxes.push_back(std::move(right));
+            }
+
+            for (const auto& b : boxes)
+            {
+                if (b.box.width == 0 || b.box.height == 0)
+                    continue;
+                if (state.text.width != b.box.width || state.text.height != b.box.height)
+                {
+                    destroyImage(state.device, state.text);
+                    state.text = createImage(state.device, GL_RGBA8, b.box.width, b.box.height);
+                }
+                const std::vector<uint8_t> pixels = packTextBox(b.box, VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+                gl.ActiveTexture(GL_TEXTURE0);
+                gl.BindTexture(GL_TEXTURE_2D, state.text.texture);
+                gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, b.box.width, b.box.height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+                gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                gl.BindTexture(GL_TEXTURE_2D, 0);
+                // the images are top down, so are the boxes: no flip
+                blitImage(state, state.text, target, b.x, b.y);
+            }
+        }
+
+        // the before/after view: the left part from the image without effects, and a divider
+        void drawSplit(ContextState& state, const Image& target)
+        {
+            Functions&     gl     = *state.device;
+            const uint32_t splitX = std::min(target.width, uint32_t(std::clamp(control.splitPosition, 0.0f, 1.0f) * target.width));
+            if (splitX > 0)
+            {
+                gl.CopyImageSubData(
+                    state.original.texture, GL_TEXTURE_2D, 0, 0, 0, 0, target.texture, GL_TEXTURE_2D, 0, 0, 0, 0, splitX, target.height, 1);
+            }
+            const uint32_t dividerWidth = std::max(2u, std::max(1u, (target.height + 270) / 540));
+            if (target.width >= dividerWidth)
+            {
+                const int32_t dividerX = std::clamp(int32_t(splitX) - int32_t(dividerWidth / 2), 0, int32_t(target.width - dividerWidth));
+                bindRenderTargets(state.device, {target.texture}, target.width, target.height);
+                gl.Enable(GL_SCISSOR_TEST);
+                gl.Scissor(dividerX, 0, dividerWidth, target.height);
+                const GLfloat color[] = {0.94f, 0.94f, 0.92f, 1.0f};
+                gl.ClearBufferfv(GL_COLOR, 0, color);
+                gl.Disable(GL_SCISSOR_TEST);
+            }
+        }
+
+        void handleControls(ContextState& state)
+        {
+            if (!control.initialized)
+            {
+                control.start(config.get(), allErrors());
+            }
+
+            const RuntimeControl::Action action = control.update(config.get());
+            if (action == RuntimeControl::Action::Reload || action == RuntimeControl::Action::NextPreset)
+            {
+                std::string prefix;
+                if (action == RuntimeControl::Action::Reload)
+                {
+                    config->reload();
+                    const std::string preset = config->getActivePreset();
+                    prefix                   = "config reloaded" + (preset.empty() ? std::string() : " [" + preset + "]") + ": ";
+                }
+                else
+                {
+                    const std::optional<std::string> preset = switchToNextPreset(config.get());
+                    if (!preset)
+                    {
+                        control.notify("no presets: add [name] sections to the config");
+                        control.reportScreenshots();
+                        return;
+                    }
+                    prefix = "preset " + (preset->empty() ? std::string("default") : *preset) + ": ";
+                }
+                control.applyConfig(config.get());
+                // the other contexts rebuild on their next frame; this one is current and rebuilds now
+                for (auto& [context, other] : contexts)
+                {
+                    if (other.get() != &state)
+                        other->built = false;
+                }
+                const auto start = nowNs();
+                buildChain(state, state.width, state.height, state.format);
+                Logger::info("effects rebuilt in " + std::to_string((nowNs() - start) / 1000000) + " ms");
+                std::vector<std::string> names;
+                for (const auto& effect : state.effects)
+                    names.push_back(effect.name);
+                control.notify(chainSummary(prefix, names, state.errors), !state.errors.empty());
+            }
+            control.reportScreenshots();
+        }
+
+        void renderWithState(ContextState& state, uint32_t width, uint32_t height);
+
+        // the application's state is restored whatever happens
+        void render(ContextState& state, uint32_t width, uint32_t height)
+        {
+            Functions& gl = *state.device;
+            state.state.capture(gl, state.device.compatibility, textureUnits);
+            state.state.setDefaults(gl);
+            try
+            {
+                renderWithState(state, width, height);
+            }
+            catch (const std::exception& e)
+            {
+                Logger::err(std::string("vkPost: ") + e.what());
+            }
+            GLenum error = gl.GetError();
+            if (error != GL_NO_ERROR)
+            {
+                static int reported = 0;
+                if (reported++ < 5)
+                {
+                    Logger::debug("OpenGL error " + std::to_string(error) + " while applying the effects");
+                }
+                while (gl.GetError() != GL_NO_ERROR)
+                {
+                }
+            }
+            state.state.restore(gl);
+        }
+
+        void renderWithState(ContextState& state, uint32_t width, uint32_t height)
+        {
+            Device&    device = state.device;
+            Functions& gl     = *device;
+
+            gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+            GLboolean doubleBuffered = GL_TRUE;
+            gl.GetBooleanv(GL_DOUBLEBUFFER, &doubleBuffered);
+            const GLenum colorBuffer = doubleBuffered ? GL_BACK : GL_FRONT;
+            const GLenum format      = defaultFramebufferFormat(gl, doubleBuffered ? GL_BACK_LEFT : GL_FRONT_LEFT);
+            GLint        samples     = 0;
+            gl.GetIntegerv(GL_SAMPLE_BUFFERS, &samples);
+
+            if (!state.built || state.width != width || state.height != height || state.format != format)
+            {
+                buildChain(state, width, height, format);
+            }
+
+            handleControls(state);
+
+            const bool        effectsActive = control.effectsActive();
+            const bool        split         = control.splitView && effectsActive;
+            const bool        screenshot    = control.screenshotRequested;
+            const std::string message       = control.visibleMessage();
+            control.screenshotRequested     = false;
+
+            if (!effectsActive && !screenshot && message.empty())
+            {
+                return;
+            }
+
+            // the back buffer, flipped into the chain's first image (resolved first if multisampled)
+            gl.BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            gl.ReadBuffer(colorBuffer);
+            if (samples > 0)
+            {
+                if (state.multisampleResolve.width != width || state.multisampleResolve.height != height)
+                {
+                    destroyImage(device, state.multisampleResolve);
+                    state.multisampleResolve = createImage(device, format, width, height);
+                }
+                gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, device.framebuffer);
+                gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, state.multisampleResolve.texture, 0);
+                const GLenum drawBuffer = GL_COLOR_ATTACHMENT0;
+                gl.DrawBuffers(1, &drawBuffer);
+                gl.BlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                gl.BindFramebuffer(GL_READ_FRAMEBUFFER, state.readFramebuffer);
+                gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, state.multisampleResolve.texture, 0);
+                gl.ReadBuffer(GL_COLOR_ATTACHMENT0);
+            }
+            gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, device.framebuffer);
+            for (GLuint i = 0; i < 8; i++)
+            {
+                gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, i == 0 ? state.images[0].texture : 0, 0);
+            }
+            gl.FramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+            const GLenum drawBuffer = GL_COLOR_ATTACHMENT0;
+            gl.DrawBuffers(1, &drawBuffer);
+            gl.BlitFramebuffer(0, 0, width, height, 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+            if ((split || (screenshot && control.screenshotOriginal)) && effectsActive)
+            {
+                if (state.original.width != width || state.original.height != height || state.original.format != format)
+                {
+                    destroyImage(device, state.original);
+                    state.original = createImage(device, format, width, height);
+                }
+                gl.CopyImageSubData(
+                    state.images[0].texture, GL_TEXTURE_2D, 0, 0, 0, 0, state.original.texture, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
+            }
+
+            int current = 0;
+            if (effectsActive)
+            {
+                for (auto& effect : state.effects)
+                {
+                    effect.effect->apply(device, state.images[current], state.images[1 - current]);
+                    current = 1 - current;
+                }
+            }
+            const Image& result = state.images[current];
+
+            if (split)
+            {
+                drawSplit(state, result);
+            }
+            // screenshots are taken before the message is drawn, like in the Vulkan layer
+            if (screenshot)
+            {
+                const std::string base = makeScreenshotPath(control.screenshotDir, config->getAppName(), "");
+                ScreenshotWriter::queue(readImage(state, result), width, height, VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, base);
+                if (control.screenshotOriginal && effectsActive)
+                {
+                    ScreenshotWriter::queue(readImage(state, state.original),
+                                            width,
+                                            height,
+                                            VK_FORMAT_R8G8B8A8_UNORM,
+                                            VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+                                            base.substr(0, base.size() - 4) + "_original.png");
+                }
+            }
+            if (!message.empty() || split)
+            {
+                drawText(state, result, message, split);
+            }
+
+            // into the back buffer, flipped back
+            gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+            gl.DrawBuffer(colorBuffer);
+            gl.Viewport(0, 0, width, height);
+            gl.UseProgram(state.presentProgram);
+            gl.ActiveTexture(GL_TEXTURE0);
+            gl.BindTexture(GL_TEXTURE_2D, result.texture);
+            gl.BindSampler(0, 0);
+            gl.BindVertexArray(device.emptyVao);
+            gl.DrawArrays(GL_TRIANGLES, 0, 3);
+        }
+    } // namespace
+
+    bool enabled()
+    {
+        initConfig();
+        return !bypassed;
+    }
+
+    void beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress)
+    {
+        if (!context || width == 0 || height == 0)
+        {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        initConfig();
+        if (bypassed)
+        {
+            return;
+        }
+
+        auto& slot = contexts[context];
+        if (!slot)
+        {
+            slot         = std::make_unique<ContextState>();
+            slot->usable = initContext(*slot, getProcAddress);
+            if (slot->usable)
+            {
+                // the context's own objects, created with its state saved like everything vkPost does in it
+                Functions& gl = *slot->device;
+                slot->state.capture(gl, slot->device.compatibility, textureUnits);
+                slot->state.setDefaults(gl);
+                try
+                {
+                    createContextObjects(*slot);
+                }
+                catch (const std::exception& e)
+                {
+                    slot->usable         = false;
+                    slot->unusableReason = e.what();
+                }
+                slot->state.restore(gl);
+                while (gl.GetError() != GL_NO_ERROR)
+                {
+                }
+            }
+            if (!slot->usable)
+            {
+                Logger::err("vkPost can't apply effects in this OpenGL context: " + slot->unusableReason);
+            }
+        }
+        if (!slot->usable)
+        {
+            return;
+        }
+        render(*slot, width, height);
+    }
+
+    void contextDestroyed(void* context)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        contexts.erase(context);
+    }
+
+    void useWaylandDisplay(wl_display* display)
+    {
+#if VKPOST_WAYLAND
+        setWaylandDisplay(display);
+#else
+        (void) display;
+#endif
+    }
+} // namespace vkPost::gl

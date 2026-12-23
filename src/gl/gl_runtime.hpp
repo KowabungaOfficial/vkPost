@@ -1,0 +1,24 @@
+#pragma once
+
+#include <cstdint>
+
+#include "gl_api.hpp"
+
+struct wl_display;
+
+namespace vkPost::gl
+{
+    // Applies the effects to the back buffer of the current context's drawable, right before the application's
+    // swap. The context must be current; nothing happens if it can't be used (OpenGL ES, older than 4.3).
+    // getProcAddress loads the context's functions (the application's glXGetProcAddress or eglGetProcAddress).
+    void beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress);
+
+    // forgets a context the application destroyed (its objects went with it)
+    void contextDestroyed(void* context);
+
+    // the Wayland display of an EGL application, for the keys
+    void useWaylandDisplay(wl_display* display);
+
+    // false when vkPost is bypassed for this application (bypass, bypassApps): the hooks then only pass calls on
+    bool enabled();
+} // namespace vkPost::gl

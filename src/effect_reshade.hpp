@@ -104,7 +104,6 @@ namespace vkPost
         std::vector<std::shared_ptr<ReshadeUniform>> uniforms;
 
         void          createReshadeModule();
-        std::string   findTextureFile(const std::string& name);
         VkFormat      convertReshadeFormat(reshadefx::effect::texture_format texFormat);
         VkCompareOp   convertReshadeCompareOp(reshadefx::effect::stencil_func compareOp);
         VkStencilOp   convertReshadeStencilOp(reshadefx::effect::stencil_op stencilOp);

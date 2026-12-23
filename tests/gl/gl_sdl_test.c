@@ -1,0 +1,116 @@
+// The same picture as gl_test_app (top half red, bottom half blue, a white square at the top left), drawn with SDL2,
+// which loads OpenGL with dlopen and dlsym: the way most native Linux games do it. Works on X11 (GLX) and on Wayland
+// (EGL, SDL_VIDEODRIVER=wayland).
+//
+//   gl_sdl_test [--frames N] [--wait-ms N] [--profile core|compat] [--stop-file PATH]
+//
+// With --stop-file it ends cleanly once that file exists (signals are no good for that: SDL turns SIGTERM into a quit
+// event, but timeout(1) programs differ in the exit code they return after passing a signal on).
+
+#include <SDL2/SDL.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define GL_COLOR_BUFFER_BIT 0x00004000
+#define GL_SCISSOR_TEST 0x0C11
+
+typedef void (*ClearColorFn)(float, float, float, float);
+typedef void (*ClearFn)(unsigned int);
+typedef void (*EnableFn)(unsigned int);
+typedef void (*ScissorFn)(int, int, int, int);
+typedef void (*ViewportFn)(int, int, int, int);
+
+int main(int argc, char** argv)
+{
+    int         frames  = 100;
+    int         waitMs  = 50;
+    const char* profile = "core";
+    const char* stopFile = NULL;
+    for (int i = 1; i + 1 < argc; i += 2)
+    {
+        if (!strcmp(argv[i], "--frames"))
+            frames = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--wait-ms"))
+            waitMs = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--profile"))
+            profile = argv[i + 1];
+        else if (!strcmp(argv[i], "--stop-file"))
+            stopFile = argv[i + 1];
+    }
+
+    if (SDL_Init(SDL_INIT_VIDEO) != 0)
+    {
+        fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+        return 2;
+    }
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, strcmp(profile, "core") ? 3 : 4);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, strcmp(profile, "core") ? 0 : 5);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, strcmp(profile, "core") ? SDL_GL_CONTEXT_PROFILE_COMPATIBILITY : SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+
+    // resizable: a Wayland compositor like sway tiles it instead of floating it
+    SDL_Window* window = SDL_CreateWindow("vkpost-gl-sdl-test", 0, 0, 320, 240, SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
+    if (!window)
+    {
+        fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError());
+        return 2;
+    }
+    SDL_GLContext context = SDL_GL_CreateContext(window);
+    if (!context)
+    {
+        fprintf(stderr, "SDL_GL_CreateContext: %s\n", SDL_GetError());
+        return 2;
+    }
+    SDL_version linked;
+    SDL_GetVersion(&linked);
+    printf("video driver: %s, SDL %d.%d.%d\n", SDL_GetCurrentVideoDriver(), linked.major, linked.minor, linked.patch);
+    fflush(stdout);
+
+    ClearColorFn clearColor = (ClearColorFn) SDL_GL_GetProcAddress("glClearColor");
+    ClearFn      clear      = (ClearFn) SDL_GL_GetProcAddress("glClear");
+    EnableFn     enable     = (EnableFn) SDL_GL_GetProcAddress("glEnable");
+    ScissorFn    scissor    = (ScissorFn) SDL_GL_GetProcAddress("glScissor");
+    ViewportFn   viewport   = (ViewportFn) SDL_GL_GetProcAddress("glViewport");
+
+    for (int frame = 0; frame < frames; frame++)
+    {
+        int w, h;
+        SDL_GL_GetDrawableSize(window, &w, &h);
+        viewport(0, 0, w, h);
+        enable(GL_SCISSOR_TEST);
+        scissor(0, h / 2, w, h - h / 2);
+        clearColor(0.8f, 0.2f, 0.2f, 1.0f);
+        clear(GL_COLOR_BUFFER_BIT);
+        scissor(0, 0, w, h / 2);
+        clearColor(0.2f, 0.2f, 0.8f, 1.0f);
+        clear(GL_COLOR_BUFFER_BIT);
+        scissor(0, h - 16, 16, 16);
+        clearColor(1.0f, 1.0f, 1.0f, 1.0f);
+        clear(GL_COLOR_BUFFER_BIT);
+        SDL_GL_SwapWindow(window);
+        if (frame == 9)
+        {
+            printf("drawable %dx%d\n", w, h);
+            // the test script waits for this before taking its screenshot, then ends the program with SIGTERM
+            printf("10 frames drawn\n");
+            fflush(stdout);
+        }
+
+        SDL_Event event;
+        while (SDL_PollEvent(&event))
+        {
+            if (event.type == SDL_QUIT)
+                frame = frames;
+        }
+        if (stopFile && access(stopFile, F_OK) == 0)
+            frame = frames;
+        SDL_Delay(waitMs);
+    }
+    printf("frames done\n");
+    SDL_GL_DeleteContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return 0;
+}

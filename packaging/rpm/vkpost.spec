@@ -25,7 +25,8 @@ Recommends:     libxkbcommon
 %description
 vkPost enhances the visuals of Vulkan games and of DirectX games through DXVK and
 VKD3D-Proton: sharpening, anti-aliasing, color correction, LUTs, debanding and
-ReShade FX shaders. Enable it for a game with ENABLE_VKPOST=1.
+ReShade FX shaders. Enable it for a game with ENABLE_VKPOST=1, for OpenGL games
+start them with vkpost-gl (in Steam: vkpost-gl %%command%%).
 
 The default config is /etc/vkPost.conf. Install vkpost-32bit as well for
 32-bit games.
@@ -45,11 +46,19 @@ export PKG_CONFIG_LIBDIR=%{_libdir}/pkgconfig:%{_datadir}/pkgconfig
 %install
 %meson_install
 install -Dpm644 config/vkPost.conf %{buildroot}%{_sysconfdir}/vkPost.conf
+%if 0%{?name_suffix:1}
+# the OpenGL launcher is the same for both architectures, the 64-bit package has it
+rm %{buildroot}%{_bindir}/vkpost-gl
+%endif
 
 %files
 %license LICENSE src/reshade/LICENSE.md
 %doc README.md CHANGELOG.md
 %{_libdir}/libvkpost.so
+%{_libdir}/libvkpost-gl.so
+%if !0%{?name_suffix:1}
+%{_bindir}/vkpost-gl
+%endif
 # the same file in vkpost and vkpost-32bit: the library name in it is found for either architecture
 %{_datadir}/vulkan/implicit_layer.d/vkPost.json
 %config(noreplace) %{_sysconfdir}/vkPost.conf

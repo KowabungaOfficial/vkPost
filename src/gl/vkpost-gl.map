@@ -1,0 +1,19 @@
+/* Only the hooked functions are visible, everything else stays inside the library */
+{
+    global:
+        glXSwapBuffers;
+        glXDestroyContext;
+        glXGetProcAddress;
+        glXGetProcAddressARB;
+        eglSwapBuffers;
+        eglSwapBuffersWithDamageKHR;
+        eglSwapBuffersWithDamageEXT;
+        eglDestroyContext;
+        eglGetDisplay;
+        eglGetPlatformDisplay;
+        eglGetPlatformDisplayEXT;
+        eglGetProcAddress;
+        dlsym;
+    local:
+        *;
+};

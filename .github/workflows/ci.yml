@@ -30,7 +30,8 @@ jobs:
             meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
             libwayland-dev libxkbcommon-dev libstb-dev clang \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
-            xvfb xdotool x11-utils imagemagick locales sway wtype grim python3-numpy python3-pil
+            xvfb xdotool x11-utils imagemagick locales sway wtype grim python3-numpy python3-pil \
+            libgl-dev libegl-dev libsdl2-dev libgl1-mesa-dri libegl-mesa0 mesa-utils
           # the unit tests check that number parsing ignores a comma decimal separator locale
           sudo locale-gen de_DE.UTF-8
 
@@ -82,12 +83,19 @@ jobs:
           RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX
         run: tests/run-runtime-tests.sh build
 
+      - name: OpenGL tests
+        env:
+          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX
+        run: tests/run-gl-tests.sh build
+
       - name: Upload logs
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: runtime-test-logs
-          path: /tmp/vkpost-runtime-*/
+          path: |
+            /tmp/vkpost-runtime-*/
+            /tmp/vkpost-gl-tests-*/
           if-no-files-found: ignore
 
   sanitizers:
@@ -103,7 +111,8 @@ jobs:
             meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
             libwayland-dev libxkbcommon-dev clang libclang-rt-dev \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
-            xvfb xdotool x11-utils imagemagick locales sway wtype grim python3-numpy python3-pil
+            xvfb xdotool x11-utils imagemagick locales sway wtype grim python3-numpy python3-pil \
+            libgl-dev libegl-dev libsdl2-dev libgl1-mesa-dri libegl-mesa0 mesa-utils
           sudo locale-gen de_DE.UTF-8
 
       - name: Build
@@ -132,6 +141,14 @@ jobs:
             chmod +x /tmp/sanitizer-bin/$cube
           done
           PATH="/tmp/sanitizer-bin:$PATH" tests/run-runtime-tests.sh build
+
+      - name: OpenGL tests
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          # the test programs aren't built with the sanitizers, their runtimes have to be loaded first
+          SANITIZER_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)" tests/run-gl-tests.sh build
 
       - name: Fuzz the config, LUT and key parsers
         run: |
@@ -165,6 +182,7 @@ jobs:
           name: sanitizer-test-logs
           path: |
             /tmp/vkpost-runtime-*/
+            /tmp/vkpost-gl-tests-*/
             crash-*
           if-no-files-found: ignore
 
@@ -188,6 +206,7 @@ jobs:
             meson setup --buildtype=release --libdir=lib/i386-linux-gnu -Dwith_json=false build32
           ninja -C build32
           file build32/src/libvkpost.so | grep -q 'ELF 32-bit'
+          file build32/src/libvkpost-gl.so | grep -q 'ELF 32-bit'
 
   flatpak:
     # The Flatpak extension org.freedesktop.Platform.VulkanLayer.vkPost (64 and 32-bit) for Flatpak apps like Steam
@@ -389,12 +408,14 @@ jobs:
           fi
           DIR="vkPost-$VERSION-linux"
           mkdir -p "$DIR/lib" "$DIR/lib32"
-          cp build64/src/libvkpost.so "$DIR/lib/"
-          cp build32/src/libvkpost.so "$DIR/lib32/"
-          strip --strip-unneeded "$DIR/lib/libvkpost.so" "$DIR/lib32/libvkpost.so"
-          file "$DIR/lib/libvkpost.so" | grep -q 'ELF 64-bit'
-          file "$DIR/lib32/libvkpost.so" | grep -q 'ELF 32-bit'
-          cp config/vkPost.conf install.sh README.md LICENSE "$DIR/"
+          cp build64/src/libvkpost.so build64/src/libvkpost-gl.so "$DIR/lib/"
+          cp build32/src/libvkpost.so build32/src/libvkpost-gl.so "$DIR/lib32/"
+          strip --strip-unneeded "$DIR"/lib/*.so "$DIR"/lib32/*.so
+          for library in libvkpost.so libvkpost-gl.so; do
+            file "$DIR/lib/$library" | grep -q 'ELF 64-bit'
+            file "$DIR/lib32/$library" | grep -q 'ELF 32-bit'
+          done
+          cp config/vkPost.conf install.sh README.md LICENSE build64/src/vkpost-gl "$DIR/"
           tar -czf "$DIR.tar.gz" "$DIR"
           echo "ARCHIVE=$DIR.tar.gz" >> "$GITHUB_ENV"
 

@@ -12,6 +12,7 @@
 #include "sampler.hpp"
 
 #include "shader_sources.hpp"
+#include "spec_info.hpp"
 
 namespace vkPost
 {
@@ -22,29 +23,12 @@ namespace vkPost
                            std::vector<VkImage> outputImages,
                            Config*              pConfig)
     {
-        float fxaaQualitySubpix           = pConfig->getOption<float>("fxaaQualitySubpix", 0.75f);
-        float fxaaQualityEdgeThreshold    = pConfig->getOption<float>("fxaaQualityEdgeThreshold", 0.125f);
-        float fxaaQualityEdgeThresholdMin = pConfig->getOption<float>("fxaaQualityEdgeThresholdMin", 0.0312f);
+        const SpecConstants                   constants = fxaaConstants(pConfig, imageExtent.width, imageExtent.height);
+        std::vector<VkSpecializationMapEntry> mapEntries;
+        VkSpecializationInfo                  fragmentSpecializationInfo = specializationInfo(constants, mapEntries);
 
         vertexCode   = full_screen_triangle_vert;
         fragmentCode = fxaa_frag;
-
-        std::vector<VkSpecializationMapEntry> specMapEntrys(5);
-
-        for (uint32_t i = 0; i < specMapEntrys.size(); i++)
-        {
-            specMapEntrys[i].constantID = i;
-            specMapEntrys[i].offset     = sizeof(float) * i;
-            specMapEntrys[i].size       = sizeof(float);
-        }
-        std::vector<float> specData = {
-            fxaaQualitySubpix, fxaaQualityEdgeThreshold, fxaaQualityEdgeThresholdMin, (float) imageExtent.width, (float) imageExtent.height};
-
-        VkSpecializationInfo fragmentSpecializationInfo;
-        fragmentSpecializationInfo.mapEntryCount = specMapEntrys.size();
-        fragmentSpecializationInfo.pMapEntries   = specMapEntrys.data();
-        fragmentSpecializationInfo.dataSize      = sizeof(float) * specData.size();
-        fragmentSpecializationInfo.pData         = specData.data();
 
         pVertexSpecInfo   = nullptr;
         pFragmentSpecInfo = &fragmentSpecializationInfo;

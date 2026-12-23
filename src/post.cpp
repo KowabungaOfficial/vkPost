@@ -11,10 +11,12 @@
 #include <chrono>
 #include <algorithm>
 #include <stdexcept>
+#include <optional>
 
 #include "util.hpp"
 #include "app_info.hpp"
 #include "keyboard_input.hpp"
+#include "runtime_control.hpp"
 #include "screenshot.hpp"
 #if VKPOST_WAYLAND
 #include "keyboard_input_wayland.hpp"
@@ -86,137 +88,12 @@ namespace vkPost
     // depth capture is off and nothing is intercepted but what a layer needs, when the app is excluded in the config
     bool bypassEnabled = false;
 
-    uint64_t nowNs();
-
-    // A key binding with edge detection: pressed() is true once per key press
-    struct KeyAction
-    {
-        KeyBinding binding;
-        bool       held = false;
-
-        void set(const std::string& keys)
-        {
-            binding = parseKeyBinding(keys);
-        }
-
-        // updates the state, returns true on the frame the key goes down
-        bool pressed(const KeyboardState& keyboard)
-        {
-            bool down    = binding.valid() && keyboard.isPressed(binding);
-            bool pressed = down && !held;
-            held         = down;
-            return pressed;
-        }
-    };
-
-    // State for runtime control: keys, presets, on-screen messages and reloading when the config file changes
-    struct RuntimeControl
-    {
-        bool          initialized    = false;
-        bool          effectsEnabled = true;
-        bool          holdToToggle        = false; // effects are toggled only while the toggle key is held
-        bool          autoReload     = true;
-        bool          splitView           = false;
-        bool          screenshotRequested = false;
-        KeyboardState keyboard;
-        KeyAction     toggleKey;
-        KeyAction     reloadKey;
-        KeyAction     presetKey;
-        KeyAction     screenshotKey;
-        KeyAction     splitKey;
-        uint64_t      lastConfigCheckNs = 0;
-
-        // on-screen messages
-        bool        osdEnabled    = true;
-        uint64_t    osdDurationNs = 2500000000;
-        std::string osdPosition   = "top-left";
-        uint32_t    osdScale      = 0;
-        std::string message;
-        uint64_t    messageUntilNs = 0;
-
-        bool                  screenshotOriginal = false;
-        std::string           screenshotDir;
-        float                 splitPosition = 0.5f;
-        uint64_t              frameCount    = 0;
-        std::vector<uint64_t> screenshotFrames; // automatic screenshots, e.g. for comparing presets in scripts
-
-        void applyConfig(Config* config)
-        {
-            toggleKey.set(config->getOption<std::string>("toggleKey", "Home"));
-            reloadKey.set(config->getOption<std::string>("reloadKey", ""));
-            presetKey.set(config->getOption<std::string>("presetKey", ""));
-            screenshotKey.set(config->getOption<std::string>("screenshotKey", ""));
-            splitKey.set(config->getOption<std::string>("splitKey", ""));
-            autoReload   = config->getOption<bool>("reloadOnConfigChange", true);
-            holdToToggle = toLowerCopy(config->getOption<std::string>("toggleMode", "press")) == "hold";
-
-            osdEnabled    = config->getOption<bool>("osd", true);
-            osdDurationNs = uint64_t(std::clamp(config->getOption<float>("osdDuration", 2.5f), 0.1f, 60.0f) * 1e9);
-            osdPosition   = toLowerCopy(config->getOption<std::string>("osdPosition", "top-left"));
-            osdScale      = uint32_t(std::clamp(config->getOption<int32_t>("osdScale", 0), 0, 16));
-
-            screenshotOriginal = config->getOption<bool>("screenshotOriginal", false);
-            screenshotDir      = config->getOption<std::string>("screenshotDir", "");
-            if (screenshotDir.empty())
-            {
-                screenshotDir = getDefaultScreenshotDirectory();
-            }
-            else if (screenshotDir[0] == '~')
-            {
-                const char* home = std::getenv("HOME");
-                screenshotDir    = std::string(home ? home : "") + screenshotDir.substr(1);
-            }
-            splitPosition = std::clamp(config->getOption<float>("splitPosition", 0.5f), 0.0f, 1.0f);
-
-            screenshotFrames.clear();
-            for (const auto& frame : config->getOption<std::vector<std::string>>("screenshotAtFrame", {}))
-            {
-                try
-                {
-                    screenshotFrames.push_back(std::stoull(frame));
-                }
-                catch (...)
-                {
-                    Logger::warn("invalid frame number in screenshotAtFrame: " + frame);
-                }
-            }
-        }
-
-        // effects shown this frame: in hold mode holding the toggle key flips the state
-        bool effectsActive() const
-        {
-            return holdToToggle && toggleKey.held ? !effectsEnabled : effectsEnabled;
-        }
-
-        static std::string toLowerCopy(std::string text)
-        {
-            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
-            return text;
-        }
-    };
     RuntimeControl control;
 
     // Shows a message on screen (if enabled) and logs it
     void notify(const std::string& text, bool error = false)
     {
-        if (error)
-            Logger::err(text);
-        else
-            Logger::info(text);
-        control.message        = text;
-        control.messageUntilNs = nowNs() + control.osdDurationNs * (error ? 2 : 1);
-    }
-
-    std::string effectList(const std::vector<std::string>& names)
-    {
-        if (names.empty())
-            return "no effects";
-        std::string list;
-        for (const auto& name : names)
-        {
-            list += (list.empty() ? "" : ", ") + name;
-        }
-        return list;
+        control.notify(text, error);
     }
 
     void initConfig()
@@ -226,14 +103,7 @@ namespace vkPost
             pConfig = std::make_shared<Config>();
             Logger::info("application: " + pConfig->getAppName());
 
-            bypassEnabled = pConfig->getOption<bool>("bypass", false);
-            for (const auto& app : pConfig->getOption<std::vector<std::string>>("bypassApps", {}))
-            {
-                if (RuntimeControl::toLowerCopy(app) == RuntimeControl::toLowerCopy(pConfig->getAppName()))
-                {
-                    bypassEnabled = true;
-                }
-            }
+            bypassEnabled = isBypassed(pConfig.get());
             if (bypassEnabled)
             {
                 Logger::info("vkPost is bypassed for " + pConfig->getAppName() + " (bypass/bypassApps in the config)");
@@ -247,11 +117,6 @@ namespace vkPost
                 Logger::warn("preset " + preset + " is not defined in the config");
             }
         });
-    }
-
-    uint64_t nowNs()
-    {
-        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
 
     template<typename DispatchableType>
@@ -274,18 +139,12 @@ namespace vkPost
 
     std::string toLower(std::string text)
     {
-        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
-        return text;
+        return toLowerCopy(text);
     }
 
     std::vector<std::string> getConfiguredEffects()
     {
-        std::vector<std::string> effectStrings = pConfig->getOption<std::vector<std::string>>("effects", {"cas"});
-        if (effectStrings.size() == 1 && (toLower(effectStrings[0]) == "none" || toLower(effectStrings[0]) == "off"))
-        {
-            effectStrings.clear();
-        }
-        return effectStrings;
+        return vkPost::getConfiguredEffects(pConfig.get());
     }
 
     std::shared_ptr<Effect> createEffect(const std::string&   effectName,
@@ -474,17 +333,6 @@ namespace vkPost
         return errors;
     }
 
-    // a short on-screen summary: the effects in use, and what failed
-    std::string chainSummary(const std::string& prefix, const std::vector<std::string>& names, const std::vector<std::string>& errors)
-    {
-        std::string text = prefix + effectList(names);
-        for (const auto& error : errors)
-        {
-            text += "\nfailed: " + error;
-        }
-        return text;
-    }
-
     // Re-reads the config and rebuilds the effects of every swapchain.
     void reloadConfig(LogicalDevice* pPresentDevice, VkQueue presentQueue)
     {
@@ -505,17 +353,13 @@ namespace vkPost
     // Switches to the next preset ([sections] of the config), after the last one back to the settings outside of them
     void nextPreset(LogicalDevice* pPresentDevice, VkQueue presentQueue)
     {
-        const auto& presets = pConfig->getPresetNames();
-        if (presets.empty())
+        const std::optional<std::string> preset = switchToNextPreset(pConfig.get());
+        if (!preset)
         {
             notify("no presets: add [name] sections to the config");
             return;
         }
-
-        std::string current = pConfig->getActivePreset();
-        auto        it      = std::find(presets.begin(), presets.end(), current);
-        std::string next    = current.empty() ? presets.front() : (it == presets.end() || it + 1 == presets.end() ? "" : *(it + 1));
-        pConfig->setActivePreset(next);
+        const std::string next = *preset;
         control.applyConfig(pConfig.get());
 
         auto                     start  = std::chrono::steady_clock::now();
@@ -1081,13 +925,6 @@ namespace vkPost
     {
         if (!control.initialized)
         {
-            control.initialized    = true;
-            control.effectsEnabled = pConfig->getOption<bool>("enableOnLaunch", true);
-            control.splitView      = pConfig->getOption<bool>("splitViewOnLaunch", false);
-            control.applyConfig(pConfig.get());
-            control.lastConfigCheckNs = nowNs();
-
-            // effects that failed to load at startup are the most common "vkPost does nothing" problem: say so on screen
             std::vector<std::string> errors;
             for (auto& it : swapchainMap)
             {
@@ -1097,71 +934,17 @@ namespace vkPost
                         errors.push_back(error);
                 }
             }
-            if (!errors.empty())
-            {
-                std::string text = "vkPost: some effects could not be loaded";
-                for (const auto& error : errors)
-                    text += "\nfailed: " + error;
-                notify(text, true);
-            }
-            else if (pConfig->getOption<bool>("osdOnLaunch", false))
-            {
-                notify("vkPost " VKPOST_VERSION ": " + effectList(getConfiguredEffects()));
-            }
+            control.start(pConfig.get(), errors);
         }
 
-        control.keyboard.update();
-
-        if (control.toggleKey.pressed(control.keyboard) && !control.holdToToggle)
+        switch (control.update(pConfig.get()))
         {
-            control.effectsEnabled = !control.effectsEnabled;
-            notify(control.effectsEnabled ? "effects on" : "effects off");
+            case RuntimeControl::Action::Reload: reloadConfig(pLogicalDevice, queue); break;
+            case RuntimeControl::Action::NextPreset: nextPreset(pLogicalDevice, queue); break;
+            case RuntimeControl::Action::None: break;
         }
 
-        if (control.splitKey.pressed(control.keyboard))
-        {
-            control.splitView = !control.splitView;
-            notify(control.splitView ? "before/after view on" : "before/after view off");
-        }
-
-        control.frameCount++;
-        if (control.screenshotKey.pressed(control.keyboard)
-            || std::find(control.screenshotFrames.begin(), control.screenshotFrames.end(), control.frameCount) != control.screenshotFrames.end())
-        {
-            control.screenshotRequested = true;
-        }
-
-        bool preset = control.presetKey.pressed(control.keyboard);
-        bool reload = control.reloadKey.pressed(control.keyboard);
-
-        if (!reload && control.autoReload)
-        {
-            uint64_t now = nowNs();
-            // checking the files costs a few stat() calls, twice a second is plenty
-            if (now - control.lastConfigCheckNs > 500000000)
-            {
-                control.lastConfigCheckNs = now;
-                if (pConfig->fileChanged())
-                {
-                    Logger::info("config file changed");
-                    reload = true;
-                }
-            }
-        }
-
-        if (reload)
-        {
-            reloadConfig(pLogicalDevice, queue);
-        }
-        else if (preset)
-        {
-            nextPreset(pLogicalDevice, queue);
-        }
-
-        for (const auto& result : ScreenshotWriter::takeResults())
-        {
-            notify(result, result.rfind("screenshot saved", 0) != 0);
-        }
+        control.reportScreenshots();
     }
 
     VKAPI_ATTR VkResult VKAPI_CALL vkPost_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
@@ -1235,10 +1018,7 @@ namespace vkPost
             if (pLogicalSwapchain->overlay)
             {
                 OverlayFrame frame;
-                if (control.osdEnabled && control.messageUntilNs > nowNs())
-                {
-                    frame.message = control.message;
-                }
+                frame.message  = control.visibleMessage();
                 frame.position = control.osdPosition;
                 frame.scale    = control.osdScale;
                 frame.split    = control.splitView && effectsActive;
