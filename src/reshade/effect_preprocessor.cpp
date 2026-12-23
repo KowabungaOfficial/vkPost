@@ -1385,6 +1385,11 @@ void reshadefx::preprocessor::expand_macro(const std::string &name, const macro 
 			continue;
 		}
 
+		// vkPost: a NUL character in the shader (e.g. at the end of an unterminated string in the macro body) looks like the
+		// start of a replacement sequence, which then read past the end of the replacement list (also in 6.8)
+		if (offset + 2 >= definition.replacement_list.size())
+			break;
+
 		// This is a special replacement sequence
 		const char type = definition.replacement_list[++offset];
 		const char index = definition.replacement_list[++offset];
@@ -1464,6 +1469,17 @@ bool reshadefx::preprocessor::create_macro_replacement_list(macro &definition)
 
 	bool next_concat = false;
 
+	// vkPost: the index of the 33rd parameter is a ' ' byte, which is not whitespace to collapse or trim (that dropped
+	// the index, so the parameter was replaced by the first argument)
+	const auto ends_with_space = [&definition]() {
+		const std::string &list = definition.replacement_list;
+		const size_t size = list.size();
+		if (size == 0 || list[size - 1] != ' ')
+			return false;
+		return !(size >= 3 && list[size - 3] == macro_replacement_start &&
+			(list[size - 2] == macro_replacement_argument || list[size - 2] == macro_replacement_concat || list[size - 2] == macro_replacement_stringize));
+	};
+
 	while (!peek(tokenid::end_of_line) && !peek(tokenid::end_of_file))
 	{
 		consume();
@@ -1485,7 +1501,7 @@ bool reshadefx::preprocessor::create_macro_replacement_list(macro &definition)
 				}
 
 				// Remove any whitespace preceding or following the concatenation operator (so "a ## b" becomes "ab")
-				if (definition.replacement_list.back() == ' ')
+				if (ends_with_space())
 					definition.replacement_list.pop_back();
 				accept(tokenid::space);
 
@@ -1517,7 +1533,7 @@ bool reshadefx::preprocessor::create_macro_replacement_list(macro &definition)
 			break;
 		case tokenid::space:
 			// Collapse all whitespace down to a single space
-			if (definition.replacement_list.empty() || definition.replacement_list.back() != ' ')
+			if (definition.replacement_list.empty() || !ends_with_space())
 				definition.replacement_list += ' ';
 			continue;
 		case tokenid::minus:
@@ -1546,7 +1562,7 @@ bool reshadefx::preprocessor::create_macro_replacement_list(macro &definition)
 	}
 
 	// Trim whitespace following the replacement list
-	if (definition.replacement_list.size() && definition.replacement_list.back() == ' ')
+	if (ends_with_space())
 		definition.replacement_list.pop_back();
 
 	return true;

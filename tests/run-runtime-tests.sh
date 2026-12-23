@@ -135,6 +135,24 @@ run_cube unterminated-string-in-macro "effects=cas:bad;bad=$MACRO_FX" 'effect "b
 NESTED_MACRO_FX="$WORK/NestedMacroString.fx"
 printf '#define f(a) a\nf(f("\n))\nfloat4 PS(float4 p : SV_Position) : SV_Target { return 1; }\ntechnique T { pass { PixelShader = PS; } }\n' >"$NESTED_MACRO_FX"
 run_cube unterminated-string-in-nested-macro "effects=cas:bad;bad=$NESTED_MACRO_FX" 'effect "bad" could not be loaded'
+# a NUL character at the end of a macro body made the preprocessor read past the end of it (seen with AddressSanitizer)
+printf '#define A aaaaaaaaaaaaaaaaaaaaaaaaaaaa "x\000\nA\nfloat4 PS(float4 p : SV_Position) : SV_Target { return 1; }\ntechnique T { pass { PixelShader = PS; } }\n' >"$WORK/MacroNul.fx"
+run_cube nul-in-macro "effects=cas:bad;bad=$WORK/MacroNul.fx" 'effect "bad" could not be loaded'
+# the 33rd macro parameter (index 32, a space character in ReShade's encoding) was replaced by the first argument
+PARAMS="$(seq -s, -f 'p%g' 0 33)"
+ARGS="$(seq -s, 0 33)"
+printf '#define F(%s) (p32 * 100 + p33)\n#define G(%s) p32 ## p33\n#if F(%s) != 3233 || G(%s) != 3233\n#error wrong\n#endif\n' \
+    "$PARAMS" "$PARAMS" "$ARGS" "$ARGS" >"$WORK/Macro34.fx"
+cat >>"$WORK/Macro34.fx" <<'FX'
+void VS(uint id : SV_VertexID, out float4 position : SV_Position)
+{
+    float2 texcoord = float2((id == 2) ? 2.0 : 0.0, (id == 1) ? 2.0 : 0.0);
+    position = float4(texcoord * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+float4 PS(float4 position : SV_Position) : SV_Target { return 1; }
+technique T { pass { VertexShader = VS; PixelShader = PS; } }
+FX
+run_cube macro-34-parameters "effects=m;m=$WORK/Macro34.fx"
 # includes of things that aren't files: a named pipe blocked the game forever, and a directory (#include "" names the
 # shader's own) made the compiler try to allocate 8 EiB on ext4
 mkfifo "$WORK/pipe.fxh"
