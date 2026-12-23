@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 ### New
 - The `vkpost` launcher, one command for every game: `vkpost yourgame`, in Steam `vkpost %command%`. It enables the Vulkan layer and loads the OpenGL version, and the effects come from whatever the game draws with: Vulkan, DirectX through DXVK and VKD3D-Proton, or OpenGL. `ENABLE_VKPOST=1` keeps working for Vulkan and DirectX games
