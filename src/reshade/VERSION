@@ -23,3 +23,8 @@ Local change: effect_preprocessor.cpp, read_file() only reads regular files and 
 named pipe blocked forever in fopen, a directory (#include "" names the including file's own directory) gave ext4's
 LONG_MAX as its size, so std::string::resize threw std::length_error, and for a device where ftell fails the size of -1
 made fread write past the end of the string (in 6.8 too).
+
+Local change: effect_preprocessor.cpp, expand_macro() stops at a replacement sequence that is cut off: a NUL character in
+the shader (e.g. ending an unterminated string in a macro body) looks like its start and made it read past the end of the
+replacement list (in 6.8 too). create_macro_replacement_list() doesn't collapse or trim the ' ' byte that is the index of
+the 33rd parameter as whitespace, which made that parameter expand to the first argument (in 6.8 too).

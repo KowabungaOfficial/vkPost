@@ -155,6 +155,7 @@ jobs:
           printf 'float c, c = -c;\n' >corpus-fx/global-initializer.fx
           printf '#define f(s) s\nf(()"\n)\n' >corpus-fx/macro-string.fx
           printf '#define f(a) a\nf(f("\n))\n' >corpus-fx/nested-macro-string.fx
+          printf '#define A aaaaaaaaaaaaaaaaaaaaaaaaaaaa "x\000\nA\n' >corpus-fx/nul-in-macro.fx
           ./fuzz_reshade -max_total_time=180 -timeout=10 -rss_limit_mb=2048 -max_len=65536 corpus-fx
 
       - name: Upload logs

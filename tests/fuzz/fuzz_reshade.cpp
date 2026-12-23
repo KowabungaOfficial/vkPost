@@ -4,7 +4,8 @@
 //       src/reshade/effect_*.cpp -o fuzz_reshade
 //   mkdir -p corpus && cp /path/to/reshade-shaders/Shaders/*.fx corpus/ && ./fuzz_reshade -max_len=65536 -timeout=10 corpus
 // Found in ReShade 6.9.1 and fixed in src/reshade (see src/reshade/VERSION): a null pointer write for code outside of
-// functions, two endless loops for an unterminated string in a macro argument, and #include of a directory.
+// functions, two endless loops for an unterminated string in a macro argument, #include of a directory and a read past
+// the end of a macro with a NUL character.
 #include "effect_codegen.hpp"
 #include "effect_parser.hpp"
 #include "effect_preprocessor.hpp"

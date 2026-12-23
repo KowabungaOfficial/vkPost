@@ -1159,7 +1159,10 @@ namespace vkPost
             }
         }
 
-        std::set<VkImageView> imageViewSet;
+        // the input views are also in the texture maps when the effect samples the back buffer, but not otherwise
+        // (an effect that only draws, like a full-screen color), so they leaked for such effects (from vkBasalt)
+        std::set<VkImageView> imageViewSet(inputImageViewsSRGB.begin(), inputImageViewsSRGB.end());
+        imageViewSet.insert(inputImageViewsUNORM.begin(), inputImageViewsUNORM.end());
 
         for (auto& it : textureImageViewsSRGB)
         {
