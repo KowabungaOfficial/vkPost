@@ -1,0 +1,58 @@
+#!/bin/sh
+# vkpost: runs a game with vkPost's effects, whatever it draws with: Vulkan (also DirectX through DXVK and VKD3D-Proton)
+# and OpenGL. Configured with vkPost.conf and VKPOST_CONFIG like always.
+#
+#   vkpost [--zink] game [arguments...]
+#
+# Steam launch options: vkpost %command%
+#
+# It enables the Vulkan layer (ENABLE_VKPOST=1) and loads vkPost's OpenGL library into the game (LD_PRELOAD); the one
+# the game uses applies the effects. The OpenGL library needs OpenGL 4.3, which every current Mesa and NVIDIA driver
+# has. When a game's OpenGL runs on Vulkan with Mesa's Zink, the Vulkan layer applies the effects and the OpenGL library
+# stays out of the way, so they're never applied twice.
+#
+# --zink runs the game's OpenGL on Vulkan with Zink and applies the Vulkan layer, without the OpenGL library. For OpenGL
+# games the OpenGL library doesn't work with (OpenGL ES games, for example); it needs Mesa with Zink and a Vulkan driver.
+
+set -e
+
+usage()
+{
+    echo "usage: vkpost [--zink] game [arguments...]" >&2
+    echo "runs a Vulkan, DirectX (DXVK, VKD3D-Proton) or OpenGL game with vkPost's effects; in Steam's launch options: vkpost %command%" >&2
+    exit 1
+}
+
+zink=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --zink) zink=1; shift ;;
+        --help|-h) usage ;;
+        --) shift; break ;;
+        *) break ;;
+    esac
+done
+[ $# -gt 0 ] || usage
+
+export ENABLE_VKPOST=1
+
+if [ "$zink" = 1 ]; then
+    # Mesa's OpenGL on Vulkan, also on systems whose OpenGL comes from another vendor (NVIDIA)
+    export MESA_LOADER_DRIVER_OVERRIDE=zink
+    export __GLX_VENDOR_LIBRARY_NAME=mesa
+    for vendor in /usr/share/glvnd/egl_vendor.d/50_mesa.json /etc/glvnd/egl_vendor.d/50_mesa.json; do
+        if [ -z "${__EGL_VENDOR_LIBRARY_FILENAMES:-}" ] && [ -f "$vendor" ]; then
+            export __EGL_VENDOR_LIBRARY_FILENAMES="$vendor"
+        fi
+    done
+    exec "$@"
+fi
+
+# $LIB is expanded by the dynamic loader to the library folder of each program (lib64, lib32, lib/x86_64-linux-gnu,
+# ...), so 64 and 32-bit games each get their version; VKPOST_GL_LIBRARY overrides the path
+default_library='@gl_library@'
+library="${VKPOST_GL_LIBRARY:-$default_library}"
+if [ -n "$library" ]; then
+    export LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}$library"
+fi
+exec "$@"

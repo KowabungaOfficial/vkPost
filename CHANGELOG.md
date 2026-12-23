@@ -3,11 +3,14 @@
 ## Unreleased
 
 ### New
-- OpenGL games: start them with `vkpost-gl` (in Steam `vkpost-gl %command%`). The same effects (built-in and ReShade, compiled with ReShade's own GLSL code generator), config, keys, presets, reloading, on-screen messages, screenshots and before/after view as for Vulkan games. vkPost's OpenGL library draws the effects in the game's own context before each frame is shown and leaves the game's OpenGL state as it was. It needs OpenGL 4.3 and works with GLX and EGL, X11 and native Wayland, core and compatibility profiles, multisampled windows, and games that load OpenGL with `dlopen` and `dlsym` like SDL games. The packages, the AUR packages and `install.sh` include it, 64 and 32-bit
-- `vkpost-gl --zink` runs a game's OpenGL on Vulkan with Mesa's Zink driver and applies the Vulkan layer, for games the OpenGL library doesn't work with (OpenGL ES)
+- The `vkpost` launcher, one command for every game: `vkpost yourgame`, in Steam `vkpost %command%`. It enables the Vulkan layer and loads the OpenGL version, and the effects come from whatever the game draws with: Vulkan, DirectX through DXVK and VKD3D-Proton, or OpenGL. `ENABLE_VKPOST=1` keeps working for Vulkan and DirectX games
+- OpenGL games: the same effects (built-in and ReShade, compiled with ReShade's own GLSL code generator), config, keys, presets, reloading, on-screen messages, screenshots and before/after view as for Vulkan games. vkPost's OpenGL library draws the effects in the game's own context before each frame is shown and leaves the game's OpenGL state as it was. It needs OpenGL 4.3 and works with GLX and EGL, X11 and native Wayland, core and compatibility profiles, multisampled windows, and games that load OpenGL with `dlopen` and `dlsym` like SDL games. The packages, the AUR packages and `install.sh` include it, 64 and 32-bit
+- When a game's OpenGL runs on Vulkan with Mesa's Zink (the default on some drivers, like NVK), the Vulkan layer applies the effects and the OpenGL library leaves those contexts alone, so they're applied once
+- `vkpost --zink` runs a game's OpenGL on Zink and applies the Vulkan layer, for games the OpenGL library doesn't work with (OpenGL ES)
 
 ### Tests
-- `tests/run-gl-tests.sh` tests the OpenGL version in CI: GLX and EGL, the context profiles, ways of loading OpenGL, debug contexts for OpenGL errors, the program's state after every frame, every effect and ReShade collection, the controls, SDL on X11 and Wayland, also with the sanitizers
+- `tests/run-gl-tests.sh` tests the OpenGL version in CI: GLX and EGL, the context profiles, ways of loading OpenGL, debug contexts for OpenGL errors, the program's state after every frame, every effect and ReShade collection, the controls, SDL on X11 and Wayland, the launcher with OpenGL, Vulkan and Zink programs, also with the sanitizers
+- The package tests check that the launcher enables the Vulkan layer and loads the OpenGL library, 64 and 32-bit
 
 ## 0.7.0
 

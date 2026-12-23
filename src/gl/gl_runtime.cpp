@@ -5,6 +5,7 @@
 #include "gl_runtime.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -66,6 +67,7 @@ void main()
         {
             bool        usable = false;
             std::string unusableReason;
+            std::string skipReason; // unusable, but on purpose (not an error)
             Device      device;
             StateBlock  state;
             GLuint      presentProgram  = 0;
@@ -152,6 +154,11 @@ void main()
             state.device.renderer      = renderer ? renderer : "";
             Logger::info(std::string("OpenGL ") + version + " (" + state.device.renderer + ", "
                          + (state.device.compatibility ? "compatibility" : "core") + " profile)");
+            if (zinkHandledByVulkanLayer() && state.device.renderer.find("zink") != std::string::npos)
+            {
+                state.skipReason = "this OpenGL context runs on Vulkan (Zink), vkPost's Vulkan layer applies the effects";
+                return false;
+            }
             return true;
         }
 
@@ -559,6 +566,24 @@ void main()
         return !bypassed;
     }
 
+    namespace
+    {
+        std::atomic<bool> zinkByVulkanLayer{false};
+    } // namespace
+
+    void vulkanLayerHandlesZink()
+    {
+        if (!zinkByVulkanLayer.exchange(true))
+        {
+            Logger::debug("vkPost's Vulkan layer is enabled for Mesa's Zink");
+        }
+    }
+
+    bool zinkHandledByVulkanLayer()
+    {
+        return zinkByVulkanLayer.load();
+    }
+
     void beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress)
     {
         if (!context || width == 0 || height == 0)
@@ -597,7 +622,11 @@ void main()
                 {
                 }
             }
-            if (!slot->usable)
+            if (!slot->usable && !slot->skipReason.empty())
+            {
+                Logger::info(slot->skipReason);
+            }
+            else if (!slot->usable)
             {
                 Logger::err("vkPost can't apply effects in this OpenGL context: " + slot->unusableReason);
             }

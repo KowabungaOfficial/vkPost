@@ -109,7 +109,8 @@ shared_library(meson.project_name().to_lower(),
     install : true,
     install_dir : lib_dir)
 
-# The OpenGL version: libvkpost-gl.so, loaded into OpenGL games with LD_PRELOAD by the vkpost-gl launcher. It shares
+# The OpenGL version: libvkpost-gl.so, loaded into games with LD_PRELOAD by the vkpost launcher (which also enables the
+# Vulkan layer, so that it works for every game). It shares
 # the config, the controls, the built-in effects' shaders and the ReShade compiler with the Vulkan layer.
 if get_option('opengl')
     gl_common_src = [
@@ -173,7 +174,7 @@ if get_option('opengl')
         install: true,
         install_dir: lib_dir)
 
-    # the launcher, with the library's path for the dynamic loader: <prefix>/$LIB/libvkpost-gl.so, where $LIB is the
+    # the vkpost launcher, with the library's path for the dynamic loader: <prefix>/$LIB/libvkpost-gl.so, where $LIB is the
     # library folder of each program, so that one launcher serves 64 and 32-bit games. That only works when the
     # library is installed into the system's library folders (libdir as the system has it), else the path is fixed.
     gl_library = get_option('gl_preload_path')
@@ -185,8 +186,8 @@ if get_option('opengl')
     endif
     gl_launcher_conf = configuration_data()
     gl_launcher_conf.set('gl_library', gl_library)
-    configure_file(input: 'gl/vkpost-gl.in',
-        output: 'vkpost-gl',
+    configure_file(input: 'vkpost.in',
+        output: 'vkpost',
         configuration: gl_launcher_conf,
         install: true,
         install_dir: get_option('bindir'),

@@ -17,7 +17,7 @@ makedepends=('glslang' 'meson' 'ninja' 'spirv-headers' 'vulkan-headers' 'lib32-w
 optdepends=('reshade-shaders-git: collection of shaders to use with vkPost'
             'lib32-wayland: key bindings in native Wayland games'
             'lib32-libxkbcommon: key bindings in native Wayland games'
-            'vkpost: default config at /etc/vkPost.conf and the vkpost-gl launcher for OpenGL games')
+            'vkpost: default config at /etc/vkPost.conf and the vkpost launcher')
 source=("${url}/releases/download/v${pkgver}/vkPost-${pkgver}.tar.gz")
 # updated with updpkgsums when releasing, the release workflow does it automatically
 b2sums=('SKIP')
@@ -43,7 +43,7 @@ package() {
 
   DESTDIR="${pkgdir}" ninja -C build install
   mv "${pkgdir}/usr/share/vulkan/implicit_layer.d/vkPost.json" "${pkgdir}/usr/share/vulkan/implicit_layer.d/vkPost.x86.json"
-  # the OpenGL launcher is in vkpost, for 64 and 32-bit games
-  rm "${pkgdir}/usr/bin/vkpost-gl"
+  # the launcher is in vkpost, for 64 and 32-bit games
+  rm "${pkgdir}/usr/bin/vkpost"
   install -Dm 644 LICENSE -t "${pkgdir}/usr/share/licenses/${pkgname}"
 }

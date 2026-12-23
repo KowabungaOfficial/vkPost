@@ -13,6 +13,8 @@
 #include <stdexcept>
 #include <optional>
 
+#include <dlfcn.h>
+
 #include "util.hpp"
 #include "app_info.hpp"
 #include "keyboard_input.hpp"
@@ -436,6 +438,24 @@ namespace vkPost
             instanceDispatchMap[GetKey(*pInstance)] = dispatchTable;
             instanceMap[GetKey(*pInstance)]         = *pInstance;
             instanceVersionMap[GetKey(*pInstance)]  = modifiedCreateInfo.pApplicationInfo->apiVersion;
+        }
+
+        const char* engine = pCreateInfo->pApplicationInfo ? pCreateInfo->pApplicationInfo->pEngineName : nullptr;
+        if (engine)
+        {
+            Logger::debug(std::string("vkCreateInstance: engine ") + engine);
+        }
+        if (engine && std::strcmp(engine, "mesa zink") == 0)
+        {
+            // OpenGL on Vulkan with Mesa's Zink. When vkPost's OpenGL library is in the process too (the vkpost launcher
+            // loads it and enables this layer for every game), the effects have to be applied only once: here, to
+            // Zink's swapchains, and not in the OpenGL contexts. The library leaves contexts on Zink alone once told.
+            using Notify = void (*)();
+            if (auto notify = reinterpret_cast<Notify>(dlsym(RTLD_DEFAULT, "vkPostGlZinkUsesVulkanLayer")))
+            {
+                Logger::debug("vkPost's OpenGL library is loaded, the effects for Zink are applied by the Vulkan layer");
+                notify();
+            }
         }
 
         return ret;
