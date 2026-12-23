@@ -13,6 +13,8 @@ module instead of nullptr. Code outside of functions, such as the non-constant g
 "float c, c = -c;", crashed the compiler (a null pointer write, in 6.8 too); now the parser reports error X3011.
 
 Local change: effect_preprocessor.cpp, expand_macro() argument prescan: stops at a token that ends with the argument
-end marker (an unterminated string literal in a macro argument swallows it) and at the end of the file. Before, a
-shader like "#define f(s) s" / "f(()\"" / ")" made the preprocessor loop forever and use memory without limit
-(new in 6.9; 6.8 stopped with an error before getting there).
+end marker (an unterminated string literal in a macro argument swallows it) and, with an error, when all input is used
+up (checked before consume(), like the argument collection in evaluate_identifier_as_macro() does: at the end consume()
+keeps returning the last token, never end_of_file). Before, shaders like "#define f(s) s" / "f(()\"" / ")" and
+"#define f(a) a" / "f(f(\"" / "))" made the preprocessor loop forever and use memory without limit (new in 6.9; 6.8
+stopped with an error before getting there).

@@ -1395,21 +1395,24 @@ void reshadefx::preprocessor::expand_macro(const std::string &name, const macro 
 			push(arguments[index] + static_cast<char>(macro_replacement_argument));
 			while (true)
 			{
+				// vkPost: when the end marker was swallowed (by an unterminated string literal, or by a macro call in the
+				// argument whose own arguments ran past it), this loop ran forever at the end of the file, growing the
+				// output without limit: consume() keeps the last token once all input is used up
+				if (peek(tokenid::end_of_file))
+				{
+					error(_token.location, "unexpected end of file in macro argument");
+					break;
+				}
+
 				// Consume all tokens of the argument (until the end marker is reached)
 				consume();
 
 				if (_token == tokenid::unknown && _current_token_raw_data[0] == macro_replacement_argument)
 					break;
-				// vkPost: an unterminated string literal in the argument swallows the end marker, so it never came and
-				// this loop ran forever at the end of the file, growing the output without limit
+				// vkPost: an unterminated string literal in the argument ends with the end marker
 				if (!_current_token_raw_data.empty() && _current_token_raw_data.back() == static_cast<char>(macro_replacement_argument))
 				{
 					input.append(_current_token_raw_data, 0, _current_token_raw_data.size() - 1);
-					break;
-				}
-				if (_token == tokenid::end_of_file)
-				{
-					error(_token.location, "unexpected end of file in macro argument");
 					break;
 				}
 				if (_token == tokenid::identifier && evaluate_identifier_as_macro())

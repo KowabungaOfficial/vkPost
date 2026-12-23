@@ -151,9 +151,10 @@ jobs:
           git clone -q --depth 1 https://github.com/crosire/reshade-shaders -b slim /tmp/reshade-shaders
           mkdir -p corpus-fx
           find /tmp/reshade-shaders/Shaders -name '*.fx' -size -64k -exec cp {} corpus-fx/ \;
-          # the two shaders that crashed and hung ReShade 6.9.1's compiler
+          # the shaders that crashed and hung ReShade 6.9.1's compiler
           printf 'float c, c = -c;\n' >corpus-fx/global-initializer.fx
           printf '#define f(s) s\nf(()"\n)\n' >corpus-fx/macro-string.fx
+          printf '#define f(a) a\nf(f("\n))\n' >corpus-fx/nested-macro-string.fx
           ./fuzz_reshade -max_total_time=180 -timeout=10 -rss_limit_mb=2048 -max_len=65536 corpus-fx
 
       - name: Upload logs
@@ -300,7 +301,10 @@ jobs:
       - name: Build the .deb packages (Debian 12, amd64 and i386)
         run: |
           docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src debian:bookworm packaging/build-deb.sh /out
-          docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bookworm packaging/build-deb.sh /out
+          # Docker 29.4 on the Ubuntu 26.04 runners blocks socketcall(2), which 32-bit glibc uses for every socket,
+          # so a 32-bit container has no network (actions/runner-images#14790): lift the seccomp filter for it
+          docker run --rm --security-opt seccomp=unconfined -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src \
+            i386/debian:bookworm packaging/build-deb.sh /out
 
       - uses: actions/upload-artifact@v7
         with:
@@ -325,7 +329,10 @@ jobs:
           path: packages
 
       - name: Install and test
-        run: docker run --rm -v "$PWD:/src:ro" -w /src "${{ matrix.image }}" packaging/test-packages.sh /src/packages
+        # see the i386 build above for the seccomp option
+        run: |
+          docker run --rm ${{ startsWith(matrix.image, 'i386/') && '--security-opt seccomp=unconfined' || '' }} \
+            -v "$PWD:/src:ro" -w /src "${{ matrix.image }}" packaging/test-packages.sh /src/packages
 
   distro-packages-release:
     name: Attach the Fedora and Debian packages to the release

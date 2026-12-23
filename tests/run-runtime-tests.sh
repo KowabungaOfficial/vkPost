@@ -132,6 +132,9 @@ run_cube global-initializer "effects=cas:bad;bad=$GLOBAL_FX" 'effect "bad" could
 MACRO_FX="$WORK/MacroString.fx"
 printf '#define f(s) s\nf(()"\n)\nfloat4 PS(float4 p : SV_Position) : SV_Target { return 1; }\ntechnique T { pass { PixelShader = PS; } }\n' >"$MACRO_FX"
 run_cube unterminated-string-in-macro "effects=cas:bad;bad=$MACRO_FX" 'effect "bad" could not be loaded'
+NESTED_MACRO_FX="$WORK/NestedMacroString.fx"
+printf '#define f(a) a\nf(f("\n))\nfloat4 PS(float4 p : SV_Position) : SV_Target { return 1; }\ntechnique T { pass { PixelShader = PS; } }\n' >"$NESTED_MACRO_FX"
+run_cube unterminated-string-in-nested-macro "effects=cas:bad;bad=$NESTED_MACRO_FX" 'effect "bad" could not be loaded'
 
 echo "== sharpening: cas and dls against a model of the shader, and what their options promise"
 SHARP="$WORK/sharpening"
