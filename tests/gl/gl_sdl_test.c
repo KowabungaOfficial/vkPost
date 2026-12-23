@@ -55,7 +55,10 @@ int main(int argc, char** argv)
         fprintf(stderr, "SDL_GL_CreateContext: %s\n", SDL_GetError());
         return 2;
     }
-    printf("video driver: %s\n", SDL_GetCurrentVideoDriver());
+    SDL_version linked;
+    SDL_GetVersion(&linked);
+    printf("video driver: %s, SDL %d.%d.%d\n", SDL_GetCurrentVideoDriver(), linked.major, linked.minor, linked.patch);
+    fflush(stdout);
 
     ClearColorFn clearColor = (ClearColorFn) SDL_GL_GetProcAddress("glClearColor");
     ClearFn      clear      = (ClearFn) SDL_GL_GetProcAddress("glClear");
@@ -79,6 +82,13 @@ int main(int argc, char** argv)
         clearColor(1.0f, 1.0f, 1.0f, 1.0f);
         clear(GL_COLOR_BUFFER_BIT);
         SDL_GL_SwapWindow(window);
+        if (frame == 9)
+        {
+            printf("drawable %dx%d\n", w, h);
+            // the test script waits for this before taking its screenshot, then ends the program with SIGTERM
+            printf("10 frames drawn\n");
+            fflush(stdout);
+        }
 
         SDL_Event event;
         while (SDL_PollEvent(&event))

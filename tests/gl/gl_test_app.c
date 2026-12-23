@@ -302,10 +302,20 @@ static void reportPixels(Display* display, Window window, int w, int h)
     }
 }
 
+#ifndef GL_DEBUG_SOURCE_SHADER_COMPILER
+#define GL_DEBUG_SOURCE_SHADER_COMPILER 0x8248
+#endif
+
 static void GLAPIENTRY debugCallback(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar* message, const void* user)
 {
-    (void) source, (void) id, (void) length, (void) user;
-    if (type == GL_DEBUG_TYPE_ERROR || type == GL_DEBUG_TYPE_UNDEFINED_BEHAVIOR || type == GL_DEBUG_TYPE_DEPRECATED_BEHAVIOR
+    (void) id, (void) length, (void) user;
+    if (source == GL_DEBUG_SOURCE_SHADER_COMPILER)
+    {
+        // a shader that doesn't compile (expected for some ReShade shaders) is reported by vkPost as its own error,
+        // some drivers also send the compiler's message here
+        fprintf(stderr, "GL DEBUG shader compiler: %s\n", message);
+    }
+    else if (type == GL_DEBUG_TYPE_ERROR || type == GL_DEBUG_TYPE_UNDEFINED_BEHAVIOR || type == GL_DEBUG_TYPE_DEPRECATED_BEHAVIOR
         || (type != GL_DEBUG_TYPE_PERFORMANCE && type != GL_DEBUG_TYPE_OTHER && severity == GL_DEBUG_SEVERITY_HIGH))
     {
         fprintf(stderr, "GL DEBUG ERROR: %s\n", message);

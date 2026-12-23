@@ -30,7 +30,11 @@ WORK="$(mktemp -d /tmp/vkpost-gl-tests-XXXXXX)"
 XVFB_PID=""
 cleanup() {
     [ -n "$XVFB_PID" ] && kill "$XVFB_PID" 2>/dev/null
-    rm -rf "$WORK"
+    if [ "${FAILED:-0}" = 0 ]; then
+        rm -rf "$WORK"
+    else
+        echo "logs and screenshots are in $WORK (kept)"
+    fi
 }
 trap cleanup EXIT
 
@@ -327,18 +331,33 @@ else
     echo "== skipping vkpost-gl --zink (needs glxinfo and Mesa's Zink, and the Vulkan layer built)"
 fi
 
+# waits until the SDL test program has drawn 10 frames (slow with the sanitizers), 0 if it has
+wait_for_frames() {
+    for _ in $(seq 1 600); do
+        grep -q '10 frames drawn' "$1" && return 0
+        kill -0 "$2" 2>/dev/null || return 1
+        sleep 0.1
+    done
+    return 1
+}
+
 # SDL loads OpenGL with dlopen and dlsym, like most native games
 if [ -f "$SDL_APP" ]; then
     echo "== SDL"
     log="$WORK/sdl-x11.log"
-    VKPOST_CONFIG="$GRAY" LD_PRELOAD="$PRELOAD" SDL_VIDEODRIVER=x11 timeout 120 "$SDL_APP" --frames 60 --wait-ms 50 >"$log" 2>&1 &
+    VKPOST_CONFIG="$GRAY" LD_PRELOAD="$PRELOAD" SDL_VIDEODRIVER=x11 timeout 120 "$SDL_APP" --frames 100000 --wait-ms 30 >"$log" 2>&1 &
     SDL_PID=$!
-    sleep 2
-    import -window "$(xdotool search --name vkpost-gl-sdl-test | head -n1)" "$WORK/sdl-x11.png" 2>/dev/null
+    problems=""
+    if wait_for_frames "$log" "$SDL_PID"; then
+        import -window "$(xdotool search --name vkpost-gl-sdl-test | head -n1)" "$WORK/sdl-x11.png" 2>/dev/null
+    else
+        problems+="no frames drawn; "
+    fi
+    kill -TERM "$SDL_PID" 2>/dev/null # SDL turns it into a quit event
     wait "$SDL_PID"
     code=$?
-    problems=""
     [ "$code" -eq 0 ] || problems+="exit code $code; "
+    grep -q 'frames done' "$log" || problems+="didn't quit cleanly; "
     grep -q 'vkPost err' "$log" && problems+="$(grep -m1 'vkPost err' "$log"); "
     color_near "$(png_pixel "$WORK/sdl-x11.png" 160 60)" "$GRAY_TOP" || problems+="top is $(png_pixel "$WORK/sdl-x11.png" 160 60); "
     if [ -z "$problems" ]; then pass sdl-x11; else fail sdl-x11 "$problems"; fi
@@ -359,18 +378,38 @@ if [ -f "$SDL_APP" ]; then
             problems+="sway did not start; "
         else
             env -u DISPLAY XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" SDL_VIDEODRIVER=wayland VKPOST_CONFIG="$GRAY" \
-                LD_PRELOAD="$PRELOAD" timeout 120 "$SDL_APP" --frames 60 --wait-ms 50 >"$log" 2>&1 &
+                LD_PRELOAD="$PRELOAD" timeout 120 "$SDL_APP" --frames 100000 --wait-ms 30 >"$log" 2>&1 &
             SDL_PID=$!
-            sleep 3
-            XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" grim "$WORK/sdl-wayland.png"
+            if wait_for_frames "$log" "$SDL_PID"; then
+                sleep 0.5 # until sway has shown the newest frame
+                XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" grim "$WORK/sdl-wayland.png"
+            else
+                problems+="no frames drawn; "
+            fi
+            kill -TERM "$SDL_PID" 2>/dev/null
             wait "$SDL_PID"
             code=$?
             [ "$code" -eq 0 ] || problems+="exit code $code; "
+            grep -q 'frames done' "$log" || problems+="didn't quit cleanly; "
             grep -q 'video driver: wayland' "$log" || problems+="not on Wayland; "
             grep -q 'vkPost err' "$log" && problems+="$(grep -m1 'vkPost err' "$log"); "
             # the window fills the output: the top half red, the bottom half blue
             color_near "$(png_pixel "$WORK/sdl-wayland.png" 320 100)" "$GRAY_TOP" || problems+="top is $(png_pixel "$WORK/sdl-wayland.png" 320 100); "
             color_near "$(png_pixel "$WORK/sdl-wayland.png" 320 400)" "$GRAY_BOTTOM" || problems+="bottom is $(png_pixel "$WORK/sdl-wayland.png" 320 400); "
+            if [ -n "$problems" ]; then
+                # for comparison: the same program without vkPost
+                env -u DISPLAY XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" SDL_VIDEODRIVER=wayland \
+                    timeout 120 "$SDL_APP" --frames 100000 --wait-ms 30 >"$WORK/sdl-wayland-without-vkpost.log" 2>&1 &
+                SDL_PID=$!
+                if wait_for_frames "$WORK/sdl-wayland-without-vkpost.log" "$SDL_PID"; then
+                    sleep 0.5
+                    XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" grim "$WORK/sdl-wayland-without-vkpost.png"
+                    problems+="without vkPost top is $(png_pixel "$WORK/sdl-wayland-without-vkpost.png" 320 100), bottom $(png_pixel "$WORK/sdl-wayland-without-vkpost.png" 320 400); "
+                fi
+                kill -TERM "$SDL_PID" 2>/dev/null
+                wait "$SDL_PID" 2>/dev/null
+                XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" swaymsg -t get_tree >"$WORK/sway-tree.json" 2>&1
+            fi
         fi
         kill "$SWAY_PID" 2>/dev/null
         wait "$SWAY_PID" 2>/dev/null
