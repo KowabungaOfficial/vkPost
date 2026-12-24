@@ -144,7 +144,6 @@ namespace vkPost
             }
             const VkImageUsageFlags storageUsage = module.textures[i].storage_access ? VK_IMAGE_USAGE_STORAGE_BIT : 0;
             // views for sampling and rendering don't include the storage usage (an sRGB format can't be a storage image)
-            const VkImageUsageFlags viewUsage = storageUsage ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0;
             const VkImageUsageFlags sampledUsage = storageUsage ? VK_IMAGE_USAGE_SAMPLED_BIT : 0;
             textureViewTypes[module.textures[i].unique_name] = viewType;
             textureMipLevels[module.textures[i].unique_name] = module.textures[i].levels;
@@ -188,6 +187,8 @@ namespace vkPost
                 }
                 // render targets are 2D; 1D and 3D textures are only written by compute shaders
                 const VkImageUsageFlags attachmentUsage = imageType == VK_IMAGE_TYPE_2D ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0;
+                // the views of a texture compute shaders write are also its render targets (the same views at one level)
+                const VkImageUsageFlags viewUsage = storageUsage ? VK_IMAGE_USAGE_SAMPLED_BIT | attachmentUsage : 0;
                 std::vector<VkImage>    images          = createImages(pLogicalDevice,
                                                            1,
                                                            textureExtent,
@@ -209,7 +210,7 @@ namespace vkPost
                                                               VK_IMAGE_ASPECT_COLOR_BIT,
                                                               module.textures[i].levels,
                                                               0,
-                                                              sampledUsage)[0]);
+                                                              viewUsage)[0]);
 
                 std::vector<VkImageView> imageViewsSRGB =
                     std::vector<VkImageView>(inputImages.size(),
@@ -220,7 +221,7 @@ namespace vkPost
                                                               VK_IMAGE_ASPECT_COLOR_BIT,
                                                               module.textures[i].levels,
                                                               0,
-                                                              sampledUsage)[0]);
+                                                              viewUsage)[0]);
 
                 textureImageViewsUNORM[module.textures[i].unique_name] = imageViewsUNORM;
                 textureImageViewsSRGB[module.textures[i].unique_name]  = imageViewsSRGB;
