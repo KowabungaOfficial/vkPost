@@ -37,6 +37,7 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -493,6 +494,22 @@ namespace
         CHECK(control.takePresetRequest().empty()); // the next one
         control.runCommand("dance", reload, preset); // unknown: logged, nothing changes
         CHECK(control.effectsEnabled && control.showTimings);
+        // a reload keeps the times turned on with the key or a command, unless the config's showTimings changed
+        control.applyConfig(&config);
+        CHECK(control.showTimings);
+        sandbox.write("vkPost.conf", "effects = cas:smaa\nshowTimings = on\n[warm]\neffects = color\n");
+        config.reload();
+        control.applyConfig(&config);
+        CHECK(control.showTimings);
+        control.runCommand("timings off", reload, preset);
+        control.applyConfig(&config);
+        CHECK(!control.showTimings);
+        sandbox.write("vkPost.conf", "effects = cas:smaa\nshowTimings = off\n[warm]\neffects = color\n");
+        config.reload();
+        control.runCommand("timings on", reload, preset);
+        control.applyConfig(&config); // on -> off in the config: off
+        CHECK(!control.showTimings);
+        control.runCommand("timings on", reload, preset);
 
         const std::string state = control.stateText(&config);
         CHECK(state.rfind("pid=" + std::to_string(getpid()) + "\n", 0) == 0);
@@ -530,9 +547,25 @@ namespace
             CHECK(!fs::exists(folder + "/commands/100-1") && !fs::exists(folder + "/commands/200-1"));
             CHECK(fs::exists(folder + "/commands/.300-1"));
             CHECK(remote.poll(1400000000).empty());
+            // only files: a link isn't followed but removed, as is a pipe (reading it would block); a folder stays; lines
+            // longer than 512 characters aren't commands
+            sandbox.write("secret.txt", "off\n");
+            fs::create_symlink(sandbox.dir / "secret.txt", folder + "/commands/150-link");
+            CHECK(mkfifo((folder + "/commands/160-fifo").c_str(), 0600) == 0);
+            fs::create_directories(folder + "/commands/170-folder");
+            std::ofstream(folder + "/commands/180-long") << std::string(600, 'x') << "\ntoggle\n";
+            const auto odd = remote.poll(1600000000);
+            CHECK(odd.size() == 1 && odd[0] == "toggle");
+            CHECK(!fs::exists(fs::symlink_status(folder + "/commands/150-link")) && fs::exists(sandbox.dir / "secret.txt"));
+            CHECK(!fs::exists(fs::symlink_status(folder + "/commands/160-fifo")));
+            CHECK(fs::is_directory(folder + "/commands/170-folder"));
+            fs::remove(folder + "/commands/170-folder");
+            CHECK(printableText("preset \x01\xff ok", 100) == "preset ?? ok");
+            CHECK(printableText(std::string(200, 'a'), 120) == std::string(120, 'a') + "...");
+
             // a command in the same tick of a file system with coarse times: found by the look once a second
             std::ofstream(folder + "/commands/400-1") << "reload\n";
-            const auto late = remote.poll(2500000000);
+            const auto late = remote.poll(3500000000);
             CHECK(late.size() == 1 && late[0] == "reload");
 
             remote.publish("effects=on\n");
@@ -568,6 +601,81 @@ namespace
         }
         // and its own folder goes with it
         CHECK(!folder.empty() && !fs::exists(folder));
+
+        // folders being made: kept for a minute (the lock file is there before it's locked), then removed when their
+        // lock is free or missing
+        const std::string root = RemoteControl::controlRoot();
+        const auto        old  = fs::file_time_type::clock::now() - std::chrono::minutes(2);
+        fs::create_directories(root + "/.new-1-vulkan-000001");
+        std::ofstream(root + "/.new-1-vulkan-000001/lock");
+        fs::create_directories(root + "/.new-2-vulkan-000002");
+        fs::create_directories(root + "/.new-3-vulkan-000003");
+        fs::last_write_time(root + "/.new-3-vulkan-000003", old);
+        fs::create_directories(root + "/.new-4-vulkan-000004");
+        std::ofstream(root + "/.new-4-vulkan-000004/lock");
+        fs::last_write_time(root + "/.new-4-vulkan-000004", old);
+        fs::create_directories(root + "/.new-5-vulkan-000005");
+        const int held = open((root + "/.new-5-vulkan-000005/lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        CHECK(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0);
+        fs::last_write_time(root + "/.new-5-vulkan-000005", old);
+        RemoteControl::removeStale(root);
+        CHECK(fs::exists(root + "/.new-1-vulkan-000001")); // new, lock not taken yet
+        CHECK(fs::exists(root + "/.new-2-vulkan-000002")); // new, no lock yet
+        CHECK(!fs::exists(root + "/.new-3-vulkan-000003")); // old, no lock
+        CHECK(!fs::exists(root + "/.new-4-vulkan-000004")); // old, lock free
+        CHECK(fs::exists(root + "/.new-5-vulkan-000005")); // old, locked
+        close(held);
+        for (const char* name : {"/.new-1-vulkan-000001", "/.new-2-vulkan-000002", "/.new-5-vulkan-000005"})
+            fs::remove_all(root + name);
+        // what a game that ended couldn't remove: gone when its lock is free
+        fs::create_directories(root + "/.gone-6-vulkan-000006/commands");
+        std::ofstream(root + "/.gone-6-vulkan-000006/lock");
+        fs::create_directories(root + "/.gone-7-vulkan-000007");
+        const int gone = open((root + "/.gone-7-vulkan-000007/lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        CHECK(gone >= 0 && flock(gone, LOCK_EX | LOCK_NB) == 0);
+        RemoteControl::removeStale(root);
+        CHECK(!fs::exists(root + "/.gone-6-vulkan-000006"));
+        CHECK(fs::exists(root + "/.gone-7-vulkan-000007")); // still being removed by its game
+        close(gone);
+        RemoteControl::removeStale(root);
+        CHECK(!fs::exists(root + "/.gone-7-vulkan-000007"));
+
+        // games starting at the same moment: each keeps its folder (another one's look for stale folders used to take
+        // a folder that didn't have its lock yet)
+        int lost = 0;
+        for (int round = 0; round < 12; round++)
+        {
+            int go[2];
+            CHECK(pipe(go) == 0);
+            std::vector<pid_t> children;
+            for (int i = 0; i < 16; i++)
+            {
+                const pid_t child = fork();
+                if (child == 0)
+                {
+                    close(go[1]);
+                    char c;
+                    (void) !read(go[0], &c, 1);
+                    RemoteControl racing("vulkan");
+                    racing.poll(nowNs());
+                    usleep(20000);
+                    _exit(!racing.folder().empty() && fs::exists(racing.folder() + "/lock") ? 0 : 1);
+                }
+                children.push_back(child);
+            }
+            close(go[0]);
+            close(go[1]);
+            for (pid_t child : children)
+            {
+                int status = 0;
+                waitpid(child, &status, 0);
+                lost += !WIFEXITED(status) || WEXITSTATUS(status) != 0;
+            }
+        }
+        CHECK(lost == 0);
+        // they ended without removing their folders (_exit): stale now
+        RemoteControl::removeStale(root);
+        CHECK(fs::is_empty(root));
 
         // remoteControl = off: no folder
         sandbox.write("vkPost.conf", "effects = cas\nremoteControl = off\n");

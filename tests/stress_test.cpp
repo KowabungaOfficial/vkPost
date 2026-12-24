@@ -481,7 +481,8 @@ namespace
         return 0;
     }
 
-    int threads()
+    // three threads with a device and swapchain each, recreated every 25 frames at another size (smaller ones too)
+    int threads(int frames)
     {
         Context c      = init();
         auto    worker = [&c](int frameCount) {
@@ -494,13 +495,13 @@ namespace
             {
                 s.present();
                 if (i % 25 == 24)
-                    s.create(&d, surface, {400u + i, 300u}, true);
+                    s.create(&d, surface, {i % 50 == 49 ? 1u + i % 7 : 400u + i % 300, i % 50 == 49 ? 1u + i % 5 : 300u}, true);
             }
             s.destroy();
             d.destroy();
             vkDestroySurfaceKHR(c.instance, surface, nullptr);
         };
-        std::thread t1(worker, 100), t2(worker, 100), t3(worker, 60);
+        std::thread t1(worker, frames), t2(worker, frames), t3(worker, frames * 3 / 5);
         t1.join();
         t2.join();
         t3.join();
@@ -657,7 +658,7 @@ int main(int argc, char** argv)
     else if (scenario == "multi")
         result = multi();
     else if (scenario == "threads")
-        result = threads();
+        result = threads(argc > 2 ? std::atoi(argv[2]) : 100);
     else if (scenario == "reload")
         result = reload();
     else if (scenario == "leak")

@@ -42,13 +42,16 @@ def check(condition, text):
 
 
 def make_game(root, name, state, locked=True):
+    """As vkPost does it: made under a name starting with "." with its lock taken, then renamed into place."""
     folder = os.path.join(root, name)
-    os.makedirs(os.path.join(folder, "commands"))
-    with open(os.path.join(folder, "state"), "w") as file:
+    staging = os.path.join(root, ".new-" + name)
+    os.makedirs(os.path.join(staging, "commands"))
+    with open(os.path.join(staging, "state"), "w") as file:
         file.write(state)
-    lock_fd = os.open(os.path.join(folder, "lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    lock_fd = os.open(os.path.join(staging, "lock"), os.O_RDWR | os.O_CREAT, 0o600)
     if locked:
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.rename(staging, folder)
     return folder, lock_fd
 
 
@@ -129,8 +132,98 @@ def tests():
         os.close(flatpak_lock)
         check(asyncio.run(plugin.status()) == [], "no games after they ended")
 
+    odd_folders()
+    churn()
     print("decky backend: %s" % ("ok" if failures == 0 else "%d failed" % failures))
     return failures == 0
+
+
+def odd_folders():
+    """Folders that vkPost doesn't make: the backend skips them and never waits on them."""
+    with tempfile.TemporaryDirectory() as home:
+        plugin = load_backend(home).Plugin()
+        root = os.path.join(home, ".cache", "vkPost", "control")
+        os.makedirs(root)
+        fifo_game, fifo_lock = make_game(root, "1-vulkan-aaaaaa", "")
+        os.unlink(os.path.join(fifo_game, "state"))
+        os.mkfifo(os.path.join(fifo_game, "state"))
+        huge_game, huge_lock = make_game(root, "2-vulkan-bbbbbb", "app=" + "x" * 5000000 + "\npresets=" + "p," * 100000 + "\n")
+        binary_game, binary_lock = make_game(root, "3-opengl-cccccc", "")
+        with open(os.path.join(binary_game, "state"), "wb") as file:
+            file.write(bytes(range(256)) * 20)
+        fifo_lock_folder = os.path.join(root, "4-vulkan-dddddd")
+        os.makedirs(fifo_lock_folder)
+        os.mkfifo(os.path.join(fifo_lock_folder, "lock"))
+        with open(os.path.join(root, "a-file"), "w") as file:
+            file.write("x")
+        os.makedirs(os.path.join(root, "no-lock"))
+
+        start = time.monotonic()
+        games = {game["id"]: game for game in asyncio.run(plugin.status())}
+        check(time.monotonic() - start < 2, "status waited %.1f s" % (time.monotonic() - start))
+        check("1-vulkan-aaaaaa" not in games, "a FIFO as state is skipped")
+        huge = games.get("2-vulkan-bbbbbb", {})
+        check(len(huge.get("app", "")) == 200 and len(huge.get("presets", [])) == 0, "a huge state is cut: %d" % len(huge.get("app", "")))
+        check(set(games) == {"2-vulkan-bbbbbb", "3-opengl-cccccc"}, "games: %r" % sorted(games))
+        check(os.path.isdir(os.path.join(root, "no-lock")) and os.path.exists(os.path.join(root, "a-file")),
+              "what isn't a game's folder stays")
+        start = time.monotonic()
+        check(asyncio.run(plugin.send("1-vulkan-aaaaaa", "toggle")) is False, "no command waits on a FIFO")
+        check(time.monotonic() - start < 3, "send waited %.1f s" % (time.monotonic() - start))
+        for fd in (fifo_lock, huge_lock, binary_lock):
+            os.close(fd)
+
+
+def churn():
+    """Games start and stop while the panel asks for their status and sends commands, as fast as it can."""
+    with tempfile.TemporaryDirectory() as home:
+        plugin = load_backend(home).Plugin()
+        root = os.path.join(home, ".cache", "vkPost", "control")
+        os.makedirs(root)
+        stop = threading.Event()
+        removed_while_running = []
+
+        def game_life(number):
+            round_number = 0
+            while not stop.is_set():
+                round_number += 1
+                name = "%d-vulkan-%06d" % (number, round_number)
+                folder, lock_fd = make_game(root, name, "app=Game%d\napi=vulkan\ncommands=0\n" % number)
+                game_stop = threading.Event()
+                thread = threading.Thread(target=fake_game, args=(folder, game_stop))
+                thread.start()
+                time.sleep(0.3 + (number % 4) * 0.1)
+                if not os.path.isdir(folder):
+                    removed_while_running.append(name)
+                game_stop.set()
+                thread.join()
+                os.close(lock_fd)  # the game is gone: its folder stays until someone cleans up
+
+        threads = [threading.Thread(target=game_life, args=(number,)) for number in range(1, 9)]
+        for thread in threads:
+            thread.start()
+
+        async def panel():
+            asked = taken = 0
+            for index in range(80):
+                games = await plugin.status()
+                if games:
+                    asked += 1
+                    command = ["toggle", "on", "preset next", "split on", "timings off"][index % 5]
+                    if await plugin.send(games[index % len(games)]["id"], command):
+                        taken += 1
+            print("decky backend churn: %d of %d commands taken" % (taken, asked))
+            return asked, taken
+
+        try:
+            asked, taken = asyncio.run(panel())
+        finally:
+            stop.set()
+            for thread in threads:
+                thread.join()
+        check(not removed_while_running, "folders of running games removed: %r" % removed_while_running[:3])
+        check(asked > 60 and taken > asked // 2, "commands taken: %d of %d" % (taken, asked))
+        check(asyncio.run(plugin.status()) == [] and os.listdir(root) == [], "all gone at the end: %r" % os.listdir(root)[:3])
 
 
 def live(home, commands):

@@ -36,6 +36,9 @@ namespace vkPost
 
         std::vector<std::string>             effectNames;
         std::vector<std::string>             effectErrors; // effects that failed to load, "name: reason"
+        // the config changed while another device or queue family presented: its effects are built again in its own
+        // next present, where its queue is safe to upload on
+        bool rebuildPending = false;
         std::vector<std::shared_ptr<Effect>> effects;
         std::shared_ptr<Effect>              defaultTransfer;
         std::vector<VkCommandBuffer>         commandBuffersEffect;

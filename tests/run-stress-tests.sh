@@ -4,6 +4,7 @@
 #
 # usage: tests/run-stress-tests.sh [build-dir]
 #   SANITIZER_PRELOAD=/path/libasan.so:/path/libubsan.so  for a build with -Db_sanitize=address,undefined
+#   STRESS_ONLY=<regular expression>  runs only the cases whose names match
 
 set -u
 
@@ -17,10 +18,11 @@ for f in "$LIB" "$TEST"; do
 done
 
 WORK="$(mktemp -d /tmp/vkpost-stress-XXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+trap '[ -n "${KEEP_WORK:-}" ] || rm -rf "$WORK"' EXIT
 
 export XDG_DATA_HOME="$WORK/data"
 export XDG_CONFIG_HOME="$WORK/config"
+export XDG_CACHE_HOME="$WORK/cache"
 mkdir -p "$XDG_DATA_HOME/vulkan/implicit_layer.d" "$XDG_CONFIG_HOME"
 sed "s|\"library_path\": \"[^\"]*\"|\"library_path\": \"$LIB\"|" "$BUILD_DIR/config/vkPost.json" \
     >"$XDG_DATA_HOME/vulkan/implicit_layer.d/vkPost.json"
@@ -44,9 +46,15 @@ FAILED=0
 FAILED_NAMES=()
 
 # run <name> <config> <scenario> [args...]
+# STRESS_ONLY: whether a case is to run
+selected() {
+    [ -z "${STRESS_ONLY:-}" ] || [[ "$1" =~ $STRESS_ONLY ]]
+}
+
 run() {
     local name="$1" config="$2"
     shift 2
+    selected "$name" || return 0
     local log="$WORK/$name.log"
     printf 'effects = cas\nlutFile = %s\n' "$LUT" >"$VKPOST_CONFIG_FILE"
     VKPOST_CONFIG="$config;lutFile=$LUT" LD_PRELOAD="${SANITIZER_PRELOAD:-}" timeout 300 "$TEST" "$@" >"$log" 2>&1
@@ -97,7 +105,9 @@ VKPOST_DISABLE_MUTABLE_FORMAT=1 run "overlay-no-mutable" "effects=color;$OVERLAY
 run "overlay-formats" "effects=color;$OVERLAY;screenshotAtFrame=2:6:10:14:18:22:26:30:34:38" formats
 run "overlay-osd-positions" "effects=cas;osdOnLaunch=on;osdPosition=bottom-right;osdScale=7" resize
 shots=$(find "$WORK/shots" -name '*.png' 2>/dev/null | wc -l)
-if [ "$shots" -ge 10 ] && ! find "$WORK/shots" -name '*.tmp' | grep -q .; then
+if [ -n "${STRESS_ONLY:-}" ]; then
+    : # the screenshot checks need the overlay cases
+elif [ "$shots" -ge 10 ] && ! find "$WORK/shots" -name '*.tmp' | grep -q .; then
     echo "PASS  screenshots ($shots PNG files)"
     PASSED=$((PASSED + 1))
 else
@@ -105,7 +115,7 @@ else
     FAILED=$((FAILED + 1))
     FAILED_NAMES+=("screenshots")
 fi
-if command -v identify >/dev/null; then
+if [ -z "${STRESS_ONLY:-}" ] && command -v identify >/dev/null; then
     bad=0
     for png in "$WORK"/shots/*.png; do
         identify "$png" >/dev/null 2>&1 || { echo "      broken PNG: $png"; bad=$((bad + 1)); }
@@ -121,6 +131,104 @@ run "sharpening-resize" "effects=cas:dls:cas;casSharpness=3.0;casDenoise=0.6;cas
 run "new-effects-resize" "effects=rcas:grain:vignette;rcasDenoise=on;grainColored=on;showTimings=on" resize
 run "new-effects-formats" "effects=rcas:grain:vignette:color:lut:deband:fxaa:smaa;lutFile=$LUT;showTimings=on" formats
 run "timings-threads" "effects=cas:grain;showTimings=on" threads
+
+# ReShade compute shaders, 1D and 3D textures, setup techniques, passes that keep pixels, depth: sizes down to 1x1, every
+# swapchain format, several swapchains and threads
+SHADERS="$SRC_DIR/tests/shaders"
+COMPUTE="effects=store:volume:shared:mips:once:keep:oned:depth:smaa;store=Store@$SHADERS/Compute.fx;volume=Volume@$SHADERS/Compute.fx"
+COMPUTE+=";shared=Shared@$SHADERS/Compute.fx;mips=Mips@$SHADERS/Compute.fx;once=$SHADERS/Once.fx;keep=Discard@$SHADERS/Keep.fx"
+COMPUTE+=";oned=$SHADERS/Texture1D.fx;depth=$SHADERS/Depth.fx;smaaEdgeDetection=depth;depthCapture=on;showTimings=on"
+run "compute-resize" "$COMPUTE" resize
+run "compute-formats" "$COMPUTE" formats
+run "compute-multi" "$COMPUTE" multi
+run "compute-threads" "$COMPUTE" threads
+run "compute-frames" "$COMPUTE" frames 60 33x17
+
+# commands from outside while three threads present and resize (down to 1x1): every command, nonsense, odd files, from
+# three senders at once; the game must take them without validation or sanitizer errors and remove its folder at the end
+CONTROL="$XDG_CACHE_HOME/vkPost/control"
+LONG_NAME="$(printf 'x%.0s' $(seq 1 3000))"
+# each sender stops after this many commands, so that the game can finish its frames also where reloads are slow (in
+# the sanitizer builds a reload takes half a second, and the game would only reload as long as commands come)
+FLOOD_COMMANDS="${FLOOD_COMMANDS:-150}"
+send_commands() {
+    local seed="$1" i=0 folder command
+    local commands=("toggle" "on" "off" "split" "split on" "split off" "timings" "timings on" "screenshot" "reload"
+        "preset next" "preset previous" "preset default" "preset a" "preset b" "preset nope" "preset $LONG_NAME" "dance"
+        "TOGGLE" "  preset   a  " "split maybe")
+    while [ -e "$WORK/flooding" ] && [ "$i" -lt "$FLOOD_COMMANDS" ]; do
+        for folder in "$CONTROL"/*/commands; do
+            [ -d "$folder" ] || continue
+            command="${commands[$(( (i * 5 + seed) % ${#commands[@]} ))]}" # 5 and 21 are coprime: every command
+            printf '%s\n' "$command" >"$folder/.flood-$seed" 2>/dev/null &&
+                mv -f "$folder/.flood-$seed" "$folder/$(date +%s%N)-$seed-$i" 2>/dev/null
+            i=$((i + 1))
+        done
+        sleep 0.01
+    done
+}
+odd_files() {
+    local folder n=0
+    while [ -e "$WORK/flooding" ] && [ "$n" -lt 30 ]; do
+        for folder in "$CONTROL"/*/commands; do
+            [ -d "$folder" ] || continue
+            n=$((n + 1))
+            { head -c 10000 /dev/urandom >"$folder/.big" && mv -f "$folder/.big" "$folder/1-big-$n"; } 2>/dev/null   # too big: skipped
+            { head -c 200 /dev/urandom >"$folder/.bin" && mv -f "$folder/.bin" "$folder/2-binary-$n"; } 2>/dev/null # garbage
+            : 2>/dev/null >"$folder/3-empty-$n"
+            mkdir "$folder/4-directory-$n" 2>/dev/null # not -p: that would make the folder again once the game removed it
+            mkfifo "$folder/5-fifo-$n" 2>/dev/null                                                   # must not block
+            ln -sf /dev/zero "$folder/6-zero-$n" 2>/dev/null                                         # nor this
+            ln -sf /etc/passwd "$folder/7-link-$n" 2>/dev/null
+        done
+        sleep 0.2
+    done
+}
+flood() {
+    local name="$1"
+    shift
+    selected "$name" || return 0
+    local log="$WORK/$name.log" problems=""
+    printf 'effects = cas:color\nscreenshotDir = %s\n[a]\neffects = smaa:grain\n[b]\neffects = none\n' "$WORK/flood-shots" >"$WORK/flood.conf"
+    touch "$WORK/flooding"
+    VKPOST_CONFIG_FILE="$WORK/flood.conf" VKPOST_CONFIG="" VKPOST_LOG_LEVEL=info LD_PRELOAD="${SANITIZER_PRELOAD:-}" \
+        timeout 300 "$TEST" "$@" >"$log" 2>&1 &
+    local pid=$!
+    send_commands 1 & local s1=$!
+    send_commands 2 & local s2=$!
+    send_commands 5 & local s3=$!
+    odd_files & local s4=$!
+    wait "$pid"
+    local code=$?
+    rm -f "$WORK/flooding"
+    wait "$s1" "$s2" "$s3" "$s4" 2>/dev/null
+    [ "$code" -eq 0 ] || problems+="exit code $code; "
+    if grep -qE 'VUID-|SYNC-HAZARD|UNASSIGNED-' "$log"; then
+        problems+="validation errors: $(grep -oE '(VUID-[A-Za-z0-9_-]+|SYNC-HAZARD[A-Z_-]*|UNASSIGNED-[A-Za-z0-9_-]+)' "$log" | sort -u | tr '\n' ' '); "
+    fi
+    grep -qE 'ERROR: (AddressSanitizer|LeakSanitizer)|runtime error:' "$log" && problems+="sanitizer report; "
+    grep -q 'FAILED' "$log" && problems+="$(grep -m1 'FAILED' "$log"); "
+    local taken
+    taken="$(grep -c 'vkPost info:  command: ' "$log")"
+    [ "$taken" -ge 20 ] || problems+="only $taken commands taken; "
+    grep -qE 'vkPost info:  command: preset +a$' "$log" || problems+="no preset command; "
+    # links aren't followed, garbage isn't logged as it is
+    grep -q 'command: root:' "$log" && problems+="a symbolic link was followed; "
+    LC_ALL=C grep -q '[^[:print:][:space:]]' "$log" && problems+="unprintable bytes in the log; "
+    # whatever is left in the folder is the odd files; the folder itself must be gone
+    [ -z "$(ls -A "$CONTROL" 2>/dev/null)" ] || problems+="control folders left: $(ls "$CONTROL"); "
+    if [ -z "$problems" ]; then
+        echo "PASS  $name ($taken commands)"
+        PASSED=$((PASSED + 1))
+    else
+        echo "FAIL  $name: $problems"
+        grep -E 'ERROR|runtime error|VUID|SYNC-HAZARD|FAILED' "$log" | head -20 | sed 's/^/      /'
+        FAILED=$((FAILED + 1))
+        FAILED_NAMES+=("$name")
+    fi
+}
+flood "control-flood-threads" threads 600
+flood "control-flood-frames" frames 1500 64x48
 
 # bypass: the layer stays out of the way completely
 VKPOST_APP_NAME=stress-bypassed run "bypass-list" "effects=smaa:cas;bypassApps=other:Stress-Bypassed;depthCapture=on" resize

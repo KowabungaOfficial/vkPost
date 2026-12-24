@@ -395,8 +395,31 @@ namespace vkPost
         recordEffectCommandBuffers(pLogicalSwapchain);
     }
 
+    // Whether the effects of a swapchain of pLogicalDevice can be built while presentQueue is presented on: their uploads
+    // (SMAA textures, LUTs, ReShade textures) go to that queue, which the application doesn't use in another thread during
+    // its vkQueuePresentKHR. Any other queue (of another device, e.g. a game thread with a device of its own) may be in use.
+    bool canUploadOn(LogicalDevice* pLogicalDevice, LogicalDevice* pPresentDevice, VkQueue presentQueue)
+    {
+        if (pLogicalDevice != pPresentDevice)
+            return false;
+        auto queueFamily = pLogicalDevice->queueFamilies.find(presentQueue);
+        return queueFamily != pLogicalDevice->queueFamilies.end() && queueFamily->second == pLogicalDevice->queueFamilyIndex;
+    }
+
+    void rebuildEffectChain(LogicalSwapchain* pLogicalSwapchain, VkQueue uploadQueue)
+    {
+        LogicalDevice* pLogicalDevice = pLogicalSwapchain->pLogicalDevice;
+        pLogicalDevice->uploadQueue   = uploadQueue;
+        pLogicalSwapchain->waitForSubmissions();
+        pLogicalSwapchain->destroyEffectChain();
+        buildEffectChain(pLogicalSwapchain);
+        pLogicalSwapchain->rebuildPending = false;
+        pLogicalDevice->uploadQueue       = pLogicalDevice->queue;
+    }
+
     // Rebuilds the effects of every swapchain, after the config was read again or another preset was chosen.
-    // Called from vkQueuePresentKHR, presentQueue is the queue the application presents on and is safe to use here.
+    // Called from vkQueuePresentKHR, presentQueue is the queue the application presents on and is safe to use here; the
+    // swapchains that can't upload on it are built again in their own next present.
     // Returns the effects that failed to load.
     std::vector<std::string> rebuildEffectChains(LogicalDevice* pPresentDevice, VkQueue presentQueue, std::vector<std::string>& effectNames)
     {
@@ -410,19 +433,13 @@ namespace vkPost
                 // the effects of this swapchain are created when the application gets its images
                 continue;
             }
+            if (!canUploadOn(pLogicalDevice, pPresentDevice, presentQueue))
+            {
+                pLogicalSwapchain->rebuildPending = true;
+                continue;
+            }
 
-            // uploads (SMAA textures, LUTs, ReShade textures) must not race with the application's own submissions
-            auto queueFamily            = pLogicalDevice->queueFamilies.find(presentQueue);
-            pLogicalDevice->uploadQueue = (pLogicalDevice == pPresentDevice && queueFamily != pLogicalDevice->queueFamilies.end()
-                                           && queueFamily->second == pLogicalDevice->queueFamilyIndex)
-                                              ? presentQueue
-                                              : pLogicalDevice->queue;
-
-            pLogicalSwapchain->waitForSubmissions();
-            pLogicalSwapchain->destroyEffectChain();
-            buildEffectChain(pLogicalSwapchain);
-
-            pLogicalDevice->uploadQueue = pLogicalDevice->queue;
+            rebuildEffectChain(pLogicalSwapchain, presentQueue);
 
             effectNames = pLogicalSwapchain->effectNames;
             for (const auto& error : pLogicalSwapchain->effectErrors)
@@ -1102,6 +1119,17 @@ namespace vkPost
         }
 
         handleRuntimeControl(pLogicalDevice, queue);
+
+        // the config changed while another device or queue family presented
+        for (LogicalSwapchain* pLogicalSwapchain : logicalSwapchains)
+        {
+            if (pLogicalSwapchain->rebuildPending)
+            {
+                rebuildEffectChain(pLogicalSwapchain,
+                                   canUploadOn(pLogicalSwapchain->pLogicalDevice, pLogicalDevice, queue) ? queue
+                                                                                                        : pLogicalSwapchain->pLogicalDevice->queue);
+            }
+        }
 
         // Submit on the queue the application presents on whenever our command buffers are allowed to run there.
         // The application synchronizes access to that queue for this call, a different queue could be in use by another thread.

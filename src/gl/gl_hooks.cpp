@@ -15,9 +15,13 @@
 #include "logger.hpp"
 
 #define VKPOST_EXPORT extern "C" __attribute__((visibility("default")))
-// dlsym can be called before vkPost's library is initialized, e.g. by AddressSanitizer while it starts up (in the
-// sanitizer builds of the tests): the dlsym path is never instrumented
+// dlsym can be called before vkPost's library is initialized, e.g. by AddressSanitizer or ThreadSanitizer while they start
+// up (in the sanitizer builds of the tests): the dlsym path is never instrumented
+#if defined(__SANITIZE_THREAD__)
+#define VKPOST_NO_SANITIZE __attribute__((no_sanitize("address", "undefined", "thread")))
+#else
 #define VKPOST_NO_SANITIZE __attribute__((no_sanitize("address", "undefined")))
+#endif
 
 namespace
 {
