@@ -148,12 +148,15 @@ run "compute-frames" "$COMPUTE" frames 60 33x17
 # three senders at once; the game must take them without validation or sanitizer errors and remove its folder at the end
 CONTROL="$XDG_CACHE_HOME/vkPost/control"
 LONG_NAME="$(printf 'x%.0s' $(seq 1 3000))"
+# each sender stops after this many commands, so that the game can finish its frames also where reloads are slow (in
+# the sanitizer builds a reload takes half a second, and the game would only reload as long as commands come)
+FLOOD_COMMANDS="${FLOOD_COMMANDS:-150}"
 send_commands() {
     local seed="$1" i=0 folder command
     local commands=("toggle" "on" "off" "split" "split on" "split off" "timings" "timings on" "screenshot" "reload"
         "preset next" "preset previous" "preset default" "preset a" "preset b" "preset nope" "preset $LONG_NAME" "dance"
         "TOGGLE" "  preset   a  " "split maybe")
-    while [ -e "$WORK/flooding" ]; do
+    while [ -e "$WORK/flooding" ] && [ "$i" -lt "$FLOOD_COMMANDS" ]; do
         for folder in "$CONTROL"/*/commands; do
             [ -d "$folder" ] || continue
             command="${commands[$(( (i * 5 + seed) % ${#commands[@]} ))]}" # 5 and 21 are coprime: every command
@@ -166,7 +169,7 @@ send_commands() {
 }
 odd_files() {
     local folder n=0
-    while [ -e "$WORK/flooding" ]; do
+    while [ -e "$WORK/flooding" ] && [ "$n" -lt 30 ]; do
         for folder in "$CONTROL"/*/commands; do
             [ -d "$folder" ] || continue
             n=$((n + 1))
