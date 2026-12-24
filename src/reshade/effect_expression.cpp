@@ -502,7 +502,7 @@ bool reshadefx::expression::evaluate_constant_expression(reshadefx::tokenid op)
 				constant.as_float[i] = -constant.as_float[i];
 		else
 			for (unsigned int i = 0; i < type.components(); ++i)
-				constant.as_int[i] = -constant.as_int[i];
+				constant.as_uint[i] = 0u - constant.as_uint[i]; // vkPost: -INT_MIN is INT_MIN, without overflow
 		break;
 	case tokenid::tilde:
 		assert(type.is_integral());
@@ -602,7 +602,7 @@ bool reshadefx::expression::evaluate_constant_expression(reshadefx::tokenid op, 
 					return false;
 				// Division by -1 is a negation, handle that separately to avoid the integer overflow exception for INT_MIN / -1
 				if (rhs.as_int[i] == -1)
-					constant.as_int[i] = -constant.as_int[i];
+					constant.as_uint[i] = 0u - constant.as_uint[i]; // vkPost: INT_MIN / -1 is INT_MIN, without overflow
 				else
 					constant.as_int[i] /= rhs.as_int[i];
 			}
@@ -698,17 +698,19 @@ bool reshadefx::expression::evaluate_constant_expression(reshadefx::tokenid op, 
 				constant.as_uint[i] = constant.as_uint[i] != rhs.as_uint[i];
 		type.base = type::t_bool;
 		break;
+	// vkPost: the shift count is taken modulo 32, as in HLSL, instead of shifting by 32 or more (undefined behavior, found by
+	// fuzzing: "1 << 40")
 	case tokenid::less_less:
 		for (unsigned int i = 0; i < type.components(); ++i)
-			constant.as_uint[i] <<= rhs.as_uint[i];
+			constant.as_uint[i] <<= (rhs.as_uint[i] & 31u);
 		break;
 	case tokenid::greater_greater:
 		if (type.is_signed())
 			for (unsigned int i = 0; i < type.components(); ++i)
-				constant.as_int[i] >>= rhs.as_int[i];
+				constant.as_int[i] >>= (rhs.as_uint[i] & 31u);
 		else
 			for (unsigned int i = 0; i < type.components(); ++i)
-				constant.as_uint[i] >>= rhs.as_uint[i];
+				constant.as_uint[i] >>= (rhs.as_uint[i] & 31u);
 		break;
 	default:
 		// Unknown operator token, so nothing to do

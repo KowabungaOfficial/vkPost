@@ -591,6 +591,41 @@ namespace
         CHECK(throws([&] { reshadeShaderFile(&config, "b"); }));
     }
 
+    // inputs the fuzzer found: endless expansions at the end of the input, signed overflow in #if
+    void testReshadePreprocessorEdges()
+    {
+        auto preprocess = [](const std::string& source, std::string* errors = nullptr) {
+            reshadefx::preprocessor preprocessor;
+            preprocessor.append_string(source, "edge.fx");
+            if (errors)
+                *errors = preprocessor.errors();
+            std::string out = preprocessor.output();
+            // the text after the #line lines
+            std::string text;
+            std::istringstream lines(out);
+            for (std::string line; std::getline(lines, line);)
+                if (line.rfind("#line", 0) != 0 && !line.empty())
+                    text += line + "\n";
+            return text;
+        };
+        const std::string nul(1, '\0');
+        CHECK(preprocess("#define x ) x\nx\n") == ") x\n");
+        CHECK(preprocess("#define x ) x\nx" + nul + "\n") == ") x\n"); // the end of the input after x: expanded once
+        CHECK(preprocess("#define a b\n#define b a\na\n") == "a\n");
+        CHECK(preprocess("#define a b\n#define b a\na" + nul + "\n") == "a\n");
+        CHECK(preprocess("#define F(x) [x]\nF(F(1))\n") == "[[1]]\n");
+        CHECK(preprocess("#define x) x\nRFe F(\373) x" + nul + "\035()" + nul + "\n").find("RFe") != std::string::npos);
+        CHECK(preprocess("#define F(x) x\nF()" + nul + "\n").empty()); // an empty expansion at the end
+        // #if arithmetic wraps around like two's complement, shift counts are taken modulo 32
+        std::string errors;
+        preprocess("#if 2147483647 * 50902 == -50902\n#else\n#error multiply\n#endif\n"
+                   "#if (2147483647 + 1) != (-2147483647 - 1) || -(-2147483647 - 1) != (-2147483647 - 1)\n#error add\n#endif\n"
+                   "#if (-2147483647 - 1) / -1 != (-2147483647 - 1)\n#error divide\n#endif\n"
+                   "#if (1 << 40) != 256 || (-8 >> 33) != -4\n#error shift\n#endif\n",
+                   &errors);
+        CHECK(errors.empty());
+    }
+
     void testAppConfig()
     {
         Sandbox sandbox;
@@ -1056,6 +1091,7 @@ int main()
     testReshadeTechniques();
     testTimings();
     testReshadeWindowsIncludes();
+    testReshadePreprocessorEdges();
 
     std::cout << checks - failures << "/" << checks << " checks passed" << std::endl;
     return failures == 0 ? 0 : 1;

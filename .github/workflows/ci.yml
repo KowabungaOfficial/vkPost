@@ -170,6 +170,10 @@ jobs:
           printf '#define f(a) a\nf(f("\n))\n' >corpus-fx/nested-macro-string.fx
           printf '#define A aaaaaaaaaaaaaaaaaaaaaaaaaaaa "x\000\nA\n' >corpus-fx/nul-in-macro.fx
           printf '#define F(x) x\nF()\000\n' >corpus-fx/empty-expansion-at-end.fx
+          printf '#define x) x\nRFe F(\373) x\000\035()\000\n' >corpus-fx/self-expansion-at-end.fx
+          printf '#define a b\n#define b a\na\000\n' >corpus-fx/mutual-expansion-at-end.fx
+          printf '#if 2147483647 * 50902 + (1 << 40) - (-2147483647 - 1)\n#endif\n' >corpus-fx/if-overflow.fx
+          printf 'static const int a = (1 << 40) + (-8 >> 33) + -(-2147483647 - 1) + (-2147483647 - 1) / -1;\n' >corpus-fx/fold-overflow.fx
           ./fuzz_reshade -max_total_time=180 -timeout=10 -rss_limit_mb=2048 -max_len=65536 corpus-fx
 
       - name: Upload logs

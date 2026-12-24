@@ -21,7 +21,7 @@
 
 ### Fixed
 - ReShade passes that write the screen but leave some pixels as they are (they `discard` pixels, blend with the screen, use the stencil buffer or draw points or lines) showed garbage or older frames there in Vulkan games, e.g. Marty's SMAA; they now see the screen as it is, like in ReShade
-- A shader whose last macro expands to nothing right before a NUL character made the ReShade compiler write into freed memory (found by fuzzing)
+- A shader whose last macro expands to nothing right before a NUL character made the ReShade compiler write into freed memory, one whose last macro expands to itself there made it hang, and `#if` arithmetic and constant shifts that overflow were undefined behavior (all found by fuzzing)
 - ReShade shaders in OpenGL: built-in inputs of another type than the declared one (`int3 id : SV_DispatchThreadID`) are converted, which desktop GLSL refused before
 - Shaders made on Windows that include files with backslashes (`#include ".\MartysMods\mmx_global.fxh"`) or in other letter case than the file names failed to load
 
