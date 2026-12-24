@@ -1320,7 +1320,7 @@ bool reshadefx::preprocessor::evaluate_identifier_as_macro()
 	if (macro_it == _macros.end())
 		return false;
 
-	if (!_input_stack.empty())
+	if (_current_input_index < _input_stack.size()) // vkPost: the current level can be gone at the end of the input
 	{
 		const std::unordered_set<std::string> &hidden_macros = _input_stack[_current_input_index].hidden_macros;
 		if (hidden_macros.find(_token.literal_as_string) != hidden_macros.end())
@@ -1498,7 +1498,11 @@ void reshadefx::preprocessor::expand_macro(const std::string &name, const macro 
 	push(std::move(input));
 
 	// Avoid expanding macros again that are referencing themselves
-	_input_stack[_current_input_index].hidden_macros.insert(name);
+	// vkPost: unless the expansion's input level is gone already: an empty expansion at the end of the input (e.g. "F()"
+	// with an empty argument right before a NUL character) is popped right away, and the index then pointed past the end of
+	// the stack, into a destroyed set (a leak and undefined behavior, also in 6.8)
+	if (_current_input_index < _input_stack.size())
+		_input_stack[_current_input_index].hidden_macros.insert(name);
 }
 
 bool reshadefx::preprocessor::create_macro_replacement_list(macro &definition)

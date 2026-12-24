@@ -33,3 +33,8 @@ the 33rd parameter as whitespace, which made that parameter expand to the first 
 Local change: effect_preprocessor.cpp, #include: backslashes in the file name are folder separators, and when the exact
 name doesn't exist (next to the including file or in an include path) each part of it is looked up without regard to
 letter case. Shaders written on Windows (e.g. Marty's iMMERSE: #include ".\MartysMods\mmx_global.fxh") rely on both.
+
+Local change: effect_preprocessor.cpp, expand_macro() and evaluate_identifier_as_macro() only use the current input level
+while it exists: an empty macro expansion at the end of the input ("#define F(x) x" / "F()" followed by a NUL character) is
+popped at once by consume(), and the index then pointed past the end of the stack, so the macro name went into a destroyed
+set (memory leak and undefined behavior, found by fuzzing; in 6.8 too).

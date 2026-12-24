@@ -171,11 +171,12 @@ jobs:
           git clone -q --depth 1 https://github.com/crosire/reshade-shaders -b slim /tmp/reshade-shaders
           mkdir -p corpus-fx
           find /tmp/reshade-shaders/Shaders -name '*.fx' -size -64k -exec cp {} corpus-fx/ \;
-          # the shaders that crashed and hung ReShade 6.9.1's compiler
+          # the shaders that crashed, hung or leaked in ReShade 6.9.1's compiler
           printf 'float c, c = -c;\n' >corpus-fx/global-initializer.fx
           printf '#define f(s) s\nf(()"\n)\n' >corpus-fx/macro-string.fx
           printf '#define f(a) a\nf(f("\n))\n' >corpus-fx/nested-macro-string.fx
           printf '#define A aaaaaaaaaaaaaaaaaaaaaaaaaaaa "x\000\nA\n' >corpus-fx/nul-in-macro.fx
+          printf '#define F(x) x\nF()\000\n' >corpus-fx/empty-expansion-at-end.fx
           ./fuzz_reshade -max_total_time=180 -timeout=10 -rss_limit_mb=2048 -max_len=65536 corpus-fx
 
       - name: Upload logs
