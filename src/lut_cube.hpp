@@ -31,6 +31,7 @@ namespace vkPost
     {
     public:
         std::vector<unsigned char> colorCube;
+        std::vector<float>         colorCubeFloat; // the same, normalized to 0..1 but not rounded to bytes
         int                        size = 0;
 
         LutCube(const std::string& file);

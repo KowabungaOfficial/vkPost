@@ -32,6 +32,9 @@ vkPost is a continuation of where vkBasalt left off.
 | OpenGL games | No | **Yes**, with the same effects, config and keys |
 | Starting games | `ENABLE_VKBASALT=1`, Vulkan games only | **One command for every game**, Vulkan, DirectX and OpenGL: [`vkpost %command%`](#-how-to-enable) |
 | Color correction without ReShade | No | `color` effect |
+| Built-in effects | cas, dls, fxaa, smaa, lut, deband | Also `rcas` (FSR 1 sharpening), `grain`, `vignette` and `color` |
+| Built-in effects in HDR games | Clip highlights to SDR white | **Every effect works in HDR10 and scRGB**, nothing clipped, checked in CI |
+| How expensive each effect is | | **GPU time of each effect on screen** (`showTimings`) |
 | Key bindings | One key, X11 only | Key combinations, e.g. `Control_L+F12`, and a reload key, on X11 **and native Wayland** |
 | Presets | One set of settings | `[sections]` in the config, **switched in game** with `presetKey` |
 | Per-game settings | A config in the game's folder | `~/.config/vkPost/apps/<game>.conf`, found by executable name, also for Proton/Wine games |
@@ -301,6 +304,7 @@ vignette = /opt/reshade/shaders/Vignette.fx
 * **`toggleMode = hold`** makes the toggle key switch the effects only while it is held, for a quick look at the original.
 * **`screenshotKey`** saves the frame with the effects as a PNG in `screenshotDir` (default: your pictures folder + `/vkPost`, e.g. `~/Pictures/vkPost/Cyberpunk2077_2026-12-24_18-30-05-123.png`). With `screenshotOriginal = on` the frame without effects is saved next to it (`..._original.png`), for comparisons. On-screen messages are never in screenshots. The PNG is written on a separate thread; HDR (HDR10 and scRGB) frames are saved clipped to SDR. `screenshotAtFrame = 300:600` takes screenshots at those frames, e.g. to compare presets in a script.
 * **On-screen messages** show what happens: effects on/off, the preset and its effects, reloads, screenshots, and effects that failed to load (also at startup, the most common reason for "vkPost does nothing"). `osd = off` turns them off, `osdDuration`, `osdPosition` (`top-left`, `top-right`, `bottom-left`, `bottom-right`) and `osdScale` change them, `osdOnLaunch = on` shows the effects when the game starts.
+* **GPU times**: `showTimings = on` shows how long each effect takes on the GPU, averaged over half a second, below the messages; `timingsKey` shows and hides them in game. Vulkan games measure them with timestamp queries and OpenGL games with timer queries, read a few frames later so that the game never waits for them.
 
 These are drawn with copies, without shaders, in formats `B8G8R8A8`, `R8G8B8A8`, `A2B10G10R10`, `A2R10G10B10` and `R16G16B16A16_SFLOAT` (the formats games use), with the brightness adjusted for HDR.
 
@@ -328,6 +332,13 @@ effects = smaa:cas
 | `lut` | `lutFile`: a 3D `.cube` file or a `.png` with width = height × height |
 | `deband` | `debandAvgdiff`, `debandMaxdiff`, `debandMiddiff`, `debandRange`, `debandIterations` |
 | `color` | `colorBrightness`, `colorContrast`, `colorGamma`, `colorSaturation`, `colorVibrance`, `colorTemperature` |
+| `rcas` | `rcasSharpness` (0.0 to 1.0, default 0.8), `rcasDenoise`: the sharpening of AMD FidelityFX Super Resolution 1, without upscaling |
+| `grain` | `grainIntensity` (0.0 to 1.0, default 0.25), `grainSize` (1.0 to 4.0 pixels), `grainColored`: film grain, new every frame and strongest in the mid tones |
+| `vignette` | `vignetteStrength` (0.0 to 1.0, default 0.4), `vignetteRadius`, `vignetteSoftness`: darker corners, round on every aspect ratio |
+
+#### HDR
+
+Every built-in effect works in HDR games, in 10-bit HDR10 and 16-bit float (scRGB) swapchains, the two kinds games use. The effects work on the HDR10 signal (PQ), in which their settings mean about what they mean for an SDR image: HDR10 swapchains hold it already, and scRGB images are converted to it and back, so highlights above SDR white are never clipped and colors outside of sRGB stay. `lut` therefore gets the HDR10 signal, like LUTs made for HDR10, in both kinds of HDR games; LUTs are kept at 16 bits, finer than the steps of HDR10. `deband` dithers at the 10 bits of HDR swapchains, `vignette` darkens HDR light as much as it darkens SDR. `tests/effect_tests.cpp` runs every effect on SDR, HDR10 and scRGB images in CI and checks the pixels.
 
 #### Sharpening
 
@@ -355,6 +366,8 @@ Measured on a vkcube frame (CI checks the same things with `tests/check_sharpeni
 Sharpening works in HDR too: in 10-bit HDR10 swapchains like in SDR, and in scRGB (16-bit float) swapchains highlights above SDR white are sharpened and never clipped to it.
 
 `dls` (NVIDIA's denoised luma sharpening) sharpens brightness only; `dlsDenoise` reduces it on film grain.
+
+`rcas` is the sharpening pass of AMD FidelityFX Super Resolution 1: it sharpens as much as it can without clipping, from the 4 direct neighbors of each pixel, which makes it cheaper than `cas`. `rcasSharpness = 1.0` is the strongest; FSR's sharpness given in stops (0 is the strongest) is `2^-stops` here, so 0.2 stops is about 0.87.
 
 SMAA with `smaaEdgeDetection = depth` and ReShade shaders that use depth need `depthCapture = on`, which needs a game restart and is still experimental.
 

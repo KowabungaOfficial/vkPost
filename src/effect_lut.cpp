@@ -19,6 +19,7 @@
 
 #include "shader_sources.hpp"
 #include "spec_info.hpp"
+#include "format.hpp"
 
 namespace vkPost
 {
@@ -33,7 +34,7 @@ namespace vkPost
         fragmentCode = lut_frag;
 
         const LutData                         lut       = loadLut(pConfig); // throws with a message for the user
-        const SpecConstants                   constants = lut.constants();
+        const SpecConstants                   constants = lut.constants(isFloatFormat(format));
         std::vector<VkSpecializationMapEntry> specMapEntrys;
         VkSpecializationInfo                  fragmentSpecializationInfo = specializationInfo(constants, specMapEntrys);
         const int                             height                     = lut.size;
@@ -46,14 +47,14 @@ namespace vkPost
         lutImage = createImages(pLogicalDevice,
                                 1,
                                 lutImageExtent,
-                                VK_FORMAT_R8G8B8A8_UNORM, // TODO search for format and save it
+                                VK_FORMAT_R16G16B16A16_SFLOAT, // filterable on every GPU
                                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                                 lutMemory)[0];
 
-        uploadToImage(pLogicalDevice, lutImage, lutImageExtent, lut.rgba.size(), lut.rgba.data());
+        uploadToImage(pLogicalDevice, lutImage, lutImageExtent, lut.rgba.size() * sizeof(uint16_t), reinterpret_cast<const unsigned char*>(lut.rgba.data()));
 
-        lutImageView = createImageViews(pLogicalDevice, VK_FORMAT_R8G8B8A8_UNORM, std::vector<VkImage>(1, lutImage), VK_IMAGE_VIEW_TYPE_3D)[0];
+        lutImageView = createImageViews(pLogicalDevice, VK_FORMAT_R16G16B16A16_SFLOAT, std::vector<VkImage>(1, lutImage), VK_IMAGE_VIEW_TYPE_3D)[0];
 
         lutDescriptorSetLayout = createImageSamplerDescriptorSetLayout(pLogicalDevice, 1);
         descriptorSetLayouts.push_back(lutDescriptorSetLayout);

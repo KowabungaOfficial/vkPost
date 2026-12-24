@@ -18,6 +18,7 @@
 #include "SearchTex.h"
 #include "shader_sources.hpp"
 #include "spec_info.hpp"
+#include "format.hpp"
 
 namespace vkPost
 {
@@ -117,7 +118,7 @@ namespace vkPost
         descriptorPool = createDescriptorPool(pLogicalDevice, poolSizes);
         Logger::debug("created descriptorPool");
 
-        const SmaaSettings settings = smaaSettings(pConfig, imageExtent.width, imageExtent.height, pConfig->getOption<bool>("depthCapture", false));
+        const SmaaSettings settings = smaaSettings(pConfig, imageExtent.width, imageExtent.height, pConfig->getOption<bool>("depthCapture", false), isFloatFormat(format));
         const int          detectionType = settings.edgeDetection;
         usesDepth                        = detectionType == 2;
 

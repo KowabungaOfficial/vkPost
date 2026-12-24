@@ -159,6 +159,9 @@ namespace vkPost::gl
     constexpr GLenum GL_ARRAY_BUFFER = 0x8892;
     constexpr GLenum GL_ELEMENT_ARRAY_BUFFER = 0x8893;
     constexpr GLenum GL_UNIFORM_BUFFER = 0x8A11;
+    constexpr GLenum GL_TIMESTAMP              = 0x8E28;
+    constexpr GLenum GL_QUERY_RESULT           = 0x8866;
+    constexpr GLenum GL_QUERY_RESULT_AVAILABLE = 0x8867;
     constexpr GLenum GL_PIXEL_PACK_BUFFER = 0x88EB;
     constexpr GLenum GL_PIXEL_UNPACK_BUFFER = 0x88EC;
     constexpr GLenum GL_COPY_READ_BUFFER = 0x8F36;
@@ -393,6 +396,11 @@ namespace vkPost::gl
     X(void, DeleteVertexArrays, (GLsizei n, const GLuint* arrays)) \
     X(void, BindVertexArray, (GLuint array)) \
     X(void, GenBuffers, (GLsizei n, GLuint* buffers)) \
+    X(void, GenQueries, (GLsizei n, GLuint* ids)) \
+    X(void, DeleteQueries, (GLsizei n, const GLuint* ids)) \
+    X(void, QueryCounter, (GLuint id, GLenum target)) \
+    X(void, GetQueryObjectiv, (GLuint id, GLenum pname, GLint* params)) \
+    X(void, GetQueryObjectui64v, (GLuint id, GLenum pname, GLuint64* params)) \
     X(void, DeleteBuffers, (GLsizei n, const GLuint* buffers)) \
     X(void, BindBuffer, (GLenum target, GLuint buffer)) \
     X(void, BufferData, (GLenum target, GLsizeiptr size, const void* data, GLenum usage)) \

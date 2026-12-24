@@ -148,6 +148,13 @@ run_app fxaa "effects=fxaa" "$RED" "$BLUE"
 run_app smaa "effects=smaa" "$RED" "$BLUE"
 run_app smaa-color "effects=smaa;smaaEdgeDetection=color" "$RED" "$BLUE"
 run_app deband "effects=deband" "$RED" "$BLUE"
+# the test program's halves are flat: sharpening keeps them, no grain and a vignette that starts in the corners too
+run_app rcas "effects=rcas;rcasSharpness=1;rcasDenoise=true" "$RED" "$BLUE"
+run_app grain-off "effects=grain;grainIntensity=0" "$RED" "$BLUE"
+run_app grain "effects=grain;grainIntensity=0.6;grainColored=true" "" ""
+run_app gpu-times "effects=cas:fxaa;showTimings=on" "" "" "GPU time"
+run_app vignette-corners "effects=vignette;vignetteRadius=1" "$RED" "$BLUE"
+EXPECT_CORNER="0,0,0" run_app vignette-black-corners "effects=vignette;vignetteStrength=1;vignetteRadius=0;vignetteSoftness=0.01" "" ""
 run_app lut-invert "effects=lut;lutFile=$LUT_CUBE" "51,204,204" "204,204,51"
 run_app chain "effects=smaa:cas:fxaa:dls:deband:color;colorSaturation=0" "$GRAY_TOP" "$GRAY_BOTTOM"
 run_app missing-lut "effects=lut;lutFile=$WORK/missing.cube" "$RED" "$BLUE" 'effect "lut" could not be loaded'

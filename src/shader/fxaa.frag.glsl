@@ -1,12 +1,6 @@
 #version 450
 #extension  GL_GOOGLE_include_directive : require
 
-#define FXAA_QUALITY_PRESET 39
-#define FXAA_GLSL_130 1
-#define FXAA_PC 1
-#define FXAA_GREEN_AS_LUMA 1
-#include "fxaa3_11.h"
-
 layout(set=0, binding=0) uniform sampler2D img;
 
 layout (constant_id = 0) const float fxaaQualitySubpix = 0.75;
@@ -14,6 +8,18 @@ layout (constant_id = 1) const float fxaaQualityEdgeThreshold = 0.125;
 layout (constant_id = 2) const float fxaaQualityEdgeThresholdMin = 0.0312;
 layout (constant_id = 3) const float screenWidth = 1920;
 layout (constant_id = 4) const float screenHeight = 1080;
+layout (constant_id = 5) const int colorEncoding = 0;
+#include "hdr.h"
+
+// FXAA works on the signal of hdr.h; gathering only the green channels can't convert colors
+#define FxaaTexTop(t, p) toSignal(textureLod(t, p, 0.0))
+#define FxaaTexOff(t, p, o, r) toSignal(textureLodOffset(t, p, 0.0, o))
+#define FXAA_GATHER4_ALPHA 0
+#define FXAA_QUALITY_PRESET 39
+#define FXAA_GLSL_130 1
+#define FXAA_PC 1
+#define FXAA_GREEN_AS_LUMA 1
+#include "fxaa3_11.h"
 
 layout(location = 0) in vec2 textureCoord;
 layout(location = 0) out vec4 fragColor;
@@ -25,5 +31,5 @@ void main()
     
     vec4 zero = vec4(0.0);
     
-    fragColor = FxaaPixelShader(textureCoord, zero, img, img, img, fxaaQualityRcpFrame, zero, zero, zero, fxaaQualitySubpix, fxaaQualityEdgeThreshold, fxaaQualityEdgeThresholdMin, 8.0, 0.125, 0.05, zero);
+    fragColor = fromSignal(FxaaPixelShader(textureCoord, zero, img, img, img, fxaaQualityRcpFrame, zero, zero, zero, fxaaQualitySubpix, fxaaQualityEdgeThreshold, fxaaQualityEdgeThresholdMin, 8.0, 0.125, 0.05, zero));
 }

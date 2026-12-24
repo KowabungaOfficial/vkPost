@@ -10,6 +10,7 @@ unit_tests = executable('vkpost-unit-tests',
     '../src/pixels.cpp',
     '../src/reshade_common.cpp',
     '../src/reshade_preset.cpp',
+    '../src/runtime_control.cpp',
     '../src/screenshot.cpp',
     '../src/stb_image.c',
     '../src/stb_image_resize.c',
@@ -27,6 +28,18 @@ if vulkan_dep.found()
         'stress_test.cpp',
         dependencies : [vulkan_dep, dependency('threads')],
         install : false)
+endif
+
+# the built-in effects on images of SDR and HDR swapchains, with the layer's own objects (needs a Vulkan device)
+if vulkan_dep.found()
+    effect_tests = executable('vkpost-effect-tests',
+        'effect_tests.cpp',
+        objects : vkpost_layer.extract_all_objects(recursive : true),
+        link_with : [keyboard_input_x11_lib],
+        include_directories : vkPost_include_path,
+        dependencies : [vulkan_dep, x11_dep, reshade_dep, stb_deps, dependency('threads')] + wayland_deps,
+        install : false)
+    test('effect tests', effect_tests, timeout : 600)
 endif
 
 # OpenGL programs for tests/run-gl-tests.sh

@@ -41,6 +41,12 @@ namespace vkPost
         std::vector<VkCommandBuffer>         commandBuffersEffect;
         std::vector<VkCommandBuffer>         commandBuffersNoEffect;
         VkCommandBuffer                      setupCommandBuffer = VK_NULL_HANDLE; // the last one-time work of new effects
+
+        // the GPU time of each effect: effects.size() + 1 timestamps per image, see writeCommandBuffers
+        VkQueryPool       timestampPool = VK_NULL_HANDLE;
+        double            timestampPeriodNs = 1.0;
+        uint64_t          timestampMask     = ~0ull;
+        std::vector<bool> timestampsPending; // per image: its effect command buffer ran since the times were read
         std::vector<VkSemaphore>             semaphores;
         std::vector<VkFence>                 fences; // signaled when the last submission for that image index finished
         std::vector<bool>                    fenceSubmitted;

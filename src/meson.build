@@ -13,7 +13,10 @@ vkPost_src = [
     'effect_deband.cpp',
     'effect_dls.cpp',
     'effect_fxaa.cpp',
+    'effect_grain.cpp',
     'effect_lut.cpp',
+    'effect_rcas.cpp',
+    'effect_vignette.cpp',
     'effect_params.cpp',
     'effect_reshade.cpp',
     'effect_simple.cpp',
@@ -99,7 +102,7 @@ if get_option('static_libstdcxx')
     vkPost_link_args += ['-static-libstdc++', '-static-libgcc']
 endif
 
-shared_library(meson.project_name().to_lower(),
+vkpost_layer = shared_library(meson.project_name().to_lower(),
     vkPost_src, shader_include,
     link_with: [keyboard_input_x11_lib],
     cpp_args: vkPost_cpp_args,

@@ -1,0 +1,718 @@
+// Runs the built-in effects of the Vulkan layer on images in the formats of SDR and HDR swapchains (scRGB float and
+// HDR10) on the machine's Vulkan device (lavapipe in CI), and checks the pixels they write: settings that change
+// nothing keep the image, highlights above 1.0 aren't clipped, colors outside of BT.709 stay, anti-aliasing smooths HDR
+// edges without overshooting, and the effects work as intended.
+//
+// usage: vkpost-effect-tests [effect...]
+
+// the loader's functions, before the layer's headers declare Vulkan without prototypes
+#include <vulkan/vulkan.h>
+
+#include "config.hpp"
+#include "effect_cas.hpp"
+#include "effect_color.hpp"
+#include "effect_deband.hpp"
+#include "effect_dls.hpp"
+#include "effect_fxaa.hpp"
+#include "effect_grain.hpp"
+#include "effect_lut.hpp"
+#include "effect_rcas.hpp"
+#include "effect_smaa.hpp"
+#include "effect_vignette.hpp"
+#include "command_buffer.hpp"
+#include "logical_device.hpp"
+#include "vkdispatch.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <unistd.h>
+
+using namespace vkPost;
+
+namespace
+{
+    int passed = 0;
+    int failed = 0;
+
+    void check(bool ok, const std::string& name, const std::string& detail = "")
+    {
+        if (ok)
+        {
+            passed++;
+        }
+        else
+        {
+            failed++;
+            std::printf("FAIL  %s%s%s\n", name.c_str(), detail.empty() ? "" : ": ", detail.c_str());
+        }
+    }
+
+#define VK(call)                                                                                                                   \
+    do                                                                                                                             \
+    {                                                                                                                              \
+        VkResult result_ = (call);                                                                                                 \
+        if (result_ != VK_SUCCESS)                                                                                                 \
+        {                                                                                                                          \
+            std::printf("%s failed: %d\n", #call, result_);                                                                        \
+            std::exit(2);                                                                                                          \
+        }                                                                                                                          \
+    } while (0)
+
+    struct Color
+    {
+        float r, g, b;
+    };
+
+    uint16_t floatToHalf(float value)
+    {
+        uint32_t bits;
+        std::memcpy(&bits, &value, 4);
+        const uint32_t sign     = (bits >> 16) & 0x8000;
+        const int32_t  exponent = int32_t((bits >> 23) & 0xFF) - 127 + 15;
+        uint32_t       mantissa = bits & 0x7FFFFF;
+        if (exponent <= 0)
+            return static_cast<uint16_t>(sign); // tiny values are 0 here
+        if (exponent >= 31)
+            return static_cast<uint16_t>(sign | 0x7BFF);
+        // round to nearest
+        mantissa += 0x1000;
+        if (mantissa & 0x800000)
+            return static_cast<uint16_t>(sign | ((exponent + 1) << 10));
+        return static_cast<uint16_t>(sign | (exponent << 10) | (mantissa >> 13));
+    }
+
+    float halfToFloat(uint16_t half)
+    {
+        const uint32_t sign     = (half & 0x8000u) << 16;
+        const uint32_t exponent = (half >> 10) & 0x1F;
+        const uint32_t mantissa = half & 0x3FF;
+        uint32_t       bits;
+        if (exponent == 0)
+        {
+            const float value = std::ldexp(static_cast<float>(mantissa), -24);
+            return sign ? -value : value;
+        }
+        if (exponent == 31)
+            bits = sign | 0x7F800000 | (mantissa << 13);
+        else
+            bits = sign | ((exponent - 15 + 127) << 23) | (mantissa << 13);
+        float value;
+        std::memcpy(&value, &bits, 4);
+        return value;
+    }
+
+    // the formats of the tested swapchains
+    struct Format
+    {
+        VkFormat    format;
+        const char* name;
+        size_t      texelSize;
+        bool        hdr;    // values above 1.0 (scRGB)
+        float       step;   // the smallest step of a channel, for tolerances
+    };
+    const Format scrgb  = {VK_FORMAT_R16G16B16A16_SFLOAT, "scRGB", 8, true, 0.0f};
+    const Format hdr10  = {VK_FORMAT_A2B10G10R10_UNORM_PACK32, "HDR10", 4, false, 1.0f / 1023.0f};
+    const Format sdr    = {VK_FORMAT_R8G8B8A8_UNORM, "SDR", 4, false, 1.0f / 255.0f};
+
+    void encode(const Format& format, const Color& c, uint8_t* out)
+    {
+        if (format.format == VK_FORMAT_R16G16B16A16_SFLOAT)
+        {
+            uint16_t texel[4] = {floatToHalf(c.r), floatToHalf(c.g), floatToHalf(c.b), floatToHalf(1.0f)};
+            std::memcpy(out, texel, 8);
+        }
+        else if (format.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32)
+        {
+            auto     q     = [](float v) { return static_cast<uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 1023.0f)); };
+            uint32_t texel = q(c.r) | (q(c.g) << 10) | (q(c.b) << 20) | (3u << 30);
+            std::memcpy(out, &texel, 4);
+        }
+        else
+        {
+            auto q = [](float v) { return static_cast<uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
+            out[0] = q(c.r);
+            out[1] = q(c.g);
+            out[2] = q(c.b);
+            out[3] = 255;
+        }
+    }
+
+    Color decode(const Format& format, const uint8_t* in)
+    {
+        if (format.format == VK_FORMAT_R16G16B16A16_SFLOAT)
+        {
+            uint16_t texel[4];
+            std::memcpy(texel, in, 8);
+            return {halfToFloat(texel[0]), halfToFloat(texel[1]), halfToFloat(texel[2])};
+        }
+        if (format.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32)
+        {
+            uint32_t texel;
+            std::memcpy(&texel, in, 4);
+            return {(texel & 1023) / 1023.0f, ((texel >> 10) & 1023) / 1023.0f, ((texel >> 20) & 1023) / 1023.0f};
+        }
+        return {in[0] / 255.0f, in[1] / 255.0f, in[2] / 255.0f};
+    }
+
+    constexpr uint32_t size = 64;
+    using Image             = std::vector<Color>; // size x size, row by row
+
+    Image flat(Color c)
+    {
+        return Image(size * size, c);
+    }
+
+    // a staircase edge between a dark and a bright side, as a rasterized polygon edge looks
+    Image edge(Color dark, Color bright)
+    {
+        Image image(size * size);
+        for (uint32_t y = 0; y < size; y++)
+            for (uint32_t x = 0; x < size; x++)
+                image[y * size + x] = (x * 2 + y / 3 > size + 8) ? bright : dark;
+        return image;
+    }
+
+    struct Gpu
+    {
+        VkInstance       instance = VK_NULL_HANDLE;
+        VkPhysicalDevice physical = VK_NULL_HANDLE;
+        VkDevice         device   = VK_NULL_HANDLE;
+        VkQueue          queue    = VK_NULL_HANDLE;
+        uint32_t         family   = 0;
+        LogicalDevice    logical  = {};
+
+        Gpu()
+        {
+            VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
+            app.pApplicationName  = "vkpost-effect-tests";
+            app.apiVersion        = VK_API_VERSION_1_2; // image format lists, which the layer uses, are core
+            // the surface extension: the swapchain extension needs it
+            const char*          instanceExtensions[] = {VK_KHR_SURFACE_EXTENSION_NAME};
+            VkInstanceCreateInfo instanceInfo         = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+            instanceInfo.pApplicationInfo             = &app;
+            instanceInfo.enabledExtensionCount        = 1;
+            instanceInfo.ppEnabledExtensionNames      = instanceExtensions;
+            uint32_t count = 0;
+            // 77: skipped (meson), for machines without Vulkan
+            if (vkCreateInstance(&instanceInfo, nullptr, &instance) != VK_SUCCESS || vkEnumeratePhysicalDevices(instance, &count, nullptr) != VK_SUCCESS
+                || count == 0)
+            {
+                std::printf("no Vulkan device, skipped\n");
+                std::exit(77);
+            }
+            std::vector<VkPhysicalDevice> devices(count);
+            VK(vkEnumeratePhysicalDevices(instance, &count, devices.data()));
+            physical = devices[0];
+            VkPhysicalDeviceProperties properties;
+            vkGetPhysicalDeviceProperties(physical, &properties);
+            std::printf("device: %s\n", properties.deviceName);
+
+            uint32_t familyCount = 0;
+            vkGetPhysicalDeviceQueueFamilyProperties(physical, &familyCount, nullptr);
+            std::vector<VkQueueFamilyProperties> families(familyCount);
+            vkGetPhysicalDeviceQueueFamilyProperties(physical, &familyCount, families.data());
+            for (uint32_t i = 0; i < familyCount; i++)
+            {
+                if (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)
+                {
+                    family = i;
+                    break;
+                }
+            }
+
+            // what the layer enables in a game's device, and the swapchain extension for the present layout effects use
+            VkPhysicalDeviceFeatures supported;
+            vkGetPhysicalDeviceFeatures(physical, &supported);
+            VkPhysicalDeviceFeatures features          = {};
+            features.shaderImageGatherExtended         = supported.shaderImageGatherExtended;
+            features.shaderStorageImageExtendedFormats = supported.shaderStorageImageExtendedFormats;
+            const float             priority           = 1.0f;
+            VkDeviceQueueCreateInfo queueInfo          = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+            queueInfo.queueFamilyIndex                 = family;
+            queueInfo.queueCount                       = 1;
+            queueInfo.pQueuePriorities                 = &priority;
+            const char*        extensions[]            = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+            VkDeviceCreateInfo deviceInfo              = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+            deviceInfo.queueCreateInfoCount            = 1;
+            deviceInfo.pQueueCreateInfos               = &queueInfo;
+            deviceInfo.enabledExtensionCount           = 1;
+            deviceInfo.ppEnabledExtensionNames         = extensions;
+            deviceInfo.pEnabledFeatures                = &features;
+            VK(vkCreateDevice(physical, &deviceInfo, nullptr, &device));
+            vkGetDeviceQueue(device, family, 0, &queue);
+
+            fillDispatchTableInstance(instance, vkGetInstanceProcAddr, &logical.vki);
+            fillDispatchTableDevice(device, vkGetDeviceProcAddr, &logical.vkd);
+            logical.instance                    = instance;
+            logical.device                      = device;
+            logical.physicalDevice              = physical;
+            logical.queue                       = queue;
+            logical.uploadQueue                 = queue;
+            logical.queueFamilyIndex            = family;
+            logical.supportsMutableFormat       = false;
+            logical.storageImageExtendedFormats = features.shaderStorageImageExtendedFormats;
+            VkCommandPoolCreateInfo poolInfo    = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+            poolInfo.queueFamilyIndex           = family;
+            VK(vkCreateCommandPool(device, &poolInfo, nullptr, &logical.commandPool));
+        }
+
+        ~Gpu()
+        {
+            vkDeviceWaitIdle(device);
+            vkDestroyCommandPool(device, logical.commandPool, nullptr);
+            vkDestroyDevice(device, nullptr);
+            vkDestroyInstance(instance, nullptr);
+        }
+
+        uint32_t memoryType(uint32_t bits, VkMemoryPropertyFlags flags)
+        {
+            VkPhysicalDeviceMemoryProperties memory;
+            vkGetPhysicalDeviceMemoryProperties(physical, &memory);
+            for (uint32_t i = 0; i < memory.memoryTypeCount; i++)
+                if ((bits & (1u << i)) && (memory.memoryTypes[i].propertyFlags & flags) == flags)
+                    return i;
+            std::printf("no memory type\n");
+            std::exit(2);
+        }
+
+        struct Buffer
+        {
+            VkBuffer       buffer = VK_NULL_HANDLE;
+            VkDeviceMemory memory = VK_NULL_HANDLE;
+            void*          data   = nullptr;
+        };
+        Buffer createBuffer(VkDeviceSize bytes, VkBufferUsageFlags usage)
+        {
+            Buffer             b;
+            VkBufferCreateInfo info = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+            info.size               = bytes;
+            info.usage              = usage;
+            VK(vkCreateBuffer(device, &info, nullptr, &b.buffer));
+            VkMemoryRequirements requirements;
+            vkGetBufferMemoryRequirements(device, b.buffer, &requirements);
+            VkMemoryAllocateInfo allocate = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            allocate.allocationSize       = requirements.size;
+            allocate.memoryTypeIndex =
+                memoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            VK(vkAllocateMemory(device, &allocate, nullptr, &b.memory));
+            VK(vkBindBufferMemory(device, b.buffer, b.memory, 0));
+            VK(vkMapMemory(device, b.memory, 0, bytes, 0, &b.data));
+            return b;
+        }
+        void destroy(Buffer& b)
+        {
+            vkDestroyBuffer(device, b.buffer, nullptr);
+            vkFreeMemory(device, b.memory, nullptr);
+        }
+
+        struct GpuImage
+        {
+            VkImage        image  = VK_NULL_HANDLE;
+            VkDeviceMemory memory = VK_NULL_HANDLE;
+        };
+        GpuImage createImage(VkFormat format)
+        {
+            GpuImage          img;
+            VkImageCreateInfo info = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+            info.imageType         = VK_IMAGE_TYPE_2D;
+            info.format            = format;
+            info.extent            = {size, size, 1};
+            info.mipLevels         = 1;
+            info.arrayLayers       = 1;
+            info.samples           = VK_SAMPLE_COUNT_1_BIT;
+            info.tiling            = VK_IMAGE_TILING_OPTIMAL;
+            info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                         | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            VK(vkCreateImage(device, &info, nullptr, &img.image));
+            VkMemoryRequirements requirements;
+            vkGetImageMemoryRequirements(device, img.image, &requirements);
+            VkMemoryAllocateInfo allocate = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            allocate.allocationSize       = requirements.size;
+            allocate.memoryTypeIndex      = memoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            VK(vkAllocateMemory(device, &allocate, nullptr, &img.memory));
+            VK(vkBindImageMemory(device, img.image, img.memory, 0));
+            return img;
+        }
+        void destroy(GpuImage& img)
+        {
+            vkDestroyImage(device, img.image, nullptr);
+            vkFreeMemory(device, img.memory, nullptr);
+        }
+
+        void barrier(VkCommandBuffer cb, VkImage image, VkImageLayout from, VkImageLayout to)
+        {
+            VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            b.srcAccessMask        = VK_ACCESS_MEMORY_WRITE_BIT;
+            b.dstAccessMask        = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+            b.oldLayout            = from;
+            b.newLayout            = to;
+            b.srcQueueFamilyIndex  = VK_QUEUE_FAMILY_IGNORED;
+            b.dstQueueFamilyIndex  = VK_QUEUE_FAMILY_IGNORED;
+            b.image                = image;
+            b.subresourceRange     = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+        }
+
+        void submit(const std::function<void(VkCommandBuffer)>& record)
+        {
+            VkCommandBuffer          cb    = allocateCommandBuffer(&logical, 1)[0];
+            VkCommandBufferBeginInfo begin = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            VK(vkBeginCommandBuffer(cb, &begin));
+            record(cb);
+            VK(vkEndCommandBuffer(cb));
+            VkSubmitInfo submitInfo       = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            submitInfo.commandBufferCount = 1;
+            submitInfo.pCommandBuffers    = &cb;
+            VK(vkQueueSubmit(queue, 1, &submitInfo, VK_NULL_HANDLE));
+            VK(vkQueueWaitIdle(queue));
+            vkFreeCommandBuffers(device, logical.commandPool, 1, &cb);
+        }
+
+        using Factory = std::function<std::unique_ptr<Effect>(LogicalDevice*, VkFormat, VkExtent2D, std::vector<VkImage>, std::vector<VkImage>, Config*)>;
+
+        // the effect's output for the input image; the effect reads its settings from config
+        Image run(const Factory& factory, const Format& format, const Image& input, Config* config)
+        {
+            return runFrames(factory, format, input, config, 1)[0];
+        }
+
+        // the outputs of frames frames in a row
+        std::vector<Image> runFrames(const Factory& factory, const Format& format, const Image& input, Config* config, int frames)
+        {
+            const VkDeviceSize bytes  = size * size * format.texelSize;
+            Buffer             upload = createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+            Buffer             read   = createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            for (uint32_t i = 0; i < size * size; i++)
+                encode(format, input[i], static_cast<uint8_t*>(upload.data) + i * format.texelSize);
+            GpuImage          in  = createImage(format.format);
+            GpuImage          out = createImage(format.format);
+            VkBufferImageCopy copy = {};
+            copy.imageSubresource  = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.imageExtent       = {size, size, 1};
+            submit([&](VkCommandBuffer cb) {
+                barrier(cb, in.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                vkCmdCopyBufferToImage(cb, upload.buffer, in.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+                barrier(cb, in.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+            });
+
+            std::vector<Image> results;
+            {
+                std::unique_ptr<Effect> effect = factory(&logical, format.format, {size, size}, {in.image}, {out.image}, config);
+                for (int frame = 0; frame < frames; frame++)
+                {
+                    // as the layer does before every frame
+                    effect->updateEffect(0);
+                    submit([&](VkCommandBuffer cb) {
+                        effect->applyEffect(0, cb);
+                        barrier(cb, out.image, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                        vkCmdCopyImageToBuffer(cb, out.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, read.buffer, 1, &copy);
+                    });
+                    Image result;
+                    for (uint32_t i = 0; i < size * size; i++)
+                        result.push_back(decode(format, static_cast<const uint8_t*>(read.data) + i * format.texelSize));
+                    results.push_back(result);
+                }
+            }
+            destroy(in);
+            destroy(out);
+            destroy(upload);
+            destroy(read);
+            return results;
+        }
+    };
+
+    // the config of one run: only the given settings
+    std::unique_ptr<Config> configWith(const std::string& settings)
+    {
+        setenv("VKPOST_CONFIG", settings.c_str(), 1);
+        auto config = std::make_unique<Config>();
+        unsetenv("VKPOST_CONFIG");
+        return config;
+    }
+
+    template<class T> Gpu::Factory factory()
+    {
+        return [](LogicalDevice* d, VkFormat f, VkExtent2D e, std::vector<VkImage> i, std::vector<VkImage> o, Config* c) {
+            return std::unique_ptr<Effect>(new T(d, f, e, i, o, c));
+        };
+    }
+
+    bool finite(const Image& image)
+    {
+        return std::all_of(image.begin(), image.end(), [](const Color& c) { return std::isfinite(c.r) && std::isfinite(c.g) && std::isfinite(c.b); });
+    }
+
+    float maxDifference(const Image& a, const Image& b, bool relative)
+    {
+        float worst = 0.0f;
+        for (size_t i = 0; i < a.size(); i++)
+        {
+            const float pa[3] = {a[i].r, a[i].g, a[i].b};
+            const float pb[3] = {b[i].r, b[i].g, b[i].b};
+            for (int c = 0; c < 3; c++)
+            {
+                float d = std::fabs(pa[c] - pb[c]);
+                if (relative)
+                    d /= std::max(std::fabs(pa[c]), 0.05f);
+                worst = std::max(worst, d);
+            }
+        }
+        return worst;
+    }
+
+    std::string describe(const Color& c)
+    {
+        char text[96];
+        std::snprintf(text, sizeof(text), "(%.4g, %.4g, %.4g)", c.r, c.g, c.b);
+        return text;
+    }
+
+    struct Named
+    {
+        const char*  name;
+        Gpu::Factory factory;
+        std::string  settings; // that change nothing on a flat image
+    };
+} // namespace
+
+int main(int argc, char** argv)
+{
+    // only the settings of each run, no config files
+    char dir[] = "/tmp/vkpost-effect-tests-XXXXXX";
+    if (!mkdtemp(dir))
+        return 2;
+    const std::string work = dir;
+    setenv("XDG_CONFIG_HOME", work.c_str(), 1);
+    setenv("XDG_CACHE_HOME", work.c_str(), 1);
+    std::ofstream(work + "/empty.conf").close();
+    setenv("VKPOST_CONFIG_FILE", (work + "/empty.conf").c_str(), 1);
+    setenv("VKPOST_LOG_LEVEL", "warn", 1);
+
+    // LUTs: one that changes nothing and one that inverts the colors
+    {
+        std::ofstream identity(work + "/identity.cube");
+        identity << "LUT_3D_SIZE 17\n";
+        for (int b = 0; b < 17; b++)
+            for (int g = 0; g < 17; g++)
+                for (int r = 0; r < 17; r++)
+                    identity << r / 16.0 << " " << g / 16.0 << " " << b / 16.0 << "\n";
+        std::ofstream invert(work + "/invert.cube");
+        invert << "LUT_3D_SIZE 2\n";
+        for (int b = 0; b < 2; b++)
+            for (int g = 0; g < 2; g++)
+                for (int r = 0; r < 2; r++)
+                {
+                    invert << 1 - r << " " << 1 - g << " " << 1 - b << "\n";
+                }
+    }
+
+    const std::vector<Named> effects = {
+        {"cas", factory<CasEffect>(), "casSharpness=0.8"},
+        {"dls", factory<DlsEffect>(), "dlsSharpness=0.8"},
+        {"fxaa", factory<FxaaEffect>(), ""},
+        {"smaa", factory<SmaaEffect>(), ""},
+        {"deband", factory<DebandEffect>(), ""},
+        {"color", factory<ColorEffect>(), ""},
+        {"lut", factory<LutEffect>(), "lutFile=" + work + "/identity.cube"},
+        {"rcas", factory<RcasEffect>(), "rcasSharpness=1"},
+        {"vignette", factory<VignetteEffect>(), "vignetteStrength=0"},
+        {"grain", factory<GrainEffect>(), "grainIntensity=0"},
+    };
+    auto effectNamed = [&](const char* name) -> const Named& {
+        return *std::find_if(effects.begin(), effects.end(), [&](const Named& e) { return std::strcmp(e.name, name) == 0; });
+    };
+    auto selected = [&](const char* name) {
+        if (argc < 2)
+            return true;
+        for (int i = 1; i < argc; i++)
+            if (std::strcmp(argv[i], name) == 0)
+                return true;
+        return false;
+    };
+
+    Gpu gpu;
+
+    // ---- every effect keeps a flat image as it is, in every format; HDR highlights and colors outside BT.709 stay
+    struct Case
+    {
+        const Format* format;
+        Color         color;
+        const char*   what;
+    };
+    const std::vector<Case> flats = {
+        {&sdr, {0.25f, 0.5f, 0.75f}, "color"},
+        {&hdr10, {0.58f, 0.58f, 0.58f}, "gray of 200 nits"},
+        {&hdr10, {0.75f, 0.4f, 0.3f}, "highlight"},
+        {&scrgb, {0.25f, 0.25f, 0.25f}, "gray of 20 nits"},
+        {&scrgb, {12.5f, 12.5f, 12.5f}, "gray of 1000 nits"},
+        {&scrgb, {6.0f, 1.0f, 0.5f}, "saturated highlight"},
+        {&scrgb, {-0.03f, 0.5f, 0.2f}, "green outside of BT.709"},
+    };
+    for (const auto& effect : effects)
+    {
+        if (!selected(effect.name))
+            continue;
+        for (const auto& flatCase : flats)
+        {
+            const std::string name   = std::string(effect.name) + " " + flatCase.format->name + " flat " + flatCase.what;
+            auto              config = configWith(effect.settings);
+            const Image       input  = flat(flatCase.color);
+            const Image       output = gpu.run(effect.factory, *flatCase.format, input, config.get());
+            const bool        hdr    = flatCase.format->hdr;
+            // a step of the format (and the dither of deband), or 1% for float; deband dithers float images at the steps of
+            // 10 bits of the HDR10 signal, a few % in the dark
+            const bool  dithers   = std::strcmp(effect.name, "deband") == 0;
+            const float tolerance = hdr ? (dithers ? 0.08f : 0.012f) : 2.5f * flatCase.format->step;
+            const float diff      = maxDifference(input, output, hdr);
+            check(finite(output) && diff <= tolerance, name,
+                  "got " + describe(output[size * size / 2 + size / 2]) + " for " + describe(flatCase.color) + ", difference " + std::to_string(diff));
+        }
+    }
+
+    // ---- anti-aliasing smooths an HDR edge and stays within its colors
+    for (const auto& effect : effects)
+    {
+        if (std::strcmp(effect.name, "fxaa") != 0 && std::strcmp(effect.name, "smaa") != 0)
+            continue;
+        if (!selected(effect.name))
+            continue;
+        for (const Format* format : {&scrgb, &hdr10, &sdr})
+        {
+            const Color dark   = format->hdr ? Color{0.1f, 0.1f, 0.1f} : Color{0.1f, 0.1f, 0.1f};
+            const Color bright = format->hdr ? Color{10.0f, 10.0f, 10.0f} : Color{0.9f, 0.9f, 0.9f};
+            auto        config = configWith("smaaEdgeDetection=luma");
+            const Image output = gpu.run(effect.factory, *format, edge(dark, bright), config.get());
+            int         between = 0;
+            bool        inside  = finite(output);
+            for (const Color& c : output)
+            {
+                if (c.g > dark.g * 1.05f + format->step * 2 && c.g < bright.g * 0.95f - format->step * 2)
+                    between++;
+                inside = inside && c.g >= dark.g * 0.99f - format->step && c.g <= bright.g * 1.01f + format->step;
+            }
+            check(between >= 16 && inside, std::string(effect.name) + " " + format->name + " smooths an edge",
+                  std::to_string(between) + " pixels between the sides" + (inside ? "" : ", values outside of the edge's colors"));
+        }
+    }
+
+    // ---- sharpening changes an HDR edge, but doesn't clip it
+    for (const char* name : {"cas", "dls", "rcas"})
+    {
+        if (!selected(name))
+            continue;
+        const auto& effect = effectNamed(name);
+        auto        config = configWith(effect.settings);
+        const Image input  = edge({0.5f, 0.5f, 0.5f}, {8.0f, 8.0f, 8.0f});
+        const Image output = gpu.run(effect.factory, scrgb, input, config.get());
+        float       highest = 0.0f;
+        for (const Color& c : output)
+            highest = std::max(highest, c.g);
+        check(finite(output) && maxDifference(input, output, true) > 0.01f && highest > 7.9f,
+              std::string(name) + " scRGB sharpens an edge, highlights stay", "highest value " + std::to_string(highest));
+    }
+
+    // ---- the color effect works on HDR: no saturation makes gray of about the same brightness, above 1.0
+    if (selected("color"))
+    {
+        auto        config = configWith("colorSaturation=0");
+        const Image output = gpu.run(effects[5].factory, scrgb, flat({6.0f, 1.0f, 0.5f}), config.get());
+        const Color c      = output[0];
+        check(finite(output) && std::fabs(c.r - c.g) < 0.02f * c.g && std::fabs(c.b - c.g) < 0.02f * c.g && c.g > 1.0f && c.g < 6.0f,
+              "color scRGB saturation 0 is a bright gray", describe(c));
+        auto        brighter = configWith("colorBrightness=0.05");
+        const Image lifted   = gpu.run(effects[5].factory, scrgb, flat({12.5f, 12.5f, 12.5f}), brighter.get());
+        check(lifted[0].g > 12.5f * 1.1f, "color scRGB brightness lifts highlights", describe(lifted[0]));
+        auto        sdrConfig = configWith("colorSaturation=0");
+        const Image gray      = gpu.run(effects[5].factory, sdr, flat({0.8f, 0.2f, 0.2f}), sdrConfig.get());
+        check(std::fabs(gray[0].r - gray[0].g) < 2 * sdr.step, "color SDR saturation 0 is gray", describe(gray[0]));
+    }
+
+    // ---- a LUT inverts the HDR10 signal; for scRGB it works on the same signal
+    if (selected("lut"))
+    {
+        auto        config = configWith("lutFile=" + work + "/invert.cube");
+        const Image output = gpu.run(effects[6].factory, hdr10, flat({0.75f, 0.5f, 0.25f}), config.get());
+        check(std::fabs(output[0].r - 0.25f) < 3 * hdr10.step && std::fabs(output[0].b - 0.75f) < 3 * hdr10.step, "lut HDR10 inverts the PQ signal",
+              describe(output[0]));
+        const Image fromScrgb = gpu.run(effects[6].factory, scrgb, flat({12.5f, 12.5f, 12.5f}), config.get());
+        // 1000 nits is about 0.75 in PQ, inverted 0.25 is about 5.3 nits, 0.066 in scRGB
+        check(finite(fromScrgb) && fromScrgb[0].g > 0.04f && fromScrgb[0].g < 0.1f, "lut scRGB works on the PQ signal", describe(fromScrgb[0]));
+    }
+
+    // ---- rcas sharpens an SDR edge within 0 and 1
+    if (selected("rcas"))
+    {
+        auto        config = configWith("rcasSharpness=1");
+        const Image input  = edge({0.2f, 0.2f, 0.2f}, {0.8f, 0.8f, 0.8f});
+        const Image output = gpu.run(effectNamed("rcas").factory, sdr, input, config.get());
+        float       lowest = 1.0f, highest = 0.0f;
+        for (const Color& c : output)
+        {
+            lowest  = std::min(lowest, c.g);
+            highest = std::max(highest, c.g);
+        }
+        check(lowest < 0.19f && highest > 0.81f && lowest >= 0.0f && highest <= 1.0f, "rcas SDR sharpens an edge",
+              "range " + std::to_string(lowest) + " .. " + std::to_string(highest));
+    }
+
+    // ---- vignette: the center stays, the corners get darker, in HDR as much as in SDR
+    if (selected("vignette"))
+    {
+        auto       config = configWith("vignetteStrength=0.5;vignetteRadius=0.3;vignetteSoftness=0.7");
+        const auto center = size * (size / 2) + size / 2;
+        const Image sdrOut = gpu.run(effectNamed("vignette").factory, sdr, flat({0.5f, 0.5f, 0.5f}), config.get());
+        const float sdrCorner = sdrOut[0].g / 0.5f;
+        check(std::fabs(sdrOut[center].g - 0.5f) < 2 * sdr.step && sdrCorner < 0.7f, "vignette SDR darkens the corners",
+              "center " + describe(sdrOut[center]) + ", corner " + describe(sdrOut[0]));
+        const Image hdrOut = gpu.run(effectNamed("vignette").factory, scrgb, flat({12.5f, 12.5f, 12.5f}), config.get());
+        const float hdrCorner = hdrOut[0].g / 12.5f;
+        check(finite(hdrOut) && std::fabs(hdrOut[center].g - 12.5f) < 0.02f * 12.5f && std::fabs(hdrCorner - std::pow(sdrCorner, 2.2f)) < 0.03f,
+              "vignette scRGB darkens the light like SDR", "corner factor " + std::to_string(hdrCorner) + ", SDR " + std::to_string(sdrCorner));
+        Gpu::Factory hdr10Vignette = [](LogicalDevice* d, VkFormat f, VkExtent2D e, std::vector<VkImage> i, std::vector<VkImage> o, Config* c) {
+            return std::unique_ptr<Effect>(new VignetteEffect(d, f, e, i, o, c, true));
+        };
+        const Image pqOut = gpu.run(hdr10Vignette, hdr10, flat({0.75f, 0.75f, 0.75f}), config.get());
+        check(std::fabs(pqOut[center].g - 0.75f) < 2 * hdr10.step && pqOut[0].g < 0.75f && pqOut[0].g > 0.5f, "vignette HDR10 darkens the light",
+              "corner " + describe(pqOut[0]));
+    }
+
+    // ---- grain: noise in the mid tones around the image, new for every frame, in SDR and HDR
+    if (selected("grain"))
+    {
+        auto config = configWith("grainIntensity=0.5");
+        for (const Case& c : std::vector<Case>{{&sdr, {0.5f, 0.5f, 0.5f}, "gray"}, {&scrgb, {12.5f, 12.5f, 12.5f}, "gray of 1000 nits"},
+                                               {&hdr10, {0.5f, 0.5f, 0.5f}, "gray of 92 nits"}})
+        {
+            const auto frames = gpu.runFrames(effectNamed("grain").factory, *c.format, flat(c.color), config.get(), 2);
+            double     sum = 0.0, squares = 0.0;
+            int        changed = 0;
+            for (size_t i = 0; i < frames[0].size(); i++)
+            {
+                const double v = frames[0][i].g / c.color.g;
+                sum += v;
+                squares += v * v;
+                if (frames[0][i].g != frames[1][i].g)
+                    changed++;
+            }
+            const double mean = sum / frames[0].size();
+            const double deviation = std::sqrt(std::max(0.0, squares / frames[0].size() - mean * mean));
+            check(finite(frames[0]) && std::fabs(mean - 1.0) < 0.03 && deviation > 0.01 && changed > int(size * size / 2),
+                  std::string("grain ") + c.format->name + " " + c.what,
+                  "mean " + std::to_string(mean) + ", deviation " + std::to_string(deviation) + ", " + std::to_string(changed) + " pixels changed");
+        }
+    }
+
+    std::filesystem::remove_all(work);
+    std::printf("%d passed, %d failed\n", passed, failed);
+    return failed == 0 ? 0 : 1;
+}

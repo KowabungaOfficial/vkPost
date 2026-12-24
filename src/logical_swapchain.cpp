@@ -29,6 +29,12 @@ namespace vkPost
             pLogicalDevice->vkd.FreeCommandBuffers(pLogicalDevice->device, pLogicalDevice->commandPool, 1, &setupCommandBuffer);
             setupCommandBuffer = VK_NULL_HANDLE;
         }
+        if (timestampPool != VK_NULL_HANDLE)
+        {
+            pLogicalDevice->vkd.DestroyQueryPool(pLogicalDevice->device, timestampPool, nullptr);
+            timestampPool = VK_NULL_HANDLE;
+        }
+        timestampsPending.clear();
 
         if (commandBuffersEffect.size())
         {

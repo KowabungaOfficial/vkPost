@@ -10,6 +10,7 @@
 #include "pixels.hpp"
 #include "reshade_common.hpp"
 #include "reshade_preset.hpp"
+#include "runtime_control.hpp"
 #include "reshade/effect_codegen.hpp"
 #include "reshade/effect_parser.hpp"
 #include "reshade/effect_preprocessor.hpp"
@@ -683,6 +684,34 @@ namespace
         CHECK(!missing.append_file(sandbox.dir / "shaders" / "missing.fx"));
     }
 
+    void testTimings()
+    {
+        // one line per effect, the names padded to the longest, and the total
+        const std::string text = RuntimeControl::formatTimings({"cas", "vignette"}, {0.125, 1.5});
+        CHECK(text == "GPU time\ncas        0.12 ms\nvignette   1.50 ms\ntotal      1.62 ms" || text == "GPU time\ncas        0.13 ms\nvignette   1.50 ms\ntotal      1.63 ms");
+
+        // the first frame is shown right away, then the average of half a second
+        RuntimeControl control;
+        control.addTimings({"cas"}, {1.0}, 1000);
+        CHECK(control.timingsText.find("1.00 ms") != std::string::npos);
+        control.addTimings({"cas"}, {3.0}, 1000 + 100000000ull);
+        CHECK(control.timingsText.find("1.00 ms") != std::string::npos);
+        control.addTimings({"cas"}, {5.0}, 1000 + 500000000ull);
+        CHECK(control.timingsText.find("4.00 ms") != std::string::npos); // (3 + 5) / 2
+        // another chain starts over
+        control.addTimings({"fxaa"}, {2.0}, 1000 + 600000000ull);
+        CHECK(control.timingNames == std::vector<std::string>{"fxaa"});
+
+        // shown below a message, or why there are none
+        control.showTimings = true;
+        CHECK(control.visibleMessage().rfind("GPU time", 0) == 0);
+        control.timingsText.clear();
+        control.timingsUnavailable = "GPU time: the effects are off";
+        CHECK(control.visibleMessage() == "GPU time: the effects are off");
+        control.showTimings = false;
+        CHECK(control.visibleMessage().empty());
+    }
+
     void testDiskCache()
     {
         Sandbox sandbox;
@@ -853,6 +882,7 @@ int main()
     testReshadePresets();
     testDiskCache();
     testReshadeTechniques();
+    testTimings();
     testReshadeWindowsIncludes();
 
     std::cout << checks - failures << "/" << checks << " checks passed" << std::endl;

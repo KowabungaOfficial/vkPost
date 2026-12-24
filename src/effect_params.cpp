@@ -54,7 +54,7 @@ namespace vkPost
         return constants;
     }
 
-    SpecConstants fxaaConstants(Config* config, uint32_t width, uint32_t height)
+    SpecConstants fxaaConstants(Config* config, uint32_t width, uint32_t height, bool scrgb)
     {
         SpecConstants constants;
         constants.addFloat(config->getOption<float>("fxaaQualitySubpix", 0.75f));
@@ -62,10 +62,11 @@ namespace vkPost
         constants.addFloat(config->getOption<float>("fxaaQualityEdgeThresholdMin", 0.0312f));
         constants.addFloat(static_cast<float>(width));
         constants.addFloat(static_cast<float>(height));
+        constants.addInt(scrgb ? 1 : 0); // colorEncoding
         return constants;
     }
 
-    SpecConstants debandConstants(Config* config, uint32_t width, uint32_t height)
+    SpecConstants debandConstants(Config* config, uint32_t width, uint32_t height, bool scrgb, int bits)
     {
         SpecConstants constants;
         constants.addFloat(static_cast<float>(width));
@@ -77,10 +78,12 @@ namespace vkPost
         constants.addFloat(config->getOption<float>("debandMiddiff", 3.3f));
         constants.addFloat(config->getOption<float>("debandRange", 16.0f));
         constants.addInt(config->getOption<int32_t>("debandIterations", 4));
+        constants.addInt(scrgb ? 1 : 0); // colorEncoding
+        constants.addInt(bits);          // ditherBits
         return constants;
     }
 
-    SpecConstants colorConstants(Config* config)
+    SpecConstants colorConstants(Config* config, bool scrgb)
     {
         SpecConstants constants;
         constants.addFloat(std::clamp(config->getOption<float>("colorBrightness", 0.0f), -1.0f, 1.0f));
@@ -89,6 +92,38 @@ namespace vkPost
         constants.addFloat(std::clamp(config->getOption<float>("colorSaturation", 1.0f), 0.0f, 2.0f));
         constants.addFloat(std::clamp(config->getOption<float>("colorVibrance", 0.0f), -1.0f, 1.0f));
         constants.addFloat(std::clamp(config->getOption<float>("colorTemperature", 0.0f), -1.0f, 1.0f));
+        constants.addInt(scrgb ? 1 : 0); // colorEncoding
+        return constants;
+    }
+
+    SpecConstants rcasConstants(Config* config, bool scrgb)
+    {
+        SpecConstants constants;
+        constants.addFloat(std::clamp(config->getOption<float>("rcasSharpness", 0.8f), 0.0f, 1.0f));
+        constants.addBool(config->getOption<bool>("rcasDenoise", false));
+        constants.addInt(scrgb ? 1 : 0); // colorEncoding
+        return constants;
+    }
+
+    SpecConstants grainConstants(Config* config, bool scrgb)
+    {
+        SpecConstants constants;
+        constants.addFloat(std::clamp(config->getOption<float>("grainIntensity", 0.25f), 0.0f, 1.0f));
+        constants.addFloat(std::clamp(config->getOption<float>("grainSize", 1.5f), 1.0f, 4.0f));
+        constants.addBool(config->getOption<bool>("grainColored", false));
+        constants.addInt(scrgb ? 1 : 0); // colorEncoding
+        return constants;
+    }
+
+    SpecConstants vignetteConstants(Config* config, uint32_t width, uint32_t height, int encoding)
+    {
+        SpecConstants constants;
+        constants.addFloat(std::clamp(config->getOption<float>("vignetteStrength", 0.4f), 0.0f, 1.0f));
+        constants.addFloat(std::clamp(config->getOption<float>("vignetteRadius", 0.6f), 0.0f, 1.0f));
+        constants.addFloat(std::clamp(config->getOption<float>("vignetteSoftness", 0.6f), 0.01f, 2.0f));
+        constants.addFloat(static_cast<float>(width));
+        constants.addFloat(static_cast<float>(height));
+        constants.addInt(encoding); // colorEncoding
         return constants;
     }
 
@@ -106,7 +141,7 @@ namespace vkPost
         return 0;
     }
 
-    SmaaSettings smaaSettings(Config* config, uint32_t width, uint32_t height, bool depthAvailable)
+    SmaaSettings smaaSettings(Config* config, uint32_t width, uint32_t height, bool depthAvailable, bool scrgb)
     {
         SmaaSettings settings;
         settings.edgeDetection = parseSmaaEdgeDetection(config->getOption<std::string>("smaaEdgeDetection", "luma"));
@@ -132,14 +167,34 @@ namespace vkPost
         constants.addInt(config->getOption<int32_t>("depthInputIsLogarithmic", 0));
         constants.addFloat(config->getOption<float>("depthMultiplier", 1.0f));
         constants.addFloat(config->getOption<float>("depthLinearizationFarPlane", 1000.f));
+        constants.addInt(scrgb ? 1 : 0); // colorEncoding (14), of the edge detection
         return settings;
     }
 
-    SpecConstants LutData::constants() const
+    namespace
+    {
+        // values from 0 to 1 as IEEE half floats, rounded to the nearest
+        uint16_t toHalf(float value)
+        {
+            value = std::clamp(value, 0.0f, 1.0f);
+            if (value < 6.103515625e-05f) // below the smallest normal half: 0
+                return 0;
+            uint32_t bits;
+            std::memcpy(&bits, &value, sizeof(bits));
+            const uint32_t exponent = ((bits >> 23) & 0xFF) - 127 + 15;
+            const uint32_t mantissa = (bits & 0x7FFFFF) + 0x1000; // + half of the dropped part
+            if (mantissa & 0x800000)
+                return static_cast<uint16_t>((exponent + 1) << 10);
+            return static_cast<uint16_t>((exponent << 10) | (mantissa >> 13));
+        }
+    } // namespace
+
+    SpecConstants LutData::constants(bool scrgb) const
     {
         SpecConstants constants;
         constants.addInt(size);
         constants.addInt(png ? 1 : 0);
+        constants.addInt(scrgb ? 1 : 0); // colorEncoding
         return constants;
     }
 
@@ -159,7 +214,9 @@ namespace vkPost
         {
             LutCube lutCube(lutFile); // throws on invalid files
             lut.size = lutCube.size;
-            lut.rgba = std::move(lutCube.colorCube);
+            lut.rgba.reserve(lutCube.colorCubeFloat.size());
+            for (float value : lutCube.colorCubeFloat)
+                lut.rgba.push_back(toHalf(value));
             return lut;
         }
 
@@ -176,7 +233,9 @@ namespace vkPost
                                      + std::to_string(width) + "x" + std::to_string(height));
         }
         lut.size = height;
-        lut.rgba.assign(pixels, pixels + static_cast<size_t>(width) * height * 4);
+        lut.rgba.reserve(static_cast<size_t>(width) * height * 4);
+        for (size_t i = 0; i < static_cast<size_t>(width) * height * 4; i++)
+            lut.rgba.push_back(toHalf(pixels[i] / 255.0f));
         stbi_image_free(pixels);
         return lut;
     }

@@ -9,10 +9,14 @@
 - ReShade compute shaders, in Vulkan and OpenGL games: compute passes with storage textures (`storage2D` and friends, also at a mip level and on textures loaded from an image), group shared memory, barriers and atomics, reading the screen and other textures, and mipmaps of what they wrote. Marty's iMMERSE (SMAA, MXAO, film grain) and Lilium's HDR analysis now run
 - ReShade 1D and 3D textures (`texture1D`, `texture3D`, `sampler3D`, `storage3D`)
 - Hidden techniques that a shader file turns on by default (`hidden = true; enabled = true;`) run along with the chosen technique, as in ReShade; those with a `timeout` run once, before the first frame (they fill lookup textures or start values). Without `Technique@`, the first technique that isn't hidden runs
+- New built-in effects: `rcas` (the sharpening of AMD FidelityFX Super Resolution 1, `rcasSharpness`, `rcasDenoise`), `grain` (film grain that changes every frame, `grainIntensity`, `grainSize`, `grainColored`) and `vignette` (`vignetteStrength`, `vignetteRadius`, `vignetteSoftness`), in Vulkan and OpenGL games
+- HDR for every built-in effect: `color`, `lut`, `fxaa`, `smaa` and `deband` (and the new ones) work on the HDR10 signal, in HDR10 swapchains as they are and in scRGB (float) swapchains converted to it and back, so highlights aren't clipped and colors outside of sRGB stay. LUTs are kept at 16 bits instead of 8, and `deband` dithers at 10 bits on HDR and 10-bit swapchains. Before, these effects clipped scRGB highlights to SDR white
+- GPU times on screen: `showTimings = on` (or `timingsKey` in game) shows how long each effect takes on the GPU, from timestamp queries in Vulkan and timer queries in OpenGL
 - Shader cache: the Vulkan layer keeps its pipelines (per GPU and driver) and the OpenGL version its compiled programs in `~/.cache/vkPost`, and decoded textures are kept while a game runs, so games start faster the second time and reloads, preset switches and resizes are faster; `shaderCache = off` turns it off
 
 ### Fixed
 - ReShade passes that write the screen but leave some pixels as they are (they `discard` pixels, blend with the screen, use the stencil buffer or draw points or lines) showed garbage or older frames there in Vulkan games, e.g. Marty's SMAA; they now see the screen as it is, like in ReShade
+- A shader whose last macro expands to nothing right before a NUL character made the ReShade compiler write into freed memory (found by fuzzing)
 - Shaders made on Windows that include files with backslashes (`#include ".\MartysMods\mmx_global.fxh"`) or in other letter case than the file names failed to load
 
 ### Releases and CI
@@ -20,6 +24,7 @@
 - CI builds the Arch packages from every commit and installs them in a clean Arch container (64 and 32-bit); the release's AUR packages are only published when that passes
 - CI runs real Direct3D 9, 11 and 12 programs under Wine with DXVK and VKD3D-Proton, like Proton runs Windows games, with the layer and the launcher, a screenshot and the toggle key: `tests/run-dx-tests.sh`
 - CI runs the `vkpost` launcher in Steam's container runtime (Steam Linux Runtime 3.0 'sniper', which native Steam games and Proton use): `tests/run-steam-runtime-tests.sh`
+- `tests/effect_tests.cpp` (`vkpost-effect-tests`, part of `meson test`) runs every built-in effect on SDR, HDR10 and scRGB images on the Vulkan device and checks the pixels: settings that change nothing keep the image, highlights and colors outside of sRGB stay, anti-aliasing smooths HDR edges without overshooting, the LUT gets the HDR10 signal, grain is new every frame
 - The test shaders in `tests/shaders` check compute shaders, 1D and 3D textures, techniques that run once, passes that keep pixels and Windows include paths in the Vulkan and OpenGL tests, and CI also runs every shader of iMMERSE and Lilium's HDR shaders
 - Dependabot keeps the GitHub Actions up to date, and a weekly check (`.github/scripts/check-updates.sh`) keeps an issue open while ReShade, stb, the SPIR-V or Vulkan headers or the tested shader collections have newer versions upstream
 

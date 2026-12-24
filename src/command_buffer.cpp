@@ -31,7 +31,8 @@ namespace vkPost
                              VkImage                                        depthImage,
                              VkImageView                                    depthImageView,
                              VkFormat                                       depthFormat,
-                             std::vector<VkCommandBuffer>                   commandBuffers)
+                             std::vector<VkCommandBuffer>                   commandBuffers,
+                             VkQueryPool                                    timestamps)
     {
         VkCommandBufferBeginInfo beginInfo = {};
 
@@ -83,10 +84,21 @@ namespace vkPost
                                                        &memoryBarrier);
             }
 
+            const uint32_t firstTimestamp = i * static_cast<uint32_t>(effects.size() + 1);
+            if (timestamps != VK_NULL_HANDLE)
+            {
+                pLogicalDevice->vkd.CmdResetQueryPool(commandBuffers[i], timestamps, firstTimestamp, static_cast<uint32_t>(effects.size() + 1));
+                pLogicalDevice->vkd.CmdWriteTimestamp(commandBuffers[i], VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestamps, firstTimestamp);
+            }
             for (uint32_t j = 0; j < effects.size(); j++)
             {
                 Logger::debug("before applying effect " + convertToString(effects[j]));
                 effects[j]->applyEffect(i, commandBuffers[i]);
+                if (timestamps != VK_NULL_HANDLE)
+                {
+                    // when everything before is done: the end of the effect (the effects wait for each other)
+                    pLogicalDevice->vkd.CmdWriteTimestamp(commandBuffers[i], VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestamps, firstTimestamp + j + 1);
+                }
             }
 
             memoryBarrier.oldLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;

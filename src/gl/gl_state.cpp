@@ -86,6 +86,9 @@ namespace vkPost::gl
         gl.GetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, 0, &uniformBuffer0);
         gl.GetInteger64i_v(GL_UNIFORM_BUFFER_START, 0, &uniformBuffer0Start);
         gl.GetInteger64i_v(GL_UNIFORM_BUFFER_SIZE, 0, &uniformBuffer0Size);
+        gl.GetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, 8, &uniformBuffer8);
+        gl.GetInteger64i_v(GL_UNIFORM_BUFFER_START, 8, &uniformBuffer8Start);
+        gl.GetInteger64i_v(GL_UNIFORM_BUFFER_SIZE, 8, &uniformBuffer8Size);
         gl.GetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pixelPackBuffer);
         gl.GetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &pixelUnpackBuffer);
         gl.GetIntegerv(GL_RENDERBUFFER_BINDING, &renderbuffer);
@@ -208,6 +211,10 @@ namespace vkPost::gl
             gl.BindBufferBase(GL_UNIFORM_BUFFER, 0, uniformBuffer0);
         else
             gl.BindBufferRange(GL_UNIFORM_BUFFER, 0, uniformBuffer0, uniformBuffer0Start, uniformBuffer0Size);
+        if (uniformBuffer8Start == 0 && uniformBuffer8Size == 0)
+            gl.BindBufferBase(GL_UNIFORM_BUFFER, 8, uniformBuffer8);
+        else
+            gl.BindBufferRange(GL_UNIFORM_BUFFER, 8, uniformBuffer8, uniformBuffer8Start, uniformBuffer8Size);
         // glBindBufferBase and glBindBufferRange also set the general binding, so it comes after them
         gl.BindBuffer(GL_UNIFORM_BUFFER, uniformBuffer);
         gl.BindBuffer(GL_PIXEL_PACK_BUFFER, pixelPackBuffer);

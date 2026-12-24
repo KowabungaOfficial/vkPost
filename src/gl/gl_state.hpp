@@ -41,6 +41,9 @@ namespace vkPost::gl
         GLint   uniformBuffer0      = 0;
         GLint64 uniformBuffer0Start = 0;
         GLint64 uniformBuffer0Size  = 0;
+        GLint   uniformBuffer8      = 0; // binding 8: the built-in effects' set 1 (film grain)
+        GLint64 uniformBuffer8Start = 0;
+        GLint64 uniformBuffer8Size  = 0;
         GLint   pixelPackBuffer     = 0;
         GLint   pixelUnpackBuffer   = 0;
         GLint   renderbuffer        = 0;
