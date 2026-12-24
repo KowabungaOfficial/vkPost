@@ -20,6 +20,7 @@ pkgbase = vkpost
 	optdepends = lib32-vkpost: 32-bit games
 	optdepends = wayland: key bindings in native Wayland games
 	optdepends = libxkbcommon: key bindings in native Wayland games
+	optdepends = curl: downloading shaders with vkpost shaders install
 	backup = etc/vkPost.conf
 	source = https://github.com/KowabungaOfficial/vkPost/releases/download/v0.8.0/vkPost-0.8.0.tar.gz
 	b2sums = SKIP

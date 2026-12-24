@@ -1,11 +1,13 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "keyboard_input.hpp"
+#include "remote_control.hpp"
 
 namespace vkPost
 {
@@ -30,6 +32,17 @@ namespace vkPost
     // Activates the next preset ([sections] of the config), after the last one the settings outside of them again.
     // Returns the new preset ("" for the default), nothing when the config has no presets.
     std::optional<std::string> switchToNextPreset(Config* config);
+
+    struct PresetSwitch
+    {
+        bool        switched = false;
+        std::string preset; // the new one, "" for the settings outside of the presets
+        std::string error;  // why not
+    };
+
+    // Activates a preset: "" or "next" the next one (like switchToNextPreset), "previous" the one before, "default" the
+    // settings outside of the presets, else the preset of that name
+    PresetSwitch switchPreset(Config* config, const std::string& request);
 
     // A key binding with edge detection: pressed() is true once per key press
     struct KeyAction
@@ -61,6 +74,16 @@ namespace vkPost
         KeyAction     splitKey;
         KeyAction     timingsKey;
         uint64_t      lastConfigCheckNs = 0;
+
+        // control from outside (`vkpost toggle`, the Steam Deck plugin): the API of this runtime ("vulkan" or "opengl"),
+        // set before start(), the folder of the commands (remoteControl = on), the preset a command asked for
+        std::string                    api = "vulkan";
+        bool                           remoteEnabled = true;
+        std::unique_ptr<RemoteControl> remote;
+        std::string                    presetRequest;
+        uint64_t                       lastPublishNs = 0;
+        bool                           publishNextFrame = false;
+        uint64_t                       commandsDone     = 0; // in the state, so that the sender sees when it's current
 
         // the GPU time of each effect, on screen below the messages (showTimings, timingsKey)
         bool        showTimings = false;
@@ -114,8 +137,19 @@ namespace vkPost
             NextPreset,
         };
 
-        // Every frame: the keys and the config file. The caller reloads the config or switches the preset.
+        // Every frame: the keys, the commands from outside and the config file. The caller reloads the config or
+        // switches the preset (to takePresetRequest(), "" being the next one).
         Action update(Config* config);
+
+        // the preset a command asked for ("" for the next one, as for the preset key), cleared
+        std::string takePresetRequest();
+
+        // a command from outside: toggle, on, off, split [on|off], timings [on|off], screenshot, reload, preset [name]
+        void runCommand(const std::string& command, bool& reload, bool& preset);
+
+        // what the folder's state file says: app, api, effects on/off, preset, presets, effects and the number of commands
+        // done ("key=value" lines)
+        std::string stateText(Config* config) const;
 
         // messages about screenshots written meanwhile
         void reportScreenshots();

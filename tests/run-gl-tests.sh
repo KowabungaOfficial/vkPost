@@ -457,6 +457,90 @@ problems="$(check_run depth-live-reload "$CODE" "$WORK/depth-live-reload.log" "c
 color_near "$(awk '/^pixel top/ { print $3 }' "$WORK/depth-live-reload.log")" "64,64,64" || problems+="no depth after the reload; "
 if [ -z "$problems" ]; then pass depth-live-reload; else fail depth-live-reload "$problems"; fi
 
+echo "== control from outside (vkpost status, toggle, preset, ...)"
+# the game's folder in <cache>/vkPost/control: vkpost sends commands there and reads what it shows
+export XDG_CACHE_HOME="$WORK/cache"
+printf 'effects = color\ncolorSaturation = 0\n[warm]\neffects = cas\n[cold]\neffects = none\n' >"$WORK/control.conf"
+VKPOST_CONFIG_FILE="$WORK/control.conf" interactive remote-control ""
+problems=""
+status="$(sh "$LAUNCHER" status 2>&1)"
+case "$status" in
+    "vkpost-gl-test-app (OpenGL, pid "*"): effects on, preset default (presets: warm, cold), effects: color") ;;
+    *) problems+="status before: $status; " ;;
+esac
+sh "$LAUNCHER" toggle >>"$WORK/remote-control-cli.log" 2>&1 || problems+="toggle failed; "
+sh "$LAUNCHER" status | grep -q "effects off" || problems+="toggle didn't turn the effects off; "
+sh "$LAUNCHER" preset cold --app VKPOST-GL-TEST-APP >>"$WORK/remote-control-cli.log" 2>&1 || problems+="preset cold failed; "
+sh "$LAUNCHER" status | grep -q "preset cold" || problems+="not on the preset cold: $(sh "$LAUNCHER" status); "
+sh "$LAUNCHER" split on >>"$WORK/remote-control-cli.log" 2>&1 && sh "$LAUNCHER" status | grep -q "before/after view" || problems+="split; "
+sh "$LAUNCHER" split off >>"$WORK/remote-control-cli.log" 2>&1
+sh "$LAUNCHER" preset warm >>"$WORK/remote-control-cli.log" 2>&1
+sh "$LAUNCHER" on >>"$WORK/remote-control-cli.log" 2>&1
+sh "$LAUNCHER" status | grep -q "effects on, preset warm (presets: warm, cold), effects: cas" || problems+="not on with warm: $(sh "$LAUNCHER" status); "
+sh "$LAUNCHER" toggle --app other 2>&1 | grep -q "no game called other" || problems+="--app other didn't fail; "
+sh "$LAUNCHER" preset >/dev/null 2>&1 # the next one: cold
+sh "$LAUNCHER" preset nope >/dev/null 2>&1 # not one of them: a message, nothing else
+finish
+problems+="$(check_run remote-control "$CODE" "$WORK/remote-control.log" "no preset nope")"
+color_near "$(awk '/^pixel top/ { print $3 }' "$WORK/remote-control.log")" "$RED" || problems+="the preset cold (no effects) wasn't on at the end; "
+[ -z "$(ls -A "$XDG_CACHE_HOME/vkPost/control" 2>/dev/null)" ] || problems+="the control folder is still there; "
+sh "$LAUNCHER" status 2>&1 | grep -q "no game with vkPost is running" || problems+="status after the end; "
+if [ -z "$problems" ]; then pass remote-control; else fail remote-control "$problems"; fi
+
+# the Steam Deck plugin's backend (decky/main.py), with a stand-in for Decky, controls the game the same way
+if command -v python3 >/dev/null; then
+    export XDG_CACHE_HOME="$WORK/deck-home/.cache"
+    VKPOST_CONFIG_FILE="$WORK/control.conf" interactive decky-backend ""
+    python3 "$SRC_DIR/tests/decky_backend_test.py" --live "$WORK/deck-home" off "preset cold" "split on" "split off" on \
+        >"$WORK/decky-backend-cli.log" 2>&1
+    backend=$?
+    finish
+    problems="$(check_run decky-backend "$CODE" "$WORK/decky-backend.log")"
+    [ "$backend" = 0 ] || problems+="the backend's commands weren't taken: $(tail -n 3 "$WORK/decky-backend-cli.log"); "
+    grep -q "^off: .*'effects': False" "$WORK/decky-backend-cli.log" || problems+="off; "
+    grep -q "^preset cold: .*'preset': 'cold'" "$WORK/decky-backend-cli.log" || problems+="preset; "
+    grep -q "^split on: .*'split': True" "$WORK/decky-backend-cli.log" || problems+="split on; "
+    grep -q "^on: .*'effects': True.*'split': False" "$WORK/decky-backend-cli.log" || problems+="split off/on; "
+    # the preset cold has no effects
+    color_near "$(awk '/^pixel top/ { print $3 }' "$WORK/decky-backend.log")" "$RED" || problems+="picture; "
+    if [ -z "$problems" ]; then pass decky-backend; else fail decky-backend "$problems"; fi
+    export XDG_CACHE_HOME="$WORK/cache"
+else
+    echo "SKIP  decky-backend (no python3)"
+fi
+
+# a game that was killed leaves its folder; the next vkpost command removes it (its lock is free)
+VKPOST_CONFIG_FILE="$WORK/control.conf" interactive remote-control-killed ""
+# APP_PID is timeout's; the program is its child
+pkill -KILL -P "$APP_PID" 2>/dev/null
+wait "$APP_PID" 2>/dev/null
+problems=""
+[ -n "$(ls -A "$XDG_CACHE_HOME/vkPost/control" 2>/dev/null)" ] || problems+="no folder left behind to test with; "
+sh "$LAUNCHER" status 2>&1 | grep -q "no game with vkPost is running" || problems+="the killed game is listed; "
+[ -z "$(ls -A "$XDG_CACHE_HOME/vkPost/control" 2>/dev/null)" ] || problems+="its folder wasn't removed; "
+if [ -z "$problems" ]; then pass remote-control-killed; else fail remote-control-killed "$problems"; fi
+
+# remoteControl = off: no folder
+VKPOST_CONFIG_FILE="$WORK/control.conf" VKPOST_CONFIG="remoteControl=off" LD_PRELOAD="$PRELOAD" timeout 120 "$APP" --frames 6 \
+    --debug >"$WORK/remote-control-off.log" 2>&1
+problems="$(check_run remote-control-off $? "$WORK/remote-control-off.log")"
+[ -z "$(ls -A "$XDG_CACHE_HOME/vkPost/control" 2>/dev/null)" ] || problems+="a folder with remoteControl = off; "
+if [ -z "$problems" ]; then pass remote-control-off; else fail remote-control-off "$problems"; fi
+unset XDG_CACHE_HOME
+
+echo "== vkpost shaders (without downloading)"
+problems=""
+SHADER_DIR="$WORK/shaders"
+mkdir -p "$SHADER_DIR/SweetFX/Shaders"
+printf 'name=SweetFX\nrepository=https://github.com/CeeJayDK/SweetFX\ncommit=0000\n' >"$SHADER_DIR/SweetFX/.vkpost-collection"
+list="$(sh "$LAUNCHER" shaders list --dir "$SHADER_DIR")"
+echo "$list" | grep -q "^reshade-shaders " || problems+="list has no reshade-shaders; "
+echo "$list" | grep -A1 "^SweetFX " | grep -q "vkpost shaders update has a newer version" || problems+="list doesn't see the old SweetFX; "
+sh "$LAUNCHER" shaders install --dir "$SHADER_DIR" nothing 2>&1 | grep -q "no collection nothing" || problems+="an unknown name was accepted; "
+sh "$LAUNCHER" shaders remove --dir "$SHADER_DIR" ../SweetFX >/dev/null 2>&1 && problems+="remove took a path; "
+sh "$LAUNCHER" shaders remove --dir "$SHADER_DIR" SweetFX | grep -q "removed SweetFX" && [ ! -e "$SHADER_DIR/SweetFX" ] || problems+="remove; "
+if [ -z "$problems" ]; then pass shaders-cli; else fail shaders-cli "$problems"; fi
+
 echo "== the launcher"
 log="$WORK/launcher.log"
 VKPOST_GL_LIBRARY="$PRELOAD" VKPOST_CONFIG="$GRAY" timeout 120 sh "$LAUNCHER" "$APP" --frames 6 >"$log" 2>&1

@@ -10,6 +10,7 @@ unit_tests = executable('vkpost-unit-tests',
     '../src/pixels.cpp',
     '../src/reshade_common.cpp',
     '../src/reshade_preset.cpp',
+    '../src/remote_control.cpp',
     '../src/runtime_control.cpp',
     '../src/screenshot.cpp',
     '../src/stb_image.c',
@@ -20,6 +21,12 @@ unit_tests = executable('vkpost-unit-tests',
     install : false)
 
 test('unit tests', unit_tests)
+
+# the Decky plugin's backend, without Decky
+python3 = find_program('python3', required: false)
+if python3.found()
+    test('decky backend', python3, args: files('decky_backend_test.py'))
+endif
 
 # headless stress test program, run by tests/run-stress-tests.sh (needs a driver with VK_EXT_headless_surface)
 vulkan_dep = dependency('vulkan', required: false)

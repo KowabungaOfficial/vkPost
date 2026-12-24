@@ -17,7 +17,8 @@ makedepends=('glslang' 'meson' 'ninja' 'spirv-headers' 'vulkan-headers' 'wayland
 optdepends=('reshade-shaders-git: collection of shaders to use with vkPost'
             'lib32-vkpost: 32-bit games'
             'wayland: key bindings in native Wayland games'
-            'libxkbcommon: key bindings in native Wayland games')
+            'libxkbcommon: key bindings in native Wayland games'
+            'curl: downloading shaders with vkpost shaders install')
 source=("${url}/releases/download/v${pkgver}/vkPost-${pkgver}.tar.gz")
 # updated with updpkgsums when releasing, the release workflow does it automatically
 b2sums=('SKIP')

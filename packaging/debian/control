@@ -20,7 +20,7 @@ Package: vkpost
 Architecture: amd64 i386
 Multi-Arch: same
 Depends: ${shlibs:Depends}, ${misc:Depends}
-Recommends: libwayland-client0, libxkbcommon0
+Recommends: libwayland-client0, libxkbcommon0, curl
 Description: Vulkan post processing layer for games, the continuation of vkBasalt
  vkPost enhances the visuals of Vulkan games and of DirectX games through DXVK
  and VKD3D-Proton: sharpening, anti-aliasing, color correction, LUTs, debanding
