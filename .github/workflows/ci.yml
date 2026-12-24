@@ -74,18 +74,21 @@ jobs:
           fetch /tmp/shaders/qUINT https://github.com/martymcmodding/qUINT 98fed77b26669202027f575a6d8f590426c21ebd
           fetch /tmp/shaders/FXShaders https://github.com/luluco250/FXShaders 76365e35c48e30170985ca371e67d8daf8eb9a98
           fetch /tmp/shaders/AstrayFX https://github.com/BlueSkyDefender/AstrayFX 59bae8b33e34f37a8e521e666864085ccbf08535
+          # compute shaders: Marty's iMMERSE and Lilium's HDR shaders
+          fetch /tmp/shaders/iMMERSE https://github.com/martymcmodding/iMMERSE f57d3afa1ebe5d1fd6152d4f6fb9a2e75bd1d1cb
+          fetch /tmp/shaders/LiliumHDR https://github.com/EndlesslyFlowering/ReShade_HDR_shaders b1ada21b27666aa0703c6f9b9d83c389e92063a1
 
       - name: Stress tests
         run: tests/run-stress-tests.sh build
 
       - name: Runtime tests
         env:
-          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX
+          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR
         run: tests/run-runtime-tests.sh build
 
       - name: OpenGL tests
         env:
-          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX
+          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR
         run: tests/run-gl-tests.sh build
 
       - name: Upload logs

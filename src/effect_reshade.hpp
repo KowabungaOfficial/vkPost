@@ -1,5 +1,6 @@
 #ifndef EFFECT_RESHADE_HPP_INCLUDED
 #define EFFECT_RESHADE_HPP_INCLUDED
+#include <map>
 #include <vector>
 #include <fstream>
 #include <string>
@@ -11,6 +12,7 @@
 #include "vulkan_include.hpp"
 
 #include "effect.hpp"
+#include "reshade_common.hpp"
 #include "config.hpp"
 #include "reshade_uniforms.hpp"
 
@@ -32,8 +34,11 @@ namespace vkPost
                       std::vector<VkImage> outputImages,
                       Config*              pConfig,
                       std::string          effectName,
-                      VkColorSpaceKHR      colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+                      VkColorSpaceKHR      colorSpace     = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+                      bool                 outputCopyable = true); // outputImages can be copied from (transfer source)
         void virtual applyEffect(uint32_t imageIndex, VkCommandBuffer commandBuffer) override;
+        bool virtual needsSetup() override { return setupPending; }
+        void virtual recordSetup(uint32_t imageIndex, VkCommandBuffer commandBuffer) override;
         void virtual updateEffect(uint32_t imageIndex) override;
         void virtual useDepthImage(VkImageView depthImageView) override;
         virtual ~ReshadeEffect();
@@ -72,14 +77,27 @@ namespace vkPost
         std::vector<std::vector<std::string>> renderTargets;
         std::vector<VkRenderPassBeginInfo>    renderPassBeginInfos;
         VkPipelineLayout                      pipelineLayout;
-        std::vector<VkPipeline>               graphicsPipelines;
+        std::vector<VkPipeline>               graphicsPipelines; // per pass, compute pipelines for compute passes
+        std::vector<bool>                     computePasses;     // per pass: it runs a compute shader
+        // per pass that writes the back buffer but may leave pixels as they are (blending, stencil, discard): the images
+        // with the current back buffer, copied to the pass's target before it (ReShade renders into the back buffer itself)
+        std::vector<std::vector<VkImage>>     keepSources;
+        std::vector<std::vector<VkImage>>     keepTargets;
         std::vector<bool>                     switchSamplers;
+        // compute shaders: the storage images (descriptor set 2 of ReShade's SPIR-V), one view per storage object
+        bool                                  usesCompute                = false;
+        VkDescriptorSetLayout                 storageDescriptorSetLayout = VK_NULL_HANDLE;
+        VkDescriptorSet                       storageDescriptorSet       = VK_NULL_HANDLE;
+        std::vector<VkImageView>              storageImageViews;
+        std::map<std::string, VkImageViewType> textureViewTypes;
         VkExtent2D                            imageExtent;
         std::vector<VkSampler>                samplers;
         Config*                               pConfig;
         std::string                           effectName;
         reshadefx::effect::effect_module                     module;
         size_t                                               technique = 0; // the technique of module that runs
+        ReshadePassList                                      passList;      // its passes, and those of hidden techniques
+        bool                                                 setupPending = false; // passes that run once haven't run yet
         std::vector<uint32_t>                        spirvCode;
         VkColorSpaceKHR                              colorSpace;
         std::vector<VkDeviceMemory>           textureMemory;
@@ -105,6 +123,15 @@ namespace vkPost
         std::vector<std::shared_ptr<ReshadeUniform>> uniforms;
 
         void          createReshadeModule();
+        // records passes [begin, end) of passList
+        void          recordPasses(size_t begin, size_t end, uint32_t imageIndex, VkCommandBuffer commandBuffer);
+        void          recordBackBufferCopy(size_t pass, uint32_t imageIndex, VkCommandBuffer commandBuffer);
+        void          checkStorageFormat(const reshadefx::effect::texture& texture); // throws if compute shaders can't write it
+        void          recordComputePass(VkCommandBuffer                  commandBuffer,
+                                        const reshadefx::effect::pass& pass,
+                                        VkPipeline                       pipeline,
+                                        uint32_t                         imageIndex,
+                                        VkDescriptorSet                  samplerSet);
         VkFormat      convertReshadeFormat(reshadefx::effect::texture_format texFormat);
         VkCompareOp   convertReshadeCompareOp(reshadefx::effect::stencil_func compareOp);
         VkStencilOp   convertReshadeStencilOp(reshadefx::effect::stencil_op stencilOp);

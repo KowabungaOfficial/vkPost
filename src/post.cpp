@@ -185,7 +185,8 @@ namespace vkPost
                                                outputImages,
                                                config,
                                                effectName,
-                                               pLogicalSwapchain->swapchainCreateInfo.imageColorSpace);
+                                               pLogicalSwapchain->swapchainCreateInfo.imageColorSpace,
+                                               outputImages != pLogicalSwapchain->images || pLogicalSwapchain->canReadBack);
     }
 
     void getCurrentDepth(LogicalDevice* pLogicalDevice, VkImage& depthImage, VkImageView& depthImageView, VkFormat& depthFormat)
@@ -584,11 +585,14 @@ namespace vkPost
         modifiedCreateInfo.ppEnabledExtensionNames = enabledExtensionNames.data();
         modifiedCreateInfo.enabledExtensionCount   = enabledExtensionNames.size();
 
-        // shaderImageGatherExtended is used by some ReShade shaders. Enable it if the device has it, either in pEnabledFeatures
-        // or, when the application uses VkPhysicalDeviceFeatures2 (DXVK, VKD3D-Proton, most engines), in that structure:
-        // pEnabledFeatures must stay NULL then.
+        // ReShade shaders use shaderImageGatherExtended, and compute shaders shaderStorageImageExtendedFormats (storage
+        // textures of formats like R8 or RG16F). Enable them if the device has them, either in pEnabledFeatures or, when the
+        // application uses VkPhysicalDeviceFeatures2 (DXVK, VKD3D-Proton, most engines), in that structure: pEnabledFeatures
+        // must stay NULL then.
         VkPhysicalDeviceFeatures supportedFeatures = {};
         vki.GetPhysicalDeviceFeatures(physicalDevice, &supportedFeatures);
+        constexpr VkBool32 VkPhysicalDeviceFeatures::*wantedFeatures[] = {&VkPhysicalDeviceFeatures::shaderImageGatherExtended,
+                                                                          &VkPhysicalDeviceFeatures::shaderStorageImageExtendedFormats};
 
         VkPhysicalDeviceFeatures2* appFeatures2 = nullptr;
         for (auto pNext = (const VkBaseInStructure*) pCreateInfo->pNext; pNext; pNext = pNext->pNext)
@@ -599,40 +603,42 @@ namespace vkPost
             }
         }
 
-        VkPhysicalDeviceFeatures deviceFeatures      = {};
-        bool                     restoreAppFeatures2 = false;
-        if (supportedFeatures.shaderImageGatherExtended)
+        VkPhysicalDeviceFeatures deviceFeatures = {};
+        if (!appFeatures2 && modifiedCreateInfo.pEnabledFeatures)
         {
+            deviceFeatures = *(modifiedCreateInfo.pEnabledFeatures);
+        }
+        // the features the application didn't enable itself, restored in its VkPhysicalDeviceFeatures2 after the call: the
+        // chain is the application's, it can't be copied without knowing every structure in it
+        std::vector<VkBool32 VkPhysicalDeviceFeatures::*> addedToAppFeatures2;
+        VkPhysicalDeviceFeatures                          enabledFeatures = appFeatures2 ? appFeatures2->features : deviceFeatures;
+        for (auto feature : wantedFeatures)
+        {
+            if (!(supportedFeatures.*feature))
+            {
+                continue;
+            }
             if (appFeatures2)
             {
-                // The chain is the application's, it can't be copied without knowing every structure in it. Set the feature
-                // for the duration of the call and restore the application's value afterwards.
-                if (!appFeatures2->features.shaderImageGatherExtended)
+                if (!(appFeatures2->features.*feature))
                 {
-                    appFeatures2->features.shaderImageGatherExtended = VK_TRUE;
-                    restoreAppFeatures2                              = true;
+                    appFeatures2->features.*feature = VK_TRUE;
+                    addedToAppFeatures2.push_back(feature);
                 }
             }
             else
             {
-                if (modifiedCreateInfo.pEnabledFeatures)
-                {
-                    deviceFeatures = *(modifiedCreateInfo.pEnabledFeatures);
-                }
-                deviceFeatures.shaderImageGatherExtended = VK_TRUE;
-                modifiedCreateInfo.pEnabledFeatures      = &deviceFeatures;
+                deviceFeatures.*feature             = VK_TRUE;
+                modifiedCreateInfo.pEnabledFeatures = &deviceFeatures;
             }
-        }
-        else
-        {
-            Logger::debug("device does not support shaderImageGatherExtended");
+            enabledFeatures.*feature = VK_TRUE;
         }
 
         VkResult ret = createFunc(physicalDevice, &modifiedCreateInfo, pAllocator, pDevice);
 
-        if (restoreAppFeatures2)
+        for (auto feature : addedToAppFeatures2)
         {
-            appFeatures2->features.shaderImageGatherExtended = VK_FALSE;
+            appFeatures2->features.*feature = VK_FALSE;
         }
 
         if (ret != VK_SUCCESS)
@@ -642,6 +648,7 @@ namespace vkPost
         pLogicalDevice->vki                   = vki;
         pLogicalDevice->device                = *pDevice;
         pLogicalDevice->physicalDevice        = physicalDevice;
+        pLogicalDevice->storageImageExtendedFormats = enabledFeatures.shaderStorageImageExtendedFormats;
         pLogicalDevice->instance              = instanceMap[GetKey(physicalDevice)];
         pLogicalDevice->queue                 = VK_NULL_HANDLE;
         pLogicalDevice->uploadQueue           = VK_NULL_HANDLE;
@@ -1031,10 +1038,44 @@ namespace vkPost
             {
                 effect->updateEffect(index);
             }
+
+            // one-time work of effects that haven't run yet (ReShade techniques that only fill textures), before the effects
+            const bool      effectsActive = control.effectsActive();
+            VkCommandBuffer setupCommands = VK_NULL_HANDLE;
+            if (effectsActive
+                && std::any_of(pLogicalSwapchain->effects.begin(), pLogicalSwapchain->effects.end(), [](const auto& e) { return e->needsSetup(); }))
+            {
+                if (pLogicalSwapchain->setupCommandBuffer != VK_NULL_HANDLE)
+                {
+                    pLogicalSwapchain->waitForSubmissions(); // the previous one-time work may still run
+                    pLogicalDevice->vkd.FreeCommandBuffers(pLogicalDevice->device, pLogicalDevice->commandPool, 1, &pLogicalSwapchain->setupCommandBuffer);
+                    pLogicalSwapchain->setupCommandBuffer = VK_NULL_HANDLE;
+                }
+                setupCommands = allocateCommandBuffer(pLogicalDevice, 1)[0];
+                VkCommandBufferBeginInfo beginInfo = {};
+                beginInfo.sType                    = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+                beginInfo.flags                    = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+                VkResult result                    = pLogicalDevice->vkd.BeginCommandBuffer(setupCommands, &beginInfo);
+                ASSERT_VULKAN(result);
+                for (auto& effect : pLogicalSwapchain->effects)
+                {
+                    if (effect->needsSetup())
+                    {
+                        effect->recordSetup(index, setupCommands);
+                    }
+                }
+                result = pLogicalDevice->vkd.EndCommandBuffer(setupCommands);
+                ASSERT_VULKAN(result);
+                pLogicalSwapchain->setupCommandBuffer = setupCommands;
+            }
+
             pLogicalDevice->vkd.ResetFences(pLogicalDevice->device, 1, &pLogicalSwapchain->fences[index]);
             pLogicalSwapchain->fenceSubmitted[index] = true;
 
-            const bool effectsActive = control.effectsActive();
+            if (setupCommands != VK_NULL_HANDLE)
+            {
+                commandBuffers.push_back(setupCommands);
+            }
             commandBuffers.push_back(effectsActive ? pLogicalSwapchain->commandBuffersEffect[index]
                                                    : pLogicalSwapchain->commandBuffersNoEffect[index]);
             presentSemaphores.push_back(pLogicalSwapchain->semaphores[index]);

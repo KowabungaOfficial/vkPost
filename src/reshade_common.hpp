@@ -56,6 +56,23 @@ namespace vkPost
     // The technique of the module to run for the effect; throws if the module doesn't have the one asked for
     size_t reshadeTechniqueIndex(const reshadefx::effect::effect_module& module, Config* config, const std::string& effectName);
 
+    // the passes an effect runs: those of its technique, and those of the techniques the file marks as hidden and on by
+    // default (annotations hidden = true; enabled = true;), which ReShade runs without showing them, in the order of the file.
+    // Such techniques with a timeout annotation run only once (they fill textures, e.g. a lookup texture or a shader's
+    // saved state), unless they write the back buffer; their passes come first, setupCount of them
+    struct ReshadePassList
+    {
+        std::vector<const reshadefx::effect::pass*> passes;
+        size_t                                      setupCount = 0;
+        std::vector<std::string>                    techniques; // the names of all techniques that run, for the log
+    };
+    ReshadePassList reshadePassList(const reshadefx::effect::effect_module& module, size_t technique);
+
+    // whether the entry point, or a function it calls, can discard the pixel (OpKill, OpTerminateInvocation or
+    // OpDemoteToHelperInvocation)
+    bool spirvEntryPointDiscards(const std::vector<uint32_t>& code, const std::string& entryPoint);
+    bool            reshadeAnnotationTrue(const std::vector<reshadefx::effect::annotation>& annotations, const std::string& name);
+
     // Sets up the preprocessor like ReShade does (macros, include paths) and reads the shader; throws on errors
     void preprocessReshadeShader(reshadefx::preprocessor& preprocessor, Config* config, const std::string& effectName, const ReshadeTarget& target);
 

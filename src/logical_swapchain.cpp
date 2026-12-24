@@ -24,6 +24,12 @@ namespace vkPost
         effects.clear();
         effectNames.clear();
 
+        if (setupCommandBuffer != VK_NULL_HANDLE)
+        {
+            pLogicalDevice->vkd.FreeCommandBuffers(pLogicalDevice->device, pLogicalDevice->commandPool, 1, &setupCommandBuffer);
+            setupCommandBuffer = VK_NULL_HANDLE;
+        }
+
         if (commandBuffersEffect.size())
         {
             pLogicalDevice->vkd.FreeCommandBuffers(

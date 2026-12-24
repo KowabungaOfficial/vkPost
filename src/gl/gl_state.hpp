@@ -11,7 +11,8 @@ namespace vkPost::gl
     {
     public:
         // textureUnits: how many texture units vkPost may use (their 2D and 3D textures and samplers are restored)
-        void capture(const Functions& gl, bool compatibility, int textureUnits);
+        // imageUnits: how many image units vkPost may bind (compute shaders of ReShade effects)
+        void capture(const Functions& gl, bool compatibility, int textureUnits, int imageUnits = 0);
         void setDefaults(const Functions& gl) const;
         void restore(const Functions& gl) const;
 
@@ -25,6 +26,13 @@ namespace vkPost::gl
         GLint activeTexture        = 0;
         GLint textures2d[maxUnits] = {};
         GLint textures3d[maxUnits] = {};
+        GLint textures1d[maxUnits] = {};
+        static constexpr int maxImageUnits = 8;
+        int                  images        = 0;
+        struct ImageUnit
+        {
+            GLint name = 0, level = 0, layered = 0, layer = 0, access = 0, format = 0;
+        } imageUnits[maxImageUnits] = {};
         GLint samplers[maxUnits]   = {};
 
         GLint   program             = 0;

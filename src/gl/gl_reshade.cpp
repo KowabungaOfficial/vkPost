@@ -219,20 +219,27 @@ namespace vkPost::gl
                     throw std::runtime_error("shader " + shaderFile + " for effect " + effectName + " does not contain a technique");
                 }
                 technique = reshadeTechniqueIndex(module, config, effectName);
-                // the same limits as the Vulkan layer, so that an effect does the same in both
-                for (const auto& pass : module.techniques[technique].passes)
+                passList  = reshadePassList(module, technique);
+                setupPending = passList.setupCount > 0;
+                if (passList.techniques.size() > 1)
                 {
-                    if (!pass.cs_entry_point.empty())
-                    {
-                        throw std::runtime_error("shader " + shaderFile + " uses compute shaders, which vkPost doesn't support yet");
-                    }
+                    std::string names;
+                    for (const auto& name : passList.techniques)
+                        names += (names.empty() ? "" : ", ") + name;
+                    Logger::info("effect " + effectName + " runs the techniques " + names);
                 }
+                // the same limits as the Vulkan layer, so that an effect does the same in both
                 for (const auto& texture : module.textures)
                 {
-                    if (texture.type != reshadefx::effect::texture_type::texture_2d)
+                    if (texture.type != reshadefx::effect::texture_type::texture_2d && !texture.semantic.empty())
                     {
-                        throw std::runtime_error("shader " + shaderFile + " uses a 1D or 3D texture (" + texture.name
-                                                 + "), which vkPost doesn't support yet");
+                        throw std::runtime_error("shader " + shaderFile + " uses the " + texture.semantic + " texture as 1D or 3D texture "
+                                                 + texture.name);
+                    }
+                    if (texture.type != reshadefx::effect::texture_type::texture_2d
+                        && std::any_of(texture.annotations.begin(), texture.annotations.end(), [](const auto& a) { return a.name == "source"; }))
+                    {
+                        throw std::runtime_error("texture " + texture.name + " loads an image file, which vkPost only does for 2D textures");
                     }
                     if (texture.semantic.empty() && convertFormat(texture.format) == GL_NONE)
                     {
@@ -284,11 +291,13 @@ namespace vkPost::gl
                 const Image* color        = &input;
                 bool         stencilClear = true;
 
-                const auto& passes = module.techniques[technique].passes;
-                for (size_t p = 0; p < passes.size(); p++)
+                // passes of hidden techniques that run once (they fill textures), before the first frame
+                const size_t first = setupPending ? 0 : passList.setupCount;
+                setupPending       = false;
+                for (size_t p = first; p < passList.passes.size(); p++)
                 {
-                    const auto& pass         = passes[p];
-                    const bool  toBackBuffer = pass.render_target_names[0].empty();
+                    const auto& pass         = *passList.passes[p];
+                    const bool  toBackBuffer = pass.cs_entry_point.empty() && pass.render_target_names[0].empty();
 
                     gl.UseProgram(programs[p]);
 
@@ -296,8 +305,48 @@ namespace vkPost::gl
                     {
                         const reshadefx::effect::sampler& info = module.samplers[binding.index];
                         gl.ActiveTexture(GL_TEXTURE0 + binding.entry_point_binding);
-                        gl.BindTexture(GL_TEXTURE_2D, textureFor(info, *color));
+                        gl.BindTexture(targetFor(info), textureFor(info, *color));
                         gl.BindSampler(binding.entry_point_binding, samplers[binding.index]);
+                    }
+
+                    if (!pass.cs_entry_point.empty())
+                    {
+                        // storage objects: one level of a texture each, as image units
+                        for (const auto& binding : pass.storage_bindings)
+                        {
+                            const auto&  storage = module.storages[binding.index];
+                            const Image& image   = textures.at(storage.texture_name);
+                            gl.BindImageTexture(binding.entry_point_binding,
+                                                image.texture,
+                                                storage.level,
+                                                image.target == GL_TEXTURE_3D ? GL_TRUE : GL_FALSE,
+                                                0,
+                                                GL_READ_WRITE,
+                                                image.format);
+                        }
+                        // what earlier passes rendered or stored is read here, and what this one stores is read later
+                        gl.MemoryBarrier(GL_ALL_BARRIER_BITS);
+                        gl.DispatchCompute(pass.viewport_width, pass.viewport_height, std::max<uint32_t>(pass.viewport_dispatch_z, 1));
+                        gl.MemoryBarrier(GL_ALL_BARRIER_BITS);
+                        for (const auto& binding : pass.storage_bindings)
+                        {
+                            gl.BindImageTexture(binding.entry_point_binding, 0, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA8);
+                        }
+                        if (pass.generate_mipmaps)
+                        {
+                            for (const auto& binding : pass.storage_bindings)
+                            {
+                                const auto&  storage = module.storages[binding.index];
+                                const Image& image   = textures.at(storage.texture_name);
+                                if (storage.level == 0 && image.levels > 1)
+                                {
+                                    gl.ActiveTexture(GL_TEXTURE0);
+                                    gl.BindTexture(image.target, image.texture);
+                                    gl.GenerateMipmap(image.target);
+                                }
+                            }
+                        }
+                        continue;
                     }
 
                     std::vector<GLuint> targets;
@@ -385,7 +434,7 @@ namespace vkPost::gl
                     if (toBackBuffer)
                     {
                         // later passes sample what this one wrote
-                        if (p + 1 < passes.size())
+                        if (p + 1 < passList.passes.size())
                         {
                             gl.CopyImageSubData(
                                 output.texture, GL_TEXTURE_2D, 0, 0, 0, 0, backBufferCopy.texture, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
@@ -403,12 +452,23 @@ namespace vkPost::gl
                             if (image.levels > 1)
                             {
                                 gl.ActiveTexture(GL_TEXTURE0);
-                                gl.BindTexture(GL_TEXTURE_2D, image.texture);
-                                gl.GenerateMipmap(GL_TEXTURE_2D);
+                                gl.BindTexture(image.target, image.texture);
+                                gl.GenerateMipmap(image.target);
                             }
                         }
                     }
                 }
+            }
+
+            int imageUnits() const override
+            {
+                int units = 0;
+                for (const auto* pass : passList.passes)
+                {
+                    for (const auto& binding : pass->storage_bindings)
+                        units = std::max(units, static_cast<int>(binding.entry_point_binding) + 1);
+                }
+                return units;
             }
 
             void destroy(Device& device) override
@@ -447,11 +507,22 @@ namespace vkPost::gl
         private:
             void createPrograms(Device& device, const reshadefx::codegen& codegen, const std::string& defines, const std::string& shaderFile)
             {
-                for (const auto& pass : module.techniques[technique].passes)
+                for (const auto* passPointer : passList.passes)
                 {
-                    const std::string key = pass.vs_entry_point + "|" + pass.ps_entry_point;
-                    auto              it  = programCache.find(key);
-                    if (it == programCache.end())
+                    const auto&       pass = *passPointer;
+                    const std::string key  = pass.cs_entry_point.empty() ? pass.vs_entry_point + "|" + pass.ps_entry_point : "cs|" + pass.cs_entry_point;
+                    auto              it   = programCache.find(key);
+                    if (it == programCache.end() && !pass.cs_entry_point.empty())
+                    {
+                        std::string computeCode, assembly, errors;
+                        if (!codegen.assemble_code_for_entry_point(pass.cs_entry_point, computeCode, assembly, errors))
+                        {
+                            throw std::runtime_error("failed to generate the code of pass " + pass.name + " of " + shaderFile + ": " + errors);
+                        }
+                        GLuint program = createComputeProgram(device, computeCode, defines, shaderFile + " (pass " + pass.name + ")");
+                        it             = programCache.emplace(key, program).first;
+                    }
+                    else if (it == programCache.end())
                     {
                         std::string vertexCode, fragmentCode, assembly, errors;
                         if (!codegen.assemble_code_for_entry_point(pass.vs_entry_point, vertexCode, assembly, errors)
@@ -476,7 +547,10 @@ namespace vkPost::gl
                     {
                         continue; // COLOR is the image of the chain, DEPTH a placeholder
                     }
-                    Image image = createImage(device, convertFormat(texture.format), texture.width, texture.height, texture.levels);
+                    const GLenum target = texture.type == reshadefx::effect::texture_type::texture_1d   ? GL_TEXTURE_1D
+                                          : texture.type == reshadefx::effect::texture_type::texture_3d ? GL_TEXTURE_3D
+                                                                                                        : GL_TEXTURE_2D;
+                    Image image = createImage(device, target, convertFormat(texture.format), texture.width, texture.height, texture.depth, texture.levels);
                     textures.emplace(texture.unique_name, image);
 
                     auto source =
@@ -562,6 +636,12 @@ namespace vkPost::gl
                 }
             }
 
+            GLenum targetFor(const reshadefx::effect::sampler& info)
+            {
+                auto it = textures.find(info.texture_name);
+                return it == textures.end() ? GL_TEXTURE_2D : it->second.target;
+            }
+
             GLuint textureFor(const reshadefx::effect::sampler& info, const Image& color)
             {
                 const auto texture = std::find_if(
@@ -587,6 +667,8 @@ namespace vkPost::gl
             GLenum                                       format;
             reshadefx::effect::effect_module             module;
             size_t                                       technique = 0; // the technique of module that runs
+            ReshadePassList                              passList;      // its passes, and those of hidden techniques
+            bool                                         setupPending = false; // passes that run once haven't run yet
             std::map<std::string, GLuint>                programCache;
             std::vector<GLuint>                          programs; // per pass
             std::unordered_map<std::string, Image>       textures;

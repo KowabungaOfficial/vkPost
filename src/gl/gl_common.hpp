@@ -23,6 +23,8 @@ namespace vkPost::gl
         uint32_t width    = 0;
         uint32_t height   = 0;
         uint32_t levels   = 1;
+        uint32_t depth    = 1;
+        GLenum   target   = GL_TEXTURE_2D; // GL_TEXTURE_1D, GL_TEXTURE_2D or GL_TEXTURE_3D
     };
 
     // What the effects need from the context: the functions and a few shared objects
@@ -53,11 +55,14 @@ namespace vkPost::gl
 
     // creates an image with immutable storage (and an sRGB view if the format has an sRGB variant)
     Image createImage(Device& device, GLenum format, uint32_t width, uint32_t height, uint32_t levels = 1);
+    // a 1D (height and depth 1), 2D or 3D texture
+    Image createImage(Device& device, GLenum target, GLenum format, uint32_t width, uint32_t height, uint32_t depth, uint32_t levels);
     void  destroyImage(Device& device, Image& image);
 
     // compiles and links; the sources get "#version 430" and the defines in front. Throws with the driver's log.
     GLuint createProgram(
         Device& device, const std::string& vertexSource, const std::string& fragmentSource, const std::string& defines, const std::string& name);
+    GLuint createComputeProgram(Device& device, const std::string& computeSource, const std::string& defines, const std::string& name);
 
     // "#define VKPOST_SPEC_<i> <bits>u" for each value, the specialization constants of the built-in shaders
     std::string specDefines(const std::vector<uint32_t>& values);
@@ -76,6 +81,9 @@ namespace vkPost::gl
 
         // frees the GL objects; the context is current
         virtual void destroy(Device& device) = 0;
+
+        // the number of image units the effect binds (compute shaders), whose bindings the runtime restores
+        virtual int imageUnits() const { return 0; }
     };
 
     // the built-in effects and ReShade shaders by name, like the Vulkan layer; throws if one can't be created
