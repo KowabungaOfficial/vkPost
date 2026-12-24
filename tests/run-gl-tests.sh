@@ -18,6 +18,7 @@ BUILD_DIR="$(cd "${1:-$SRC_DIR/build}" && pwd)"
 LIB="$BUILD_DIR/src/libvkpost-gl.so"
 APP="$BUILD_DIR/tests/vkpost-gl-test-app"
 SDL_APP="$BUILD_DIR/tests/vkpost-gl-sdl-test"
+STRESS_APP="$BUILD_DIR/tests/vkpost-gl-stress-test"
 LAUNCHER="$BUILD_DIR/src/vkpost"
 
 for file in "$LIB" "$APP" "$LAUNCHER"; do
@@ -528,6 +529,75 @@ problems="$(check_run remote-control-off $? "$WORK/remote-control-off.log")"
 if [ -z "$problems" ]; then pass remote-control-off; else fail remote-control-off "$problems"; fi
 unset XDG_CACHE_HOME
 
+echo "== stress: threads with contexts of their own, framebuffer objects and depth formats, resizes, new contexts"
+# tests/gl/gl_stress_test.c: 6 threads draw and swap at once into framebuffer objects made anew every 5 frames (every
+# depth format, reused names) with a square depth-only one bound last, like a shadow map; depth capture has to find the
+# right one in each thread (Depth.fx shows it: 64 at the top, 191 at the bottom). With --resize the windows go down to
+# 1x1, with --context-churn one thread destroys its context and makes a new one every 30 frames.
+stress() {
+    local name="$1" config="$2" check_depth="$3"
+    shift 3
+    local log="$WORK/$name.log" problems=""
+    VKPOST_CONFIG="$config" LD_PRELOAD="$PRELOAD" timeout 600 "$STRESS_APP" --debug "$@" >"$log" 2>&1
+    local code=$?
+    [ "$code" -eq 0 ] || problems+="exit code $code; "
+    grep -q '^done' "$log" || problems+="$(grep -m1 'FAILED\|GL DEBUG ERROR\|OpenGL error' "$log" || echo 'not done'); "
+    grep -qE 'ERROR: AddressSanitizer|runtime error:' "$log" && problems+="sanitizer report; "
+    # (the command flood asks for a preset that isn't there on purpose)
+    grep 'vkPost err' "$log" | grep -qv 'no preset nope' && problems+="$(grep 'vkPost err' "$log" | grep -m1 -v 'no preset nope'); "
+    if [ "$check_depth" = depth ]; then
+        local thread top bottom
+        for thread in $(awk '/^thread [0-9]+ frames/ { print $2 }' "$log"); do
+            top="$(awk -v t="$thread" '$1 == "thread" && $2 == t && $4 == "top" { print $5 }' "$log")"
+            bottom="$(awk -v t="$thread" '$1 == "thread" && $2 == t && $4 == "bottom" { print $5 }' "$log")"
+            [ -z "$top" ] && continue # its window changed size at the end
+            # a 1x1 window has one pixel, at the top
+            if [ "$top" = "$bottom" ]; then
+                color_near "$top" "64,64,64" || problems+="thread $thread: $top; "
+            else
+                color_near "$top" "64,64,64" && color_near "$bottom" "191,191,191" || problems+="thread $thread: $top $bottom; "
+            fi
+        done
+    fi
+    if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
+}
+if [ -x "$STRESS_APP" ]; then
+    STRESS_DEPTH="effects=smaa:cas:depth;depth=$SHADERS/Depth.fx;depthCapture=on;smaaEdgeDetection=depth;osd=off"
+    for profile in core es; do
+        stress "stress-$profile" "$STRESS_DEPTH" depth --threads 6 --frames 60 --profile "$profile" --churn
+        stress "stress-$profile-resize-contexts" "$STRESS_DEPTH" depth --threads 6 --frames 60 --profile "$profile" --churn \
+            --resize --context-churn
+        stress "stress-$profile-compute-timings" "effects=store:grain:rcas:vignette:deband;store=Store@$SHADERS/Compute.fx;showTimings=on" \
+            "" --threads 4 --frames 60 --profile "$profile" --resize --context-churn
+    done
+    # commands from outside to the threads' process while they draw: every command, also unknown presets and nonsense
+    export XDG_CACHE_HOME="$WORK/stress-cache"
+    printf 'effects = cas:color\n[a]\neffects = smaa:grain\n[b]\neffects = none\n' >"$WORK/stress.conf"
+    touch "$WORK/stress-flooding"
+    (
+        i=0
+        commands=("toggle" "preset next" "split" "timings" "reload" "preset a" "preset nope" "screenshot" "on" "preset b" "dance")
+        while [ -e "$WORK/stress-flooding" ]; do
+            for folder in "$XDG_CACHE_HOME"/vkPost/control/*/commands; do
+                [ -d "$folder" ] || continue
+                printf '%s\n' "${commands[$((i % ${#commands[@]}))]}" >"$folder/.f" && mv -f "$folder/.f" "$folder/$(date +%s%N)-$i"
+                i=$((i + 1))
+            done
+            sleep 0.02
+        done
+    ) &
+    flooder=$!
+    VKPOST_CONFIG_FILE="$WORK/stress.conf" VKPOST_LOG_LEVEL=info stress "stress-commands" "screenshotDir=$WORK/stress-shots" "" \
+        --threads 4 --frames 150 --resize
+    rm -f "$WORK/stress-flooding"
+    wait "$flooder" 2>/dev/null
+    grep -q 'vkPost info:  command: preset a' "$WORK/stress-commands.log" || fail stress-commands-taken "no commands in the log"
+    [ -z "$(ls -A "$XDG_CACHE_HOME/vkPost/control" 2>/dev/null)" ] || fail stress-commands-folder "the control folder is still there"
+    export XDG_CACHE_HOME="$WORK/cache"
+else
+    echo "== skipping the stress test (vkpost-gl-stress-test not built)"
+fi
+
 echo "== vkpost shaders (without downloading)"
 problems=""
 SHADER_DIR="$WORK/shaders"
@@ -540,6 +610,57 @@ sh "$LAUNCHER" shaders install --dir "$SHADER_DIR" nothing 2>&1 | grep -q "no co
 sh "$LAUNCHER" shaders remove --dir "$SHADER_DIR" ../SweetFX >/dev/null 2>&1 && problems+="remove took a path; "
 sh "$LAUNCHER" shaders remove --dir "$SHADER_DIR" SweetFX | grep -q "removed SweetFX" && [ ! -e "$SHADER_DIR/SweetFX" ] || problems+="remove; "
 if [ -z "$problems" ]; then pass shaders-cli; else fail shaders-cli "$problems"; fi
+
+echo "== vkpost shaders with downloads that fail, overlap or are stopped (a curl that serves a local archive)"
+problems=""
+FAKE="$WORK/fake-downloads"
+mkdir -p "$FAKE/bin" "$FAKE/good/collection-0000/Shaders" "$FAKE/good/collection-0000/Textures" "$FAKE/bad/collection-0000/Other"
+echo "// ReShade.fxh" >"$FAKE/good/collection-0000/Shaders/ReShade.fxh"
+echo "texture" >"$FAKE/good/collection-0000/Textures/Texture.png"
+echo "license" >"$FAKE/good/collection-0000/LICENSE"
+echo "other" >"$FAKE/bad/collection-0000/Other/file"
+tar -czf "$FAKE/good.tar.gz" -C "$FAKE/good" collection-0000
+tar -czf "$FAKE/noshaders.tar.gz" -C "$FAKE/bad" collection-0000
+head -c 5000 /dev/urandom >"$FAKE/corrupt.tar.gz"
+# curl -fsSL --retry 2 -o FILE URL, from $FAKE_DIR: FAKE_CURL = good, fail, partial, corrupt or noshaders
+printf '%s\n' '#!/bin/sh' 'out=""' \
+    'while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; *) shift ;; esac; done' \
+    '[ -n "${FAKE_DELAY:-}" ] && sleep "$FAKE_DELAY"' \
+    'case "${FAKE_CURL:-good}" in' \
+    '    fail) exit 22 ;;' \
+    '    partial) head -c 100 "$FAKE_DIR/good.tar.gz" >"$out"; exit 18 ;;' \
+    '    *) cp "$FAKE_DIR/${FAKE_CURL:-good}.tar.gz" "$out" ;;' \
+    'esac' >"$FAKE/bin/curl"
+chmod +x "$FAKE/bin/curl"
+fake_shaders() { FAKE_DIR="$FAKE" PATH="$FAKE/bin:$PATH" sh "$LAUNCHER" shaders "$@"; }
+SHADER_DIR="$WORK/shaders with spaces"
+collection_ok() { [ "$(ls -A "$SHADER_DIR/$1" 2>/dev/null | tr '\n' ' ')" = ".vkpost-collection LICENSE Shaders Textures " ]; }
+for mode in fail partial corrupt noshaders; do
+    FAKE_CURL=$mode fake_shaders install --dir "$SHADER_DIR" SweetFX >"$WORK/shaders-$mode.log" 2>&1 && problems+="$mode: exit code 0; "
+    [ -z "$(ls -A "$SHADER_DIR" 2>/dev/null | grep -v '^\.lock$')" ] || problems+="$mode left $(ls -A "$SHADER_DIR" | tr '\n' ' '); "
+done
+fake_shaders install --dir "$SHADER_DIR" SweetFX >"$WORK/shaders-good.log" 2>&1 || problems+="install failed; "
+collection_ok SweetFX && collection_ok reshade-shaders || problems+="install: $(ls -A "$SHADER_DIR" | tr '\n' ' '); "
+FAKE_CURL=corrupt fake_shaders install --dir "$SHADER_DIR" SweetFX >/dev/null 2>&1 && problems+="a broken update said it worked; "
+collection_ok SweetFX || problems+="a broken update removed the old version; "
+# 6 at once: one after the other, none renamed into another
+pids=""
+for i in 1 2 3 4 5 6; do
+    FAKE_DELAY="0.$((i % 3))" fake_shaders install --dir "$SHADER_DIR" reshade-shaders SweetFX >"$WORK/shaders-at-once-$i.log" 2>&1 &
+    pids="$pids $!"
+done
+for pid in $pids; do wait "$pid" || problems+="an install at the same time failed; "; done
+collection_ok SweetFX && collection_ok reshade-shaders || problems+="at the same time: $(ls -A "$SHADER_DIR"/* | tr '\n' ' '); "
+# stopped while downloading: nothing left behind, the installed version stays
+FAKE_DELAY=2 FAKE_DIR="$FAKE" PATH="$FAKE/bin:$PATH" sh "$LAUNCHER" shaders install --dir "$SHADER_DIR" SweetFX >/dev/null 2>&1 &
+pid=$!
+sleep 0.7
+kill -TERM "$pid" 2>/dev/null
+wait "$pid" 2>/dev/null
+ls -A "$SHADER_DIR" | grep -q '^\.download' && problems+="a stopped install left its download; "
+collection_ok SweetFX || problems+="a stopped install removed SweetFX; "
+fake_shaders install --dir "" SweetFX >/dev/null 2>&1 && problems+="an empty --dir was taken; "
+if [ -z "$problems" ]; then pass shaders-cli-downloads; else fail shaders-cli-downloads "$problems"; fi
 
 echo "== the launcher"
 log="$WORK/launcher.log"

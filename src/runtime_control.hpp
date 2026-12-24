@@ -33,6 +33,10 @@ namespace vkPost
     // Returns the new preset ("" for the default), nothing when the config has no presets.
     std::optional<std::string> switchToNextPreset(Config* config);
 
+    // text from outside (commands) for the log and the screen: other bytes than printable ASCII become "?", and longer
+    // text is cut off with "..."
+    std::string printableText(const std::string& text, size_t maxLength);
+
     struct PresetSwitch
     {
         bool        switched = false;
@@ -87,6 +91,9 @@ namespace vkPost
 
         // the GPU time of each effect, on screen below the messages (showTimings, timingsKey)
         bool        showTimings = false;
+        // showTimings as the config had it at the last reload: a reload sets the times only when that changed, so a
+        // reload (an edit of another option, another preset) doesn't take away times turned on with the key
+        int         configShowTimings = -1;
         std::string timingsText;               // what is shown, updated twice a second
         std::string timingsUnavailable;        // why there are no times, shown instead
         std::vector<std::string> timingNames;  // the effects of the times being added up

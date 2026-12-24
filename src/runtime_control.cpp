@@ -91,6 +91,16 @@ namespace vkPost
         return next;
     }
 
+    std::string printableText(const std::string& text, size_t maxLength)
+    {
+        std::string printable;
+        for (unsigned char c : text.substr(0, maxLength))
+            printable += c >= 0x20 && c < 0x7F ? char(c) : '?';
+        if (text.size() > maxLength)
+            printable += "...";
+        return printable;
+    }
+
     PresetSwitch switchPreset(Config* config, const std::string& request)
     {
         PresetSwitch result;
@@ -123,7 +133,7 @@ namespace vkPost
         }
         else
         {
-            result.error = "no preset " + name;
+            result.error = "no preset " + printableText(name, 80);
             return result;
         }
         config->setActivePreset(next);
@@ -153,7 +163,10 @@ namespace vkPost
         screenshotKey.set(config->getOption<std::string>("screenshotKey", ""));
         splitKey.set(config->getOption<std::string>("splitKey", ""));
         timingsKey.set(config->getOption<std::string>("timingsKey", ""));
-        showTimings = config->getOption<bool>("showTimings", false);
+        const bool configured = config->getOption<bool>("showTimings", false);
+        if (configShowTimings != int(configured))
+            showTimings = configured;
+        configShowTimings = int(configured);
         remoteEnabled = config->getOption<bool>("remoteControl", true);
         if (!remoteEnabled)
             remote.reset();
@@ -383,7 +396,9 @@ namespace vkPost
         if (space != std::string::npos && command.find_first_not_of(' ', space) != std::string::npos)
             rest = command.substr(command.find_first_not_of(' ', space));
         const std::string argument = toLowerCopy(rest);
-        Logger::info("command: " + command);
+        // what is logged and shown of a command: printable, and not too long (it comes from outside)
+        const std::string shown = printableText(command, 120);
+        Logger::info("command: " + shown);
         // on/off arguments of split and timings; anything else flips
         auto set = [&](bool& value) {
             value = argument == "on" ? true : argument == "off" ? false : !value;
@@ -420,7 +435,7 @@ namespace vkPost
         }
         else
         {
-            Logger::warn("unknown command: " + command);
+            Logger::warn("unknown command: " + shown);
         }
     }
 

@@ -1,6 +1,7 @@
 #include "remote_control.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -21,8 +22,9 @@ namespace vkPost
 {
     namespace
     {
-        // a command file is small; anything bigger isn't one of ours
+        // a command file is small; anything bigger isn't one of ours, nor is a longer line
         constexpr std::uintmax_t maxCommandSize = 4096;
+        constexpr size_t         maxLineLength  = 512;
 
         bool lockFree(const std::filesystem::path& lockFile)
         {
@@ -73,9 +75,27 @@ namespace vkPost
             return;
         for (const auto& entry : std::filesystem::directory_iterator(root, error))
         {
-            if (!entry.is_directory(error) || entry.path().filename().string().front() == '.')
+            const std::string name = entry.path().filename().string();
+            if (!entry.is_directory(error) || name.empty())
                 continue;
-            if (lockFree(entry.path() / "lock"))
+            bool stale = false;
+            if (name.rfind(".new-", 0) == 0)
+            {
+                // a folder being made: stale once its lock is free, or after a minute without one (the process ended
+                // before it made it)
+                if (std::filesystem::exists(entry.path() / "lock", error))
+                    stale = lockFree(entry.path() / "lock");
+                else
+                {
+                    const auto age = std::filesystem::file_time_type::clock::now() - std::filesystem::last_write_time(entry.path(), error);
+                    stale = !error && age > std::chrono::minutes(1);
+                }
+            }
+            else if (name.front() != '.')
+            {
+                stale = lockFree(entry.path() / "lock");
+            }
+            if (stale)
             {
                 std::error_code ignored;
                 std::filesystem::remove_all(entry.path(), ignored);
@@ -100,18 +120,25 @@ namespace vkPost
         std::random_device random;
         char               suffix[16];
         std::snprintf(suffix, sizeof(suffix), "%06x", static_cast<unsigned>(random()) & 0xffffff);
-        const std::string folder = root + "/" + std::to_string(getpid()) + "-" + m_api + "-" + suffix;
-        std::filesystem::create_directories(folder + "/commands", error);
+        const std::string name   = std::to_string(getpid()) + "-" + m_api + "-" + suffix;
+        const std::string folder = root + "/" + name;
+        // made under a name starting with "." and renamed when its lock is taken, so that nobody (another game removing
+        // stale folders, the vkpost command, the Decky plugin) sees it without one
+        const std::string staging = root + "/.new-" + name;
+        std::filesystem::create_directories(staging + "/commands", error);
         if (error)
         {
-            Logger::debug("remote control: can't create " + folder + ": " + error.message());
+            Logger::debug("remote control: can't create " + staging + ": " + error.message());
             return false;
         }
-        m_lockFd = open((folder + "/lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-        if (m_lockFd < 0 || flock(m_lockFd, LOCK_EX | LOCK_NB) != 0)
+        m_lockFd = open((staging + "/lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (m_lockFd < 0 || flock(m_lockFd, LOCK_EX | LOCK_NB) != 0 || std::rename(staging.c_str(), folder.c_str()) != 0)
         {
-            Logger::debug("remote control: can't lock " + folder + "/lock");
-            std::filesystem::remove_all(folder, error);
+            Logger::debug("remote control: can't set up " + folder);
+            if (m_lockFd >= 0)
+                close(m_lockFd);
+            m_lockFd = -1;
+            std::filesystem::remove_all(staging, error);
             return false;
         }
         m_folder = folder;
@@ -146,13 +173,20 @@ namespace vkPost
         m_lastModified = modified;
         m_lastScanNs   = nowNs;
 
+        // only files written there count: a symbolic link isn't followed (to whatever it points to), and links, pipes
+        // and the like are removed; files starting with "." are still being written
         std::vector<std::filesystem::path> files;
         std::error_code                    error;
         for (const auto& entry : std::filesystem::directory_iterator(commandFolder, error))
         {
             const std::string name = entry.path().filename().string();
-            if (!name.empty() && name.front() != '.' && entry.is_regular_file(error))
+            if (name.empty() || name.front() == '.')
+                continue;
+            const auto type = entry.symlink_status(error).type();
+            if (type == std::filesystem::file_type::regular)
                 files.push_back(entry.path());
+            else if (type != std::filesystem::file_type::directory && !error)
+                std::filesystem::remove(entry.path(), error);
         }
         std::sort(files.begin(), files.end());
         for (const auto& file : files)
@@ -166,7 +200,7 @@ namespace vkPost
                 for (std::string line; std::getline(lines, line);)
                 {
                     line = trim(line);
-                    if (!line.empty())
+                    if (!line.empty() && line.size() <= maxLineLength)
                         commands.push_back(line);
                 }
             }

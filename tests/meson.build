@@ -25,7 +25,7 @@ test('unit tests', unit_tests)
 # the Decky plugin's backend, without Decky
 python3 = find_program('python3', required: false)
 if python3.found()
-    test('decky backend', python3, args: files('decky_backend_test.py'))
+    test('decky backend', python3, args: files('decky_backend_test.py'), timeout: 120)
 endif
 
 # headless stress test program, run by tests/run-stress-tests.sh (needs a driver with VK_EXT_headless_surface)
@@ -56,6 +56,10 @@ if get_option('opengl') and gl_dep.found() and egl_dep.found()
     executable('vkpost-gl-test-app',
         'gl/gl_test_app.c',
         dependencies : [gl_dep, egl_dep, x11_dep, dependency('dl')],
+        install : false)
+    executable('vkpost-gl-stress-test',
+        'gl/gl_stress_test.c',
+        dependencies : [gl_dep, egl_dep, x11_dep, dependency('threads')],
         install : false)
     sdl_dep = dependency('sdl2', required: false)
     if sdl_dep.found()

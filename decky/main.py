@@ -9,6 +9,7 @@ import fcntl
 import glob
 import os
 import shutil
+import stat
 import time
 
 import decky
@@ -26,9 +27,18 @@ def control_roots():
     return roots
 
 
+# what is read of a state file (vkPost's are a few hundred bytes) and the most of one name or list shown
+STATE_LIMIT = 64 * 1024
+NAME_LIMIT = 200
+LIST_LIMIT = 100
+
+# the folders are the user's: never wait on a FIFO or follow a link there
+OPEN_FLAGS = os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOFOLLOW
+
+
 def lock_free(path):
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+        fd = os.open(path, OPEN_FLAGS)
     except FileNotFoundError:
         return True
     except OSError:
@@ -63,33 +73,44 @@ def live_folders():
 
 
 def read_state(folder):
-    state = {}
     try:
-        with open(os.path.join(folder, "state"), encoding="utf-8", errors="replace") as file:
-            for line in file:
-                key, _, value = line.rstrip("\n").partition("=")
-                if key:
-                    state[key] = value
+        fd = os.open(os.path.join(folder, "state"), OPEN_FLAGS)
     except OSError:
         return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = os.read(fd, STATE_LIMIT)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    state = {}
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        key, _, value = line.partition("=")
+        if key:
+            state[key] = value[:STATE_LIMIT]
     return state
 
 
 def game_info(folder, state):
+    def text(key):
+        return state.get(key, "")[:NAME_LIMIT]
+
     def names(key):
-        return [name for name in state.get(key, "").split(",") if name]
+        return [name[:NAME_LIMIT] for name in state.get(key, "").split(",") if name][:LIST_LIMIT]
 
     return {
         "id": os.path.basename(folder),
-        "app": state.get("app", ""),
-        "api": state.get("api", ""),
+        "app": text("app"),
+        "api": text("api"),
         "effects": state.get("effects") == "on",
-        "preset": state.get("preset", ""),
+        "preset": text("preset"),
         "presets": names("presets"),
         "chain": names("chain"),
         "split": state.get("split") == "on",
         "timings": state.get("timings") == "on",
-        "version": state.get("version", ""),
+        "version": text("version"),
     }
 
 
