@@ -4,6 +4,7 @@
 
 #include "shader_sources.hpp"
 #include "spec_info.hpp"
+#include "format.hpp"
 
 namespace vkPost
 {
@@ -14,7 +15,7 @@ namespace vkPost
                              std::vector<VkImage> outputImages,
                              Config*              pConfig)
     {
-        const SpecConstants                   constants = colorConstants(pConfig);
+        const SpecConstants                   constants = colorConstants(pConfig, isFloatFormat(format));
         std::vector<VkSpecializationMapEntry> mapEntries;
         VkSpecializationInfo                  fragmentSpecializationInfo = specializationInfo(constants, mapEntries);
 

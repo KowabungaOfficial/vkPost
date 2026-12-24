@@ -13,6 +13,7 @@
 
 #include "shader_sources.hpp"
 #include "spec_info.hpp"
+#include "format.hpp"
 
 namespace vkPost
 {
@@ -23,7 +24,7 @@ namespace vkPost
                            std::vector<VkImage> outputImages,
                            Config*              pConfig)
     {
-        const SpecConstants                   constants = fxaaConstants(pConfig, imageExtent.width, imageExtent.height);
+        const SpecConstants                   constants = fxaaConstants(pConfig, imageExtent.width, imageExtent.height, isFloatFormat(format));
         std::vector<VkSpecializationMapEntry> mapEntries;
         VkSpecializationInfo                  fragmentSpecializationInfo = specializationInfo(constants, mapEntries);
 

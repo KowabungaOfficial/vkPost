@@ -117,6 +117,11 @@ fi
 # every sharpening option, at sizes down to 1x1
 run "sharpening-resize" "effects=cas:dls:cas;casSharpness=3.0;casDenoise=0.6;casAntiHalo=0.4;casLumaOnly=on;dlsDenoise=0.9" resize
 
+# the newer effects and the GPU times: sizes down to 1x1, every format, several swapchains and threads
+run "new-effects-resize" "effects=rcas:grain:vignette;rcasDenoise=on;grainColored=on;showTimings=on" resize
+run "new-effects-formats" "effects=rcas:grain:vignette:color:lut:deband:fxaa:smaa;lutFile=$LUT;showTimings=on" formats
+run "timings-threads" "effects=cas:grain;showTimings=on" threads
+
 # bypass: the layer stays out of the way completely
 VKPOST_APP_NAME=stress-bypassed run "bypass-list" "effects=smaa:cas;bypassApps=other:Stress-Bypassed;depthCapture=on" resize
 run "bypass" "effects=smaa:cas;bypass=on" multi

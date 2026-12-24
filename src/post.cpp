@@ -51,6 +51,9 @@
 #include "effect_deband.hpp"
 #include "effect_lut.hpp"
 #include "effect_color.hpp"
+#include "effect_grain.hpp"
+#include "effect_rcas.hpp"
+#include "effect_vignette.hpp"
 #include "effect_reshade.hpp"
 #include "effect_transfer.hpp"
 
@@ -177,6 +180,18 @@ namespace vkPost
             return std::make_shared<DlsEffect>(pLogicalDevice, unormFormat, extent, inputImages, outputImages, config);
         if (name == "color")
             return std::make_shared<ColorEffect>(pLogicalDevice, unormFormat, extent, inputImages, outputImages, config);
+        if (name == "rcas")
+            return std::make_shared<RcasEffect>(pLogicalDevice, unormFormat, extent, inputImages, outputImages, config);
+        if (name == "grain")
+            return std::make_shared<GrainEffect>(pLogicalDevice, unormFormat, extent, inputImages, outputImages, config);
+        if (name == "vignette")
+            return std::make_shared<VignetteEffect>(pLogicalDevice,
+                                                    unormFormat,
+                                                    extent,
+                                                    inputImages,
+                                                    outputImages,
+                                                    config,
+                                                    pLogicalSwapchain->swapchainCreateInfo.imageColorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT);
 
         return std::make_shared<ReshadeEffect>(pLogicalDevice,
                                                pLogicalSwapchain->format,
@@ -217,9 +232,89 @@ namespace vkPost
         VkFormat    depthFormat;
         getCurrentDepth(pLogicalDevice, depthImage, depthImageView, depthFormat);
 
-        writeCommandBuffers(
-            pLogicalDevice, pLogicalSwapchain->effects, depthImage, depthImageView, depthFormat, pLogicalSwapchain->commandBuffersEffect);
+        // timestamps for the GPU time of each effect, if the queue family can write them
+        if (pLogicalSwapchain->timestampPool != VK_NULL_HANDLE)
+        {
+            pLogicalDevice->vkd.DestroyQueryPool(pLogicalDevice->device, pLogicalSwapchain->timestampPool, nullptr);
+            pLogicalSwapchain->timestampPool = VK_NULL_HANDLE;
+        }
+        uint32_t familyCount = 0;
+        pLogicalDevice->vki.GetPhysicalDeviceQueueFamilyProperties(pLogicalDevice->physicalDevice, &familyCount, nullptr);
+        std::vector<VkQueueFamilyProperties> families(familyCount);
+        pLogicalDevice->vki.GetPhysicalDeviceQueueFamilyProperties(pLogicalDevice->physicalDevice, &familyCount, families.data());
+        const uint32_t validBits = pLogicalDevice->queueFamilyIndex < familyCount ? families[pLogicalDevice->queueFamilyIndex].timestampValidBits : 0;
+        if (validBits > 0)
+        {
+            VkPhysicalDeviceProperties properties;
+            pLogicalDevice->vki.GetPhysicalDeviceProperties(pLogicalDevice->physicalDevice, &properties);
+            VkQueryPoolCreateInfo poolInfo = {};
+            poolInfo.sType                 = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+            poolInfo.queryType             = VK_QUERY_TYPE_TIMESTAMP;
+            poolInfo.queryCount            = pLogicalSwapchain->imageCount * static_cast<uint32_t>(pLogicalSwapchain->effects.size() + 1);
+            if (pLogicalDevice->vkd.CreateQueryPool(pLogicalDevice->device, &poolInfo, nullptr, &pLogicalSwapchain->timestampPool) != VK_SUCCESS)
+            {
+                pLogicalSwapchain->timestampPool = VK_NULL_HANDLE;
+            }
+            pLogicalSwapchain->timestampPeriodNs = properties.limits.timestampPeriod;
+            pLogicalSwapchain->timestampMask     = validBits >= 64 ? ~0ull : (1ull << validBits) - 1;
+        }
+        pLogicalSwapchain->timestampsPending.assign(pLogicalSwapchain->imageCount, false);
+
+        writeCommandBuffers(pLogicalDevice,
+                            pLogicalSwapchain->effects,
+                            depthImage,
+                            depthImageView,
+                            depthFormat,
+                            pLogicalSwapchain->commandBuffersEffect,
+                            pLogicalSwapchain->timestampPool);
         Logger::debug("wrote effect command buffers");
+    }
+
+    // The GPU time of each effect from the last submission of image index (whose fence was waited for), for the on-screen
+    // times
+    void readEffectTimes(LogicalSwapchain* pLogicalSwapchain, uint32_t index, bool effectsActive)
+    {
+        LogicalDevice* pLogicalDevice = pLogicalSwapchain->pLogicalDevice;
+        if (!effectsActive)
+        {
+            control.timingsText.clear();
+            control.timingsUnavailable = "GPU time: the effects are off";
+            return;
+        }
+        if (pLogicalSwapchain->timestampPool == VK_NULL_HANDLE)
+        {
+            control.timingsUnavailable = "GPU time: this GPU can't measure it";
+            return;
+        }
+        control.timingsUnavailable.clear();
+        if (index >= pLogicalSwapchain->timestampsPending.size() || !pLogicalSwapchain->timestampsPending[index])
+        {
+            return;
+        }
+        pLogicalSwapchain->timestampsPending[index] = false;
+        const size_t          count = pLogicalSwapchain->effects.size() + 1;
+        std::vector<uint64_t> stamps(count);
+        if (pLogicalDevice->vkd.GetQueryPoolResults(pLogicalDevice->device,
+                                                    pLogicalSwapchain->timestampPool,
+                                                    index * static_cast<uint32_t>(count),
+                                                    static_cast<uint32_t>(count),
+                                                    stamps.size() * sizeof(uint64_t),
+                                                    stamps.data(),
+                                                    sizeof(uint64_t),
+                                                    VK_QUERY_RESULT_64_BIT)
+            != VK_SUCCESS)
+        {
+            return;
+        }
+        std::vector<std::string> names = pLogicalSwapchain->effectNames;
+        names.resize(pLogicalSwapchain->effects.size(), "copy to the window"); // the copy after the effects, without mutable format
+        std::vector<double> ms(names.size());
+        for (size_t j = 0; j < ms.size(); j++)
+        {
+            const uint64_t ticks = (stamps[j + 1] - stamps[j]) & pLogicalSwapchain->timestampMask;
+            ms[j]                = static_cast<double>(ticks) * pLogicalSwapchain->timestampPeriodNs / 1e6;
+        }
+        control.addTimings(names, ms, nowNs());
     }
 
     // Creates the effects listed in the config, the images between them and the command buffers that apply them.
@@ -1039,8 +1134,13 @@ namespace vkPost
                 effect->updateEffect(index);
             }
 
+            const bool effectsActive = control.effectsActive();
+            if (i == 0 && control.showTimings)
+            {
+                readEffectTimes(pLogicalSwapchain, index, effectsActive);
+            }
+
             // one-time work of effects that haven't run yet (ReShade techniques that only fill textures), before the effects
-            const bool      effectsActive = control.effectsActive();
             VkCommandBuffer setupCommands = VK_NULL_HANDLE;
             if (effectsActive
                 && std::any_of(pLogicalSwapchain->effects.begin(), pLogicalSwapchain->effects.end(), [](const auto& e) { return e->needsSetup(); }))
@@ -1071,6 +1171,10 @@ namespace vkPost
 
             pLogicalDevice->vkd.ResetFences(pLogicalDevice->device, 1, &pLogicalSwapchain->fences[index]);
             pLogicalSwapchain->fenceSubmitted[index] = true;
+            if (index < pLogicalSwapchain->timestampsPending.size())
+            {
+                pLogicalSwapchain->timestampsPending[index] = effectsActive && pLogicalSwapchain->timestampPool != VK_NULL_HANDLE;
+            }
 
             if (setupCommands != VK_NULL_HANDLE)
             {

@@ -13,6 +13,7 @@
 
 #include "shader_sources.hpp"
 #include "spec_info.hpp"
+#include "format.hpp"
 
 namespace vkPost
 {
@@ -26,7 +27,7 @@ namespace vkPost
         vertexCode   = full_screen_triangle_vert;
         fragmentCode = deband_frag;
 
-        const SpecConstants                   constants = debandConstants(pConfig, imageExtent.width, imageExtent.height);
+        const SpecConstants                   constants = debandConstants(pConfig, imageExtent.width, imageExtent.height, isFloatFormat(format), colorBits(format));
         std::vector<VkSpecializationMapEntry> mapEntries;
         VkSpecializationInfo                  fragmentSpecializationInfo = specializationInfo(constants, mapEntries);
 

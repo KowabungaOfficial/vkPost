@@ -61,6 +61,7 @@ namespace vkPost
             }
             size      = newSize;
             colorCube = std::vector<unsigned char>((size_t) size * size * size * 4, 255);
+            colorCubeFloat = std::vector<float>((size_t) size * size * size * 4, 1.0f);
             return;
         }
         if (keyword == "LUT_1D_SIZE")
@@ -102,6 +103,13 @@ namespace vkPost
         }
 
         writeColor(entriesRead, toByte(r, minX, maxX), toByte(g, minY, maxY), toByte(b, minZ, maxZ));
+        auto normalize = [](float value, float min, float max) {
+            const float range = max - min;
+            return std::clamp(range != 0.0f ? (value - min) / range : 0.0f, 0.0f, 1.0f);
+        };
+        colorCubeFloat[entriesRead * 4 + 0] = normalize(r, minX, maxX);
+        colorCubeFloat[entriesRead * 4 + 1] = normalize(g, minY, maxY);
+        colorCubeFloat[entriesRead * 4 + 2] = normalize(b, minZ, maxZ);
         entriesRead++;
     }
 

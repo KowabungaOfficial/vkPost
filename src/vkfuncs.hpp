@@ -31,6 +31,11 @@
     FORVKFUNC(CmdDraw) \
     FORVKFUNC(CmdEndRenderPass) \
     FORVKFUNC(CmdPipelineBarrier) \
+    FORVKFUNC(CmdResetQueryPool) \
+    FORVKFUNC(CmdWriteTimestamp) \
+    FORVKFUNC(CreateQueryPool) \
+    FORVKFUNC(DestroyQueryPool) \
+    FORVKFUNC(GetQueryPoolResults) \
     FORVKFUNC(CreateBuffer) \
     FORVKFUNC(CreateCommandPool) \
     FORVKFUNC(CreateComputePipelines) \

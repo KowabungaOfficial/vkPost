@@ -106,6 +106,17 @@ namespace vkPost
         }
     }
 
+    int colorBits(VkFormat format)
+    {
+        switch (format)
+        {
+            case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+            case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+            case VK_FORMAT_R16G16B16A16_UNORM: return 10;
+            default: return isFloatFormat(format) ? 10 : 8;
+        }
+    }
+
     VkFormat getSupportedFormat(LogicalDevice* pLogicalDevice, std::vector<VkFormat> formats, VkFormatFeatureFlags features, VkImageTiling tiling)
     {
         for (auto& format : formats)

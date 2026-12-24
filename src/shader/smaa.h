@@ -565,7 +565,9 @@ SamplerState PointSampler { Filter = MIN_MAG_MIP_POINT; AddressU = Clamp; Addres
 #define SMAASampleLevelZeroOffset(tex, coord, offset) textureLodOffset(tex, coord, 0.0, offset)
 #endif
 #define SMAASample(tex, coord) texture(tex, coord)
+#if !defined(SMAASamplePoint)
 #define SMAASamplePoint(tex, coord) texture(tex, coord)
+#endif
 #define SMAASampleOffset(tex, coord, offset) texture(tex, coord, offset)
 #define SMAA_FLATTEN
 #define SMAA_BRANCH

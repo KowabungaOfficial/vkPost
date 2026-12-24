@@ -17,12 +17,15 @@ namespace vkPost
 
     std::vector<VkCommandBuffer> allocateCommandBuffer(LogicalDevice* pLogicalDevice, uint32_t count);
 
+    // timestamps: a query pool with effects.size() + 1 timestamps per command buffer, written before the effects and after
+    // each of them (the GPU time of each effect), or VK_NULL_HANDLE
     void writeCommandBuffers(LogicalDevice*                                 pLogicalDevice,
                              std::vector<std::shared_ptr<vkPost::Effect>> effects,
                              VkImage                                        depthImage,
                              VkImageView                                    depthImageView,
                              VkFormat                                       depthFormat,
-                             std::vector<VkCommandBuffer>                   commandBuffers);
+                             std::vector<VkCommandBuffer>                   commandBuffers,
+                             VkQueryPool                                    timestamps = VK_NULL_HANDLE);
 
     std::vector<VkSemaphore> createSemaphores(LogicalDevice* pLogicalDevice, uint32_t count);
 

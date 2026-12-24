@@ -85,6 +85,15 @@ void main()
             Image                    text;               // on-screen messages
             std::vector<NamedEffect> effects;
             std::vector<std::string> errors;
+
+            // GPU times: timestamps before the effects and after each, for the last frames (a ring, read when a slot is
+            // used again, so that reading never waits for the GPU)
+            static constexpr int     timestampFrames = 4;
+            std::vector<GLuint>      timestampQueries;
+            size_t                   timestampsPerFrame = 0;
+            int                      timestampFrame     = 0;
+            bool                     timestampIssued[timestampFrames] = {};
+            std::vector<std::string> timestampNames[timestampFrames];
         };
 
         std::mutex                                               mutex;
@@ -198,6 +207,13 @@ void main()
             }
             state.effects.clear();
             state.errors.clear();
+            if (!state.timestampQueries.empty())
+            {
+                state.device->DeleteQueries(static_cast<GLsizei>(state.timestampQueries.size()), state.timestampQueries.data());
+                state.timestampQueries.clear();
+            }
+            for (bool& issued : state.timestampIssued)
+                issued = false;
             for (Image* image : {&state.images[0], &state.images[1], &state.original, &state.multisampleResolve, &state.text})
             {
                 destroyImage(state.device, *image);
@@ -457,6 +473,47 @@ void main()
             state.state.restore(gl);
         }
 
+        // the timestamps of this frame's slot; first the times of the frame that used the slot before, if they are there
+        GLuint* beginTimestamps(ContextState& state)
+        {
+            Functions&   gl    = *state.device;
+            const size_t count = state.effects.size() + 1;
+            if (state.timestampsPerFrame != count || state.timestampQueries.empty())
+            {
+                if (!state.timestampQueries.empty())
+                    gl.DeleteQueries(static_cast<GLsizei>(state.timestampQueries.size()), state.timestampQueries.data());
+                state.timestampQueries.assign(count * ContextState::timestampFrames, 0);
+                gl.GenQueries(static_cast<GLsizei>(state.timestampQueries.size()), state.timestampQueries.data());
+                state.timestampsPerFrame = count;
+                for (bool& issued : state.timestampIssued)
+                    issued = false;
+            }
+            control.timingsUnavailable.clear();
+            const int slot   = state.timestampFrame;
+            GLuint*   stamps = &state.timestampQueries[slot * count];
+            if (state.timestampIssued[slot])
+            {
+                GLint available = 0;
+                gl.GetQueryObjectiv(stamps[count - 1], GL_QUERY_RESULT_AVAILABLE, &available);
+                if (available)
+                {
+                    std::vector<GLuint64> times(count);
+                    for (size_t i = 0; i < count; i++)
+                        gl.GetQueryObjectui64v(stamps[i], GL_QUERY_RESULT, &times[i]);
+                    std::vector<double> ms(count - 1);
+                    for (size_t i = 0; i + 1 < count; i++)
+                        ms[i] = static_cast<double>(times[i + 1] - times[i]) / 1e6; // nanoseconds
+                    control.addTimings(state.timestampNames[slot], ms, nowNs());
+                }
+            }
+            state.timestampIssued[slot] = true;
+            state.timestampNames[slot].clear();
+            for (const auto& effect : state.effects)
+                state.timestampNames[slot].push_back(effect.name);
+            state.timestampFrame = (slot + 1) % ContextState::timestampFrames;
+            return stamps;
+        }
+
         void renderWithState(ContextState& state, uint32_t width, uint32_t height)
         {
             Device&    device = state.device;
@@ -531,11 +588,27 @@ void main()
             int current = 0;
             if (effectsActive)
             {
-                for (auto& effect : state.effects)
+                const bool timing = control.showTimings && !state.effects.empty();
+                GLuint*    stamps = nullptr;
+                if (timing)
                 {
-                    effect.effect->apply(device, state.images[current], state.images[1 - current]);
-                    current = 1 - current;
+                    stamps = beginTimestamps(state);
+                    gl.QueryCounter(stamps[0], GL_TIMESTAMP);
                 }
+                for (size_t j = 0; j < state.effects.size(); j++)
+                {
+                    state.effects[j].effect->apply(device, state.images[current], state.images[1 - current]);
+                    current = 1 - current;
+                    if (timing)
+                        gl.QueryCounter(stamps[j + 1], GL_TIMESTAMP);
+                }
+                if (control.showTimings && state.effects.empty())
+                    control.timingsUnavailable = "GPU time: no effects";
+            }
+            else if (control.showTimings)
+            {
+                control.timingsText.clear();
+                control.timingsUnavailable = "GPU time: the effects are off";
             }
             const Image& result = state.images[current];
 

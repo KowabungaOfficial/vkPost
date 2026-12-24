@@ -291,7 +291,7 @@ namespace vkPost::gl
             device->DrawArrays(GL_TRIANGLES, 0, 3);
         }
 
-        // a single pass over the image: cas, dls, fxaa, deband, color and lut
+        // a single pass over the image: cas, rcas, dls, fxaa, deband, color, vignette, lut and grain
         class SimpleEffect : public Effect
         {
         public:
@@ -329,18 +329,50 @@ namespace vkPost::gl
             bool   srgb    = false;
         };
 
+        // the frame count in the uniform buffer of binding 8 (set 1, binding 0 of the shader), new for every frame
+        class GrainEffect : public SimpleEffect
+        {
+        public:
+            GrainEffect(Device& device, const SpecConstants& constants) : SimpleEffect(device, "grain", shaders::grain_frag, constants, false)
+            {
+                device->GenBuffers(1, &frameBuffer);
+            }
+
+            void destroy(Device& device) override
+            {
+                device->DeleteBuffers(1, &frameBuffer);
+                frameBuffer = 0;
+                SimpleEffect::destroy(device);
+            }
+
+        protected:
+            void bindExtraTextures(Device& device) override
+            {
+                Functions& gl = *device;
+                frameCount++;
+                const uint32_t data[4] = {frameCount, 0, 0, 0};
+                gl.BindBuffer(GL_UNIFORM_BUFFER, frameBuffer);
+                // a new store every frame, so that the driver doesn't wait for the last frame's draw
+                gl.BufferData(GL_UNIFORM_BUFFER, sizeof(data), data, GL_STREAM_DRAW);
+                gl.BindBufferBase(GL_UNIFORM_BUFFER, 8, frameBuffer);
+            }
+
+            GLuint   frameBuffer = 0;
+            uint32_t frameCount  = 0;
+        };
+
         class LutEffect : public SimpleEffect
         {
         public:
-            LutEffect(Device& device, const LutData& lut) : SimpleEffect(device, "lut", shaders::lut_frag, lut.constants(), false)
+            LutEffect(Device& device, const LutData& lut, bool hdr) : SimpleEffect(device, "lut", shaders::lut_frag, lut.constants(hdr), false)
             {
                 Functions& gl = *device;
                 gl.GenTextures(1, &lutTexture);
                 gl.BindTexture(GL_TEXTURE_3D, lutTexture);
-                gl.TexStorage3D(GL_TEXTURE_3D, 1, GL_RGBA8, lut.size, lut.size, lut.size);
+                gl.TexStorage3D(GL_TEXTURE_3D, 1, GL_RGBA16F, lut.size, lut.size, lut.size);
                 gl.BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
                 gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
-                gl.TexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, lut.size, lut.size, lut.size, GL_RGBA, GL_UNSIGNED_BYTE, lut.rgba.data());
+                gl.TexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, lut.size, lut.size, lut.size, GL_RGBA, GL_HALF_FLOAT, lut.rgba.data());
                 gl.BindTexture(GL_TEXTURE_3D, 0);
             }
 
@@ -364,10 +396,10 @@ namespace vkPost::gl
         class SmaaEffect : public Effect
         {
         public:
-            SmaaEffect(Device& device, Config* config, uint32_t width, uint32_t height)
+            SmaaEffect(Device& device, Config* config, uint32_t width, uint32_t height, bool hdr)
             {
                 // depth isn't captured in OpenGL: depth edge detection falls back to luma
-                const SmaaSettings settings = smaaSettings(config, width, height, false);
+                const SmaaSettings settings = smaaSettings(config, width, height, false, hdr);
                 const std::string  defines  = specDefines(settings.constants.values);
                 const char*        edgeFrag = settings.edgeDetection == 1 ? shaders::smaa_edge_color_frag : shaders::smaa_edge_luma_frag;
 
@@ -469,21 +501,28 @@ namespace vkPost::gl
     createEffect(Device& device, Config* config, const std::string& effectName, uint32_t width, uint32_t height, GLenum format)
     {
         const bool        hdr  = format == GL_RGBA16F;
+        const int         bits = (hdr || format == GL_RGB10_A2) ? 10 : 8;
         const std::string name = toLower(effectName);
         if (name == "cas")
             return std::make_unique<SimpleEffect>(device, "cas", shaders::cas_frag, casConstants(config, hdr), false);
         if (name == "dls")
             return std::make_unique<SimpleEffect>(device, "dls", shaders::dls_frag, dlsConstants(config, hdr), false);
         if (name == "fxaa")
-            return std::make_unique<SimpleEffect>(device, "fxaa", shaders::fxaa_frag, fxaaConstants(config, width, height), true);
+            return std::make_unique<SimpleEffect>(device, "fxaa", shaders::fxaa_frag, fxaaConstants(config, width, height, hdr), true);
         if (name == "deband")
-            return std::make_unique<SimpleEffect>(device, "deband", shaders::deband_frag, debandConstants(config, width, height), false);
+            return std::make_unique<SimpleEffect>(device, "deband", shaders::deband_frag, debandConstants(config, width, height, hdr, bits), false);
         if (name == "color")
-            return std::make_unique<SimpleEffect>(device, "color", shaders::color_frag, colorConstants(config), false);
+            return std::make_unique<SimpleEffect>(device, "color", shaders::color_frag, colorConstants(config, hdr), false);
+        if (name == "rcas")
+            return std::make_unique<SimpleEffect>(device, "rcas", shaders::rcas_frag, rcasConstants(config, hdr), false);
+        if (name == "vignette")
+            return std::make_unique<SimpleEffect>(device, "vignette", shaders::vignette_frag, vignetteConstants(config, width, height, hdr ? 1 : 0), false);
+        if (name == "grain")
+            return std::make_unique<GrainEffect>(device, grainConstants(config, hdr));
         if (name == "lut")
-            return std::make_unique<LutEffect>(device, loadLut(config));
+            return std::make_unique<LutEffect>(device, loadLut(config), hdr);
         if (name == "smaa")
-            return std::make_unique<SmaaEffect>(device, config, width, height);
+            return std::make_unique<SmaaEffect>(device, config, width, height, hdr);
         return createReshadeEffect(device, config, effectName, width, height, format);
     }
 } // namespace vkPost::gl

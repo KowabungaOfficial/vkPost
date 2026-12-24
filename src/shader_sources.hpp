@@ -29,6 +29,18 @@ namespace vkPost
 #include "fxaa.frag.h"
     };
 
+    const std::vector<uint32_t> grain_frag = {
+#include "grain.frag.h"
+    };
+
+    const std::vector<uint32_t> rcas_frag = {
+#include "rcas.frag.h"
+    };
+
+    const std::vector<uint32_t> vignette_frag = {
+#include "vignette.frag.h"
+    };
+
     const std::vector<uint32_t> lut_frag = {
 #include "lut.frag.h"
     };

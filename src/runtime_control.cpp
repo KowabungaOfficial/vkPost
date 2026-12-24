@@ -1,5 +1,7 @@
 #include "runtime_control.hpp"
 
+#include <cstdio>
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -107,6 +109,8 @@ namespace vkPost
         presetKey.set(config->getOption<std::string>("presetKey", ""));
         screenshotKey.set(config->getOption<std::string>("screenshotKey", ""));
         splitKey.set(config->getOption<std::string>("splitKey", ""));
+        timingsKey.set(config->getOption<std::string>("timingsKey", ""));
+        showTimings = config->getOption<bool>("showTimings", false);
         autoReload   = config->getOption<bool>("reloadOnConfigChange", true);
         holdToToggle = toLowerCopy(config->getOption<std::string>("toggleMode", "press")) == "hold";
 
@@ -149,7 +153,71 @@ namespace vkPost
 
     std::string RuntimeControl::visibleMessage() const
     {
-        return osdEnabled && messageUntilNs > nowNs() ? message : std::string();
+        std::string text = osdEnabled && messageUntilNs > nowNs() ? message : std::string();
+        if (showTimings)
+        {
+            const std::string& times = timingsText.empty() ? timingsUnavailable : timingsText;
+            if (!times.empty())
+                text += (text.empty() ? "" : "\n\n") + times;
+        }
+        return text;
+    }
+
+    std::string RuntimeControl::formatTimings(const std::vector<std::string>& names, const std::vector<double>& ms)
+    {
+        size_t width = 5; // "total"
+        for (const auto& name : names)
+            width = std::max(width, std::min<size_t>(name.size(), 24));
+        auto line = [&](std::string name, double value) {
+            if (name.size() > 24)
+                name = name.substr(0, 23) + "~";
+            char number[32];
+            std::snprintf(number, sizeof(number), "%6.2f ms", value);
+            return name + std::string(width + 1 - name.size(), ' ') + number;
+        };
+        std::string text  = "GPU time";
+        double      total = 0.0;
+        for (size_t i = 0; i < names.size() && i < ms.size(); i++)
+        {
+            text += "\n" + line(names[i], ms[i]);
+            total += ms[i];
+        }
+        return text + "\n" + line("total", total);
+    }
+
+    void RuntimeControl::addTimings(const std::vector<std::string>& names, const std::vector<double>& ms, uint64_t now)
+    {
+        if (names != timingNames || ms.size() != timingSumsMs.size())
+        {
+            // another chain: start over
+            timingNames    = names;
+            timingSumsMs.assign(ms.size(), 0.0);
+            timingSamples  = 0;
+            timingWindowNs = now;
+        }
+        for (size_t i = 0; i < ms.size(); i++)
+            timingSumsMs[i] += ms[i];
+        timingSamples++;
+        // the first frame's times right away, then the averages of half a second
+        if (timingsText.empty() || now - timingWindowNs >= 500000000ull)
+        {
+            std::vector<double> average(timingSumsMs.size());
+            for (size_t i = 0; i < average.size(); i++)
+                average[i] = timingSumsMs[i] / timingSamples;
+            timingsText = formatTimings(timingNames, average);
+            if (!timingsLogged)
+            {
+                Logger::info(timingsText);
+                timingsLogged = true;
+            }
+            else
+            {
+                Logger::debug(timingsText);
+            }
+            timingSumsMs.assign(timingSumsMs.size(), 0.0);
+            timingSamples  = 0;
+            timingWindowNs = now;
+        }
     }
 
     void RuntimeControl::notify(const std::string& text, bool error)
@@ -197,6 +265,14 @@ namespace vkPost
         {
             splitView = !splitView;
             notify(splitView ? "before/after view on" : "before/after view off");
+        }
+
+        if (timingsKey.pressed(keyboard))
+        {
+            showTimings = !showTimings;
+            timingsText.clear(); // the next times, not those of when they were last shown
+            timingNames.clear();
+            notify(showTimings ? "GPU times on" : "GPU times off");
         }
 
         frameCount++;

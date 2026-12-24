@@ -24,6 +24,8 @@ namespace vkPost
     bool isUNORM(VkFormat format);
     // formats with values outside of 0..1, e.g. the scRGB HDR swapchain format R16G16B16A16_SFLOAT
     bool isFloatFormat(VkFormat format);
+    // bits per color channel as the display gets them: 8, or 10 for 10-bit and float (HDR) formats
+    int colorBits(VkFormat format);
 
     VkFormat getSupportedFormat(LogicalDevice*        pLogicalDevice,
                                 std::vector<VkFormat> formats,

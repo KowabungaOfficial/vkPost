@@ -23,6 +23,7 @@
  * SOFTWARE.
  */
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 layout(set=0, binding=0) uniform sampler2D img;
 
@@ -35,12 +36,15 @@ layout(constant_id = 5) const float debandMaxdiff = 6.8;
 layout(constant_id = 6) const float debandMiddiff = 3.3;
 layout(constant_id = 7) const float range = 16.0;
 layout(constant_id = 8) const int   iterations = 4;
+layout(constant_id = 9) const int   colorEncoding = 0;
+layout(constant_id = 10) const int  ditherBits = 8; // of the swapchain: 8, or 10 for 10-bit and HDR
+#include "hdr.h"
 
 layout(location = 0) in vec2 texcoord;
 layout(location = 0) out vec4 fragColor;
 
 #define textureLod0Offset(img, coord, offset) textureLodOffset(img, coord, 0.0f, offset)
-#define textureLod0(img, coord) textureLod(img, coord, 0.0f)
+#define textureLod0(img, coord) toSignal(textureLod(img, coord, 0.0f))
 
 float rand(float x)
 {
@@ -142,7 +146,7 @@ void main()
         h = permute(h);
     }
 
-	const float dither_bit = 8.0; //Number of bits per channel. Should be 8 for most monitors.
+	const float dither_bit = float(ditherBits); //Number of bits per channel of the swapchain
 
 	/*------------------------.
 	| :: Ordered Dithering :: |
@@ -162,5 +166,5 @@ void main()
 	//shift the color by dither_shift
 	res += dither_shift_RGB;
 
-    fragColor = vec4(res,ori_alpha.a);
+    fragColor = vec4(fromSignal(res), ori_alpha.a);
 }
