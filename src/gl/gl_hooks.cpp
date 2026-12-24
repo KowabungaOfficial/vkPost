@@ -38,8 +38,6 @@ namespace
     constexpr EGLint  EGL_HEIGHT               = 0x3056;
     constexpr EGLint  EGL_WIDTH                = 0x3057;
     constexpr EGLint  EGL_DRAW                 = 0x3059;
-    constexpr EGLint  EGL_CONTEXT_CLIENT_TYPE  = 0x3097;
-    constexpr EGLint  EGL_OPENGL_ES_API        = 0x30A0;
     constexpr EGLenum EGL_PLATFORM_WAYLAND_KHR = 0x31D8;
 
     using DlsymFn = void* (*) (void*, const char*);
@@ -113,6 +111,8 @@ namespace
     };
 
     RealFunction realGlXSwapBuffers{"glXSwapBuffers", false};
+    RealFunction realGlBindFramebuffer{"glBindFramebuffer", false};
+    RealFunction realGlBindFramebufferEXT{"glBindFramebufferEXT", false};
     RealFunction realGlXGetProcAddress{"glXGetProcAddress", false};
     RealFunction realGlXGetProcAddressARB{"glXGetProcAddressARB", false};
     RealFunction realGlXDestroyContext{"glXDestroyContext", false};
@@ -130,7 +130,6 @@ namespace
     RealFunction realEglGetCurrentContext{"eglGetCurrentContext", true};
     RealFunction realEglGetCurrentSurface{"eglGetCurrentSurface", true};
     RealFunction realEglQuerySurface{"eglQuerySurface", true};
-    RealFunction realEglQueryContext{"eglQueryContext", true};
 
     template<typename T>
     T as(void* function)
@@ -188,21 +187,11 @@ namespace
             auto getCurrentContext = as<EGLContext (*)()>(realEglGetCurrentContext.get());
             auto getCurrentSurface = as<EGLSurface (*)(EGLint)>(realEglGetCurrentSurface.get());
             auto querySurface      = as<EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, EGLint*)>(realEglQuerySurface.get());
-            auto queryContext      = as<EGLBoolean (*)(EGLDisplay, EGLContext, EGLint, EGLint*)>(realEglQueryContext.get());
-            if (!getCurrentContext || !getCurrentSurface || !querySurface || !queryContext)
+            if (!getCurrentContext || !getCurrentSurface || !querySurface)
                 return;
             EGLContext context = getCurrentContext();
             if (!context || getCurrentSurface(EGL_DRAW) != surface)
                 return;
-            EGLint api = 0;
-            if (queryContext(display, context, EGL_CONTEXT_CLIENT_TYPE, &api) && api == EGL_OPENGL_ES_API)
-            {
-                static std::atomic<bool> reported{false};
-                // OpenGL ES on Zink gets the effects from the Vulkan layer
-                if (!vkPost::gl::zinkHandledByVulkanLayer() && !reported.exchange(true))
-                    vkPost::Logger::warn("vkPost: OpenGL ES isn't supported, no effects for this application");
-                return;
-            }
             EGLint width = 0, height = 0;
             querySurface(display, surface, EGL_WIDTH, &width);
             querySurface(display, surface, EGL_HEIGHT, &height);
@@ -342,6 +331,26 @@ VKPOST_EXPORT void* eglGetProcAddress(const char* name)
     return function;
 }
 
+// the framebuffers the application draws into: where the depth buffer of a frame is (depthCapture)
+constexpr unsigned GL_FRAMEBUFFER_TARGET      = 0x8D40;
+constexpr unsigned GL_DRAW_FRAMEBUFFER_TARGET = 0x8CA9;
+
+VKPOST_EXPORT void glBindFramebuffer(unsigned target, unsigned framebuffer)
+{
+    if (framebuffer && (target == GL_FRAMEBUFFER_TARGET || target == GL_DRAW_FRAMEBUFFER_TARGET))
+        vkPost::gl::framebufferBound(framebuffer);
+    if (auto real = as<void (*)(unsigned, unsigned)>(realGlBindFramebuffer.get()))
+        real(target, framebuffer);
+}
+
+VKPOST_EXPORT void glBindFramebufferEXT(unsigned target, unsigned framebuffer)
+{
+    if (framebuffer && (target == GL_FRAMEBUFFER_TARGET || target == GL_DRAW_FRAMEBUFFER_TARGET))
+        vkPost::gl::framebufferBound(framebuffer);
+    if (auto real = as<void (*)(unsigned, unsigned)>(realGlBindFramebufferEXT.get()))
+        real(target, framebuffer);
+}
+
 // looked up by vkPost's Vulkan layer when Mesa's Zink creates a Vulkan instance, see vulkanLayerHandlesZink
 VKPOST_EXPORT void vkPostGlZinkUsesVulkanLayer()
 {
@@ -384,6 +393,8 @@ namespace
             {"eglGetPlatformDisplay", reinterpret_cast<void*>(&eglGetPlatformDisplay), &realEglGetPlatformDisplay},
             {"eglGetPlatformDisplayEXT", reinterpret_cast<void*>(&eglGetPlatformDisplayEXT), &realEglGetPlatformDisplayEXT},
             {"eglDestroyContext", reinterpret_cast<void*>(&eglDestroyContext), &realEglDestroyContext},
+            {"glBindFramebuffer", reinterpret_cast<void*>(&glBindFramebuffer), &realGlBindFramebuffer},
+            {"glBindFramebufferEXT", reinterpret_cast<void*>(&glBindFramebufferEXT), &realGlBindFramebufferEXT},
         };
         for (const Hook& hook : hooks)
         {

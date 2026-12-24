@@ -3,7 +3,8 @@
 #  - #include "file" is inlined, #version and the include extension are dropped (the runtime adds "#version 430")
 #  - layout(set = s, binding = b) becomes layout(binding = 8 * s + b)
 #  - layout(constant_id = i) const T name = value; becomes a constant from the macro VKPOST_SPEC_i (a 32-bit pattern,
-#    like ReShade's SPEC_CONSTANT_i) when the runtime defines it, else the default value
+#    like ReShade's SPEC_CONSTANT_i; floats from VKPOST_SPECF_i, the same value as a float literal) when the runtime
+#    defines it, else the default value
 #  - gl_VertexIndex is gl_VertexID
 # Nothing else changes: vkPost keeps its OpenGL images top down like Vulkan's (the default framebuffer is copied flipped),
 # and clip space y = -1 is the first row of a render target in both APIs, so the shaders mean the same.
@@ -21,7 +22,8 @@ BINDING = re.compile(r'layout\s*\(\s*set\s*=\s*(\d+)\s*,\s*binding\s*=\s*(\d+)\s
 SPEC_CONSTANT = re.compile(r'layout\s*\(\s*constant_id\s*=\s*(\d+)\s*\)\s*const\s+(float|int|uint|bool)\s+(\w+)\s*=\s*([^;]+);')
 
 CONVERSIONS = {
-    'float': 'uintBitsToFloat(VKPOST_SPEC_{id})',
+    # a float literal: GLSL ES (and glslang) don't take uintBitsToFloat() of a constant as a constant expression
+    'float': 'VKPOST_SPECF_{id}',
     'int': 'int(VKPOST_SPEC_{id})',
     'uint': 'VKPOST_SPEC_{id}',
     'bool': '(VKPOST_SPEC_{id} != 0u)',

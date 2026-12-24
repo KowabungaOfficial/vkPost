@@ -29,7 +29,7 @@ vkPost is a continuation of where vkBasalt left off.
 | A missing shader, texture or LUT, or a typo in `effects` | Game crashes | The effect is skipped with a clear error, the game keeps running |
 | `reshadeIncludePath` not set | Game aborts | Includes and textures are found next to the shader |
 | SMAA edge detection | luma, color | luma, color, **depth** (doesn't touch the UI) |
-| OpenGL games | No | **Yes**, with the same effects, config and keys |
+| OpenGL games | No | **Yes**, OpenGL and OpenGL ES, with the same effects, config and keys |
 | Starting games | `ENABLE_VKBASALT=1`, Vulkan games only | **One command for every game**, Vulkan, DirectX and OpenGL: [`vkpost %command%`](#-how-to-enable) |
 | Color correction without ReShade | No | `color` effect |
 | Built-in effects | cas, dls, fxaa, smaa, lut, deband | Also `rcas` (FSR 1 sharpening), `grain`, `vignette` and `color` |
@@ -229,11 +229,13 @@ Per Game Basis
 3. Add `ENABLE_VKPOST` to `Variable Name` and `1` to `Value`
 
 ### OpenGL Games
-OpenGL games (native Linux games, Minecraft, emulators, older games through Wine without DXVK) work with the `vkpost` launcher, with the same config, effects, ReShade shaders, keys, presets, on-screen messages, screenshots and before/after view as Vulkan games. The launcher loads vkPost's OpenGL library into the game, which draws the effects right before each frame is shown, in the game's own OpenGL context, leaving the game's OpenGL state as it was. It needs OpenGL 4.3, which every current Mesa and NVIDIA driver has, and works with GLX and EGL, X11 and native Wayland, and games that load OpenGL themselves like SDL games do.
+OpenGL games (native Linux games, Minecraft, emulators, older games through Wine without DXVK) work with the `vkpost` launcher, with the same config, effects, ReShade shaders, keys, presets, on-screen messages, screenshots and before/after view as Vulkan games. The launcher loads vkPost's OpenGL library into the game, which draws the effects right before each frame is shown, in the game's own OpenGL context, leaving the game's OpenGL state as it was. It needs OpenGL 4.3, which every current Mesa and NVIDIA driver has, or OpenGL ES 3.2 for OpenGL ES games, and works with GLX and EGL, X11 and native Wayland, and games that load OpenGL themselves like SDL games do.
+
+OpenGL ES games get everything desktop OpenGL games get: the built-in effects and ReShade shaders (compiled to GLSL ES), compute shaders, depth and GPU times. ES has no 1D textures, so ReShade's 1D textures are 2D textures one texel high there, and storage textures in other formats than RGBA8, RGBA16F, RGBA32F and the 32-bit ones need the driver's `GL_NV_image_formats` (Mesa has it). The one thing GLSL ES can't do is read and write an RGBA8 storage texture in the same pass, which Lilium's HDR analysis does; vkPost says so in the log and runs the other effects.
 
 When a game's OpenGL runs on Vulkan with Mesa's Zink driver (the default on some drivers, like NVK), the Vulkan layer applies the effects and the OpenGL library stays out of the way, so they're applied once.
 
-`vkpost --zink %command%` makes the game's OpenGL run on Zink and applies the Vulkan layer, without the OpenGL library. That's for OpenGL games the OpenGL library doesn't work with, such as OpenGL ES games; it needs Mesa with Zink and a Vulkan driver.
+`vkpost --zink %command%` makes the game's OpenGL run on Zink and applies the Vulkan layer, without the OpenGL library. That's for OpenGL games the OpenGL library doesn't work with, such as games on a driver older than OpenGL 4.3 (or OpenGL ES 3.2); it needs Mesa with Zink and a Vulkan driver.
 
 The launcher sets `ENABLE_VKPOST=1` and adds `/usr/$LIB/libvkpost-gl.so` to `LD_PRELOAD`: the dynamic loader picks the 64 or 32-bit library for every program. `VKPOST_GL_DLSYM=0` turns off the hook of `dlsym` (how SDL and Wine find OpenGL's functions), should a program not get along with it.
 
@@ -369,7 +371,7 @@ Sharpening works in HDR too: in 10-bit HDR10 swapchains like in SDR, and in scRG
 
 `rcas` is the sharpening pass of AMD FidelityFX Super Resolution 1: it sharpens as much as it can without clipping, from the 4 direct neighbors of each pixel, which makes it cheaper than `cas`. `rcasSharpness = 1.0` is the strongest; FSR's sharpness given in stops (0 is the strongest) is `2^-stops` here, so 0.2 stops is about 0.87.
 
-SMAA with `smaaEdgeDetection = depth` and ReShade shaders that use depth need `depthCapture = on`, which needs a game restart and is still experimental.
+SMAA with `smaaEdgeDetection = depth` and ReShade shaders that use depth need `depthCapture = on`, which is still experimental. In Vulkan games it needs a game restart. In OpenGL games it doesn't: vkPost takes the depth buffer of the framebuffer the game drew into last that has the window's aspect ratio (games draw the 3D scene into one and copy it into the window), or else the window's own depth buffer.
 
 #### Reshade Fx Shaders
 
@@ -518,7 +520,7 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bo
 
 `tests/run-stress-tests.sh builddir` runs `vkpost-stress-test` without a window (it needs a driver with `VK_EXT_headless_surface`, e.g. lavapipe) under the validation layer with synchronization validation: many swapchain recreations at odd sizes from 1×1, several swapchains presented at once, devices presenting from several threads, the config rewritten while presenting, devices destroyed with their swapchains still alive, devices created like DXVK does, every surface format, on-screen messages, the before/after view and screenshots on every frame, and bypassed applications. Build with `-Db_sanitize=address,undefined` to run it, and the unit and runtime tests, with AddressSanitizer and UndefinedBehaviorSanitizer. `tests/fuzz/fuzz_parsers.cpp` is a libFuzzer harness for the config, `.cube` and key name parsers, the build command is at its top.
 
-`tests/run-gl-tests.sh builddir` tests the OpenGL version (build with `-Dtests=true`; the test programs need the OpenGL, EGL and X11 development files, and SDL2 for the SDL tests): GLX and EGL contexts, core, compatibility and legacy profiles, OpenGL loaded directly or with `dlopen` and `dlsym` like SDL does, multisampled windows, resizes and framebuffer objects left bound, with debug contexts that report every OpenGL error vkPost would cause and a check of the program's OpenGL state after every frame. It checks what the window shows for every built-in effect, ReShade shaders (also the image orientation and passes that write the back buffer), the keys, screenshots, the before/after view, messages, presets, the launcher with OpenGL and Vulkan programs, OpenGL on Zink with both the OpenGL library and the Vulkan layer (the effects must be applied once), `--zink`, and SDL programs on X11 and on native Wayland (with sway). `RESHADE_SHADERS` works like for the runtime tests.
+`tests/run-gl-tests.sh builddir` tests the OpenGL version (build with `-Dtests=true`; the test programs need the OpenGL, EGL and X11 development files, and SDL2 for the SDL tests): GLX and EGL contexts, core, compatibility and legacy profiles, OpenGL ES 3.2 (also as if the driver had none of the optional ES extensions, with `VKPOST_GL_HIDE_EXTENSIONS`), OpenGL loaded directly or with `dlopen` and `dlsym` like SDL does, multisampled windows, resizes and framebuffer objects left bound, with debug contexts that report every OpenGL error vkPost would cause and a check of the program's OpenGL state after every frame. It checks what the window shows for every built-in effect, ReShade shaders (also the image orientation and passes that write the back buffer), the keys, screenshots, the before/after view, messages, presets, the launcher with OpenGL and Vulkan programs, OpenGL on Zink with both the OpenGL library and the Vulkan layer (the effects must be applied once), `--zink`, and SDL programs on X11 and on native Wayland (with sway). It also checks depth from the window and from framebuffer objects, multisampled ones too. `RESHADE_SHADERS` works like for the runtime tests, and runs every shader in desktop OpenGL and in OpenGL ES (`tests/reshade-expected-skips-es.txt` lists the ones ES can't run).
 
 `tests/run-dx-tests.sh builddir` runs small Direct3D 9, 11 and 12 programs (`tests/windows/dxtest.c`, built with MinGW) under Wine with DXVK and VKD3D-Proton, the way Proton runs Windows games, and checks what their window shows without vkPost, with the layer, with the `vkpost` launcher, in a screenshot and with the toggle key (set `DXVK_DIR` and `VKD3D_DIR` to unpacked releases, `WINE` to the Wine binary).
 
@@ -557,4 +559,4 @@ Yes. Effects and key bindings work in native Wayland games and in XWayland games
 #### Will there be a GUI in the future?
 Not for this project, but if anyone wants to make one they are free to. Since the config reloads live, any text editor works as a GUI, and tools that write a `vkBasalt.conf` such as GOverlay work too. In game, presets, the before/after view and on-screen messages cover what a menu is mostly used for.
 #### Do ReShade shaders work?
-Yes, see [Reshade Fx Shaders](#reshade-fx-shaders). The built in compiler is ReShade 6.9.1, and compute shaders work too. What vkPost can't give shaders yet is the game's depth buffer in OpenGL games (it's black there, as in ReShade without depth).
+Yes, see [Reshade Fx Shaders](#reshade-fx-shaders). The built in compiler is ReShade 6.9.1, and compute shaders work too, in Vulkan, OpenGL and OpenGL ES games. Shaders that use depth need `depthCapture = on`.

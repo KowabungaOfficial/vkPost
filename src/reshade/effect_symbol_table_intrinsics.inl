@@ -1990,12 +1990,12 @@ DEFINE_INTRINSIC(tex1D, 1, uint4, sampler1d_uint4, float, int)
 DEFINE_INTRINSIC(tex1D, 1, float, sampler1d_float, float, int)
 DEFINE_INTRINSIC(tex1D, 1, float4, sampler1d_float4, float, int)
 IMPLEMENT_INTRINSIC_GLSL(tex1D, 0, {
-	code += "texture(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ')';
+	code += "texture(" + id_to_name(args[0].base) + ", " + coord_1d(id_to_name(args[1].base)) + ')';
 	if (res_type.rows == 1)
 		code += ".x"; // Collapse last argument from a 4-component vector
 	})
 IMPLEMENT_INTRINSIC_GLSL(tex1D, 1, {
-	code += "textureOffset(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", " + id_to_name(args[2].base) + ')';
+	code += "textureOffset(" + id_to_name(args[0].base) + ", " + coord_1d(id_to_name(args[1].base)) + ", " + texel_1d(id_to_name(args[2].base)) + ')';
 	if (res_type.rows == 1)
 		code += ".x";
 	})
@@ -2278,12 +2278,12 @@ DEFINE_INTRINSIC(tex1Dgrad, 1, uint4, sampler1d_uint4, float, float, float, int)
 DEFINE_INTRINSIC(tex1Dgrad, 1, float, sampler1d_float, float, float, float, int)
 DEFINE_INTRINSIC(tex1Dgrad, 1, float4, sampler1d_float4, float, float, float, int)
 IMPLEMENT_INTRINSIC_GLSL(tex1Dgrad, 0, {
-	code += "textureGrad(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", " + id_to_name(args[2].base) + ", " + id_to_name(args[3].base) + ')';
+	code += "textureGrad(" + id_to_name(args[0].base) + ", " + coord_1d(id_to_name(args[1].base)) + ", " + deriv_1d(id_to_name(args[2].base)) + ", " + deriv_1d(id_to_name(args[3].base)) + ')';
 	if (res_type.rows == 1)
 		code += ".x"; // Collapse last argument from a 4-component vector
 	})
 IMPLEMENT_INTRINSIC_GLSL(tex1Dgrad, 1, {
-	code += "textureGradOffset(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", " + id_to_name(args[2].base) + ", " + id_to_name(args[3].base) + ", " + id_to_name(args[4].base) + ')';
+	code += "textureGradOffset(" + id_to_name(args[0].base) + ", " + coord_1d(id_to_name(args[1].base)) + ", " + deriv_1d(id_to_name(args[2].base)) + ", " + deriv_1d(id_to_name(args[3].base)) + ", " + texel_1d(id_to_name(args[4].base)) + ')';
 	if (res_type.rows == 1)
 		code += ".x";
 	})
@@ -2536,12 +2536,12 @@ DEFINE_INTRINSIC(tex1Dlod, 1, uint4, sampler1d_uint4, float4, int)
 DEFINE_INTRINSIC(tex1Dlod, 1, float, sampler1d_float, float4, int)
 DEFINE_INTRINSIC(tex1Dlod, 1, float4, sampler1d_float4, float4, int)
 IMPLEMENT_INTRINSIC_GLSL(tex1Dlod, 0, {
-	code += "textureLod(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ".x, " + id_to_name(args[1].base) + ".w)";
+	code += "textureLod(" + id_to_name(args[0].base) + ", " + coord_1d(id_to_name(args[1].base) + ".x") + ", " + id_to_name(args[1].base) + ".w)";
 	if (res_type.rows == 1)
 		code += ".x"; // Collapse last argument from a 4-component vector
 	})
 IMPLEMENT_INTRINSIC_GLSL(tex1Dlod, 1, {
-	code += "textureLodOffset(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ".x, " + id_to_name(args[1].base) + ".w, " + id_to_name(args[2].base) + ')';
+	code += "textureLodOffset(" + id_to_name(args[0].base) + ", " + coord_1d(id_to_name(args[1].base) + ".x") + ", " + id_to_name(args[1].base) + ".w, " + texel_1d(id_to_name(args[2].base)) + ')';
 	if (res_type.rows == 1)
 		code += ".x";
 	})
@@ -2885,17 +2885,17 @@ DEFINE_INTRINSIC(tex1Dfetch, 2, uint4, storage1d_uint4, int)
 DEFINE_INTRINSIC(tex1Dfetch, 2, float, storage1d_float, int)
 DEFINE_INTRINSIC(tex1Dfetch, 2, float4, storage1d_float4, int)
 IMPLEMENT_INTRINSIC_GLSL(tex1Dfetch, 0, {
-	code += "texelFetch(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", 0)";
+	code += "texelFetch(" + id_to_name(args[0].base) + ", " + texel_1d(id_to_name(args[1].base)) + ", 0)";
 	if (res_type.rows == 1)
 		code += ".x"; // Collapse last argument from a 4-component vector
 	})
 IMPLEMENT_INTRINSIC_GLSL(tex1Dfetch, 1, {
-	code += "texelFetch(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", " + id_to_name(args[2].base) + ')';
+	code += "texelFetch(" + id_to_name(args[0].base) + ", " + texel_1d(id_to_name(args[1].base)) + ", " + id_to_name(args[2].base) + ')';
 	if (res_type.rows == 1)
 		code += ".x";
 	})
 IMPLEMENT_INTRINSIC_GLSL(tex1Dfetch, 2, {
-	code += "imageLoad(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ")";
+	code += "imageLoad(" + id_to_name(args[0].base) + ", " + texel_1d(id_to_name(args[1].base)) + ")";
 	if (res_type.rows == 1)
 		code += ".x";
 	})
@@ -3736,12 +3736,13 @@ DEFINE_INTRINSIC(tex1Dstore, 0, void, storage1d_uint, int, uint)
 DEFINE_INTRINSIC(tex1Dstore, 0, void, storage1d_float, int, float)
 DEFINE_INTRINSIC(tex1Dstore, 0, void, storage1d_float4, int, float4)
 IMPLEMENT_INTRINSIC_GLSL(tex1Dstore, 0, {
-	code += "imageStore(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", ";
+	code += "imageStore(" + id_to_name(args[0].base) + ", " + texel_1d(id_to_name(args[1].base)) + ", ";
+	// vkPost: a constructor instead of a scalar swizzle "(x).xxxx", which GLSL ES doesn't have
 	if (args[2].type.rows == 1)
-		code += '(';
+		code += args[2].type.is_floating_point() ? "vec4(" : args[2].type.is_signed() ? "ivec4(" : "uvec4(";
 	code += id_to_name(args[2].base);
 	if (args[2].type.rows == 1)
-		code += ").xxxx"; // Expand last argument to a 4-component vector
+		code += ')'; // Expand last argument to a 4-component vector
 	code += ')';
 	})
 IMPLEMENT_INTRINSIC_HLSL(tex1Dstore, 0, {
@@ -3779,11 +3780,12 @@ DEFINE_INTRINSIC(tex2Dstore, 0, void, storage2d_float, int2, float)
 DEFINE_INTRINSIC(tex2Dstore, 0, void, storage2d_float4, int2, float4)
 IMPLEMENT_INTRINSIC_GLSL(tex2Dstore, 0, {
 	code += "imageStore(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", ";
+	// vkPost: a constructor instead of a scalar swizzle "(x).xxxx", which GLSL ES doesn't have
 	if (args[2].type.rows == 1)
-		code += '(';
+		code += args[2].type.is_floating_point() ? "vec4(" : args[2].type.is_signed() ? "ivec4(" : "uvec4(";
 	code += id_to_name(args[2].base);
 	if (args[2].type.rows == 1)
-		code += ").xxxx"; // Expand last argument to a 4-component vector
+		code += ')'; // Expand last argument to a 4-component vector
 	code += ')';
 	})
 IMPLEMENT_INTRINSIC_HLSL(tex2Dstore, 0, {
@@ -3821,11 +3823,12 @@ DEFINE_INTRINSIC(tex3Dstore, 0, void, storage3d_float, int3, float)
 DEFINE_INTRINSIC(tex3Dstore, 0, void, storage3d_float4, int3, float4)
 IMPLEMENT_INTRINSIC_GLSL(tex3Dstore, 0, {
 	code += "imageStore(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", ";
+	// vkPost: a constructor instead of a scalar swizzle "(x).xxxx", which GLSL ES doesn't have
 	if (args[2].type.rows == 1)
-		code += '(';
+		code += args[2].type.is_floating_point() ? "vec4(" : args[2].type.is_signed() ? "ivec4(" : "uvec4(";
 	code += id_to_name(args[2].base);
 	if (args[2].type.rows == 1)
-		code += ").xxxx"; // Expand last argument to a 4-component vector
+		code += ')'; // Expand last argument to a 4-component vector
 	code += ')';
 	})
 IMPLEMENT_INTRINSIC_HLSL(tex3Dstore, 0, {
@@ -3876,12 +3879,15 @@ DEFINE_INTRINSIC(tex1Dsize, 2, int, storage1d_float)
 DEFINE_INTRINSIC(tex1Dsize, 2, int, storage1d_float4)
 IMPLEMENT_INTRINSIC_GLSL(tex1Dsize, 0, {
 	code += "textureSize(" + id_to_name(args[0].base) + ", 0)";
+	code += size_1d();
 	})
 IMPLEMENT_INTRINSIC_GLSL(tex1Dsize, 1, {
 	code += "textureSize(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ')';
+	code += size_1d();
 	})
 IMPLEMENT_INTRINSIC_GLSL(tex1Dsize, 2, {
 	code += "imageSize(" + id_to_name(args[0].base) + ')';
+	code += size_1d();
 	})
 IMPLEMENT_INTRINSIC_HLSL(tex1Dsize, 0, {
 	if (_shader_model >= 40)
@@ -4179,7 +4185,7 @@ DEFINE_INTRINSIC(atomicAdd, 1, uint, inout_storage1d_uint, int, uint)
 DEFINE_INTRINSIC(atomicAdd, 1, uint, inout_storage2d_uint, int2, uint)
 DEFINE_INTRINSIC(atomicAdd, 1, uint, inout_storage3d_uint, int3, uint)
 IMPLEMENT_INTRINSIC_GLSL(atomicAdd, 1, {
-	code += "imageAtomicAdd(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", " + id_to_name(args[2].base) + ')';
+	code += "imageAtomicAdd(" + id_to_name(args[0].base) + ", " + texel_of(args[0], id_to_name(args[1].base)) + ", " + id_to_name(args[2].base) + ')';
 	})
 IMPLEMENT_INTRINSIC_HLSL(atomicAdd, 1, {
 	if (_shader_model >= 50)
@@ -4234,7 +4240,7 @@ DEFINE_INTRINSIC(atomicAnd, 1, uint, inout_storage1d_uint, int, uint)
 DEFINE_INTRINSIC(atomicAnd, 1, uint, inout_storage2d_uint, int2, uint)
 DEFINE_INTRINSIC(atomicAnd, 1, uint, inout_storage3d_uint, int3, uint)
 IMPLEMENT_INTRINSIC_GLSL(atomicAnd, 1, {
-	code += "imageAtomicAnd(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", " + id_to_name(args[2].base) + ')';
+	code += "imageAtomicAnd(" + id_to_name(args[0].base) + ", " + texel_of(args[0], id_to_name(args[1].base)) + ", " + id_to_name(args[2].base) + ')';
 	})
 IMPLEMENT_INTRINSIC_HLSL(atomicAnd, 1, {
 	if (_shader_model >= 50)
@@ -4289,7 +4295,7 @@ DEFINE_INTRINSIC(atomicOr, 1, uint, inout_storage1d_uint, int, uint)
 DEFINE_INTRINSIC(atomicOr, 1, uint, inout_storage2d_uint, int2, uint)
 DEFINE_INTRINSIC(atomicOr, 1, uint, inout_storage3d_uint, int3, uint)
 IMPLEMENT_INTRINSIC_GLSL(atomicOr, 1, {
-	code += "imageAtomicOr(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", " + id_to_name(args[2].base) + ')';
+	code += "imageAtomicOr(" + id_to_name(args[0].base) + ", " + texel_of(args[0], id_to_name(args[1].base)) + ", " + id_to_name(args[2].base) + ')';
 	})
 IMPLEMENT_INTRINSIC_HLSL(atomicOr, 1, {
 	if (_shader_model >= 50)
@@ -4344,7 +4350,7 @@ DEFINE_INTRINSIC(atomicXor, 1, uint, inout_storage1d_uint, int, uint)
 DEFINE_INTRINSIC(atomicXor, 1, uint, inout_storage2d_uint, int2, uint)
 DEFINE_INTRINSIC(atomicXor, 1, uint, inout_storage3d_uint, int3, uint)
 IMPLEMENT_INTRINSIC_GLSL(atomicXor, 1, {
-	code += "imageAtomicXor(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", " + id_to_name(args[2].base) + ')';
+	code += "imageAtomicXor(" + id_to_name(args[0].base) + ", " + texel_of(args[0], id_to_name(args[1].base)) + ", " + id_to_name(args[2].base) + ')';
 	})
 IMPLEMENT_INTRINSIC_HLSL(atomicXor, 1, {
 	if (_shader_model >= 50)
@@ -4419,10 +4425,10 @@ DEFINE_INTRINSIC(atomicMin, 3, uint, inout_storage1d_uint, int, uint)
 DEFINE_INTRINSIC(atomicMin, 3, uint, inout_storage2d_uint, int2, uint)
 DEFINE_INTRINSIC(atomicMin, 3, uint, inout_storage3d_uint, int3, uint)
 IMPLEMENT_INTRINSIC_GLSL(atomicMin, 2, {
-	code += "imageAtomicMin(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", " + id_to_name(args[2].base) + ')';
+	code += "imageAtomicMin(" + id_to_name(args[0].base) + ", " + texel_of(args[0], id_to_name(args[1].base)) + ", " + id_to_name(args[2].base) + ')';
 	})
 IMPLEMENT_INTRINSIC_GLSL(atomicMin, 3, {
-	code += "imageAtomicMin(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", " + id_to_name(args[2].base) + ')';
+	code += "imageAtomicMin(" + id_to_name(args[0].base) + ", " + texel_of(args[0], id_to_name(args[1].base)) + ", " + id_to_name(args[2].base) + ')';
 	})
 IMPLEMENT_INTRINSIC_HLSL(atomicMin, 2, {
 	if (_shader_model >= 50)
@@ -4518,10 +4524,10 @@ DEFINE_INTRINSIC(atomicMax, 3, uint, inout_storage1d_uint, int, uint)
 DEFINE_INTRINSIC(atomicMax, 3, uint, inout_storage2d_uint, int2, uint)
 DEFINE_INTRINSIC(atomicMax, 3, uint, inout_storage3d_uint, int3, uint)
 IMPLEMENT_INTRINSIC_GLSL(atomicMax, 2, {
-	code += "imageAtomicMax(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", " + id_to_name(args[2].base) + ')';
+	code += "imageAtomicMax(" + id_to_name(args[0].base) + ", " + texel_of(args[0], id_to_name(args[1].base)) + ", " + id_to_name(args[2].base) + ')';
 	})
 IMPLEMENT_INTRINSIC_GLSL(atomicMax, 3, {
-	code += "imageAtomicMax(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", " + id_to_name(args[2].base) + ')';
+	code += "imageAtomicMax(" + id_to_name(args[0].base) + ", " + texel_of(args[0], id_to_name(args[1].base)) + ", " + id_to_name(args[2].base) + ')';
 	})
 IMPLEMENT_INTRINSIC_HLSL(atomicMax, 2, {
 	if (_shader_model >= 50)
@@ -4597,7 +4603,7 @@ DEFINE_INTRINSIC(atomicExchange, 1, uint, inout_storage1d_uint, int, uint)
 DEFINE_INTRINSIC(atomicExchange, 1, uint, inout_storage2d_uint, int2, uint)
 DEFINE_INTRINSIC(atomicExchange, 1, uint, inout_storage3d_uint, int3, uint)
 IMPLEMENT_INTRINSIC_GLSL(atomicExchange, 1, {
-	code += "imageAtomicExchange(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", " + id_to_name(args[2].base) + ')';
+	code += "imageAtomicExchange(" + id_to_name(args[0].base) + ", " + texel_of(args[0], id_to_name(args[1].base)) + ", " + id_to_name(args[2].base) + ')';
 	})
 IMPLEMENT_INTRINSIC_HLSL(atomicExchange, 1, {
 	if (_shader_model >= 50)
@@ -4654,7 +4660,7 @@ DEFINE_INTRINSIC(atomicCompareExchange, 1, uint, inout_storage1d_uint, int, uint
 DEFINE_INTRINSIC(atomicCompareExchange, 1, uint, inout_storage2d_uint, int2, uint, uint)
 DEFINE_INTRINSIC(atomicCompareExchange, 1, uint, inout_storage3d_uint, int3, uint, uint)
 IMPLEMENT_INTRINSIC_GLSL(atomicCompareExchange, 1, {
-	code += "imageAtomicCompSwap(" + id_to_name(args[0].base) + ", " + id_to_name(args[1].base) + ", " + id_to_name(args[2].base) + ", " + id_to_name(args[3].base) + ')';
+	code += "imageAtomicCompSwap(" + id_to_name(args[0].base) + ", " + texel_of(args[0], id_to_name(args[1].base)) + ", " + id_to_name(args[2].base) + ", " + id_to_name(args[3].base) + ')';
 	})
 IMPLEMENT_INTRINSIC_HLSL(atomicCompareExchange, 1, {
 	if (_shader_model >= 50)

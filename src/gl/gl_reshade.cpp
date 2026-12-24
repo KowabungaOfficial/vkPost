@@ -195,7 +195,8 @@ namespace vkPost::gl
                                         false /* debug info */,
                                         true /* uniforms to spec constants */,
                                         false /* 16 bit types */,
-                                        true /* flip vertex shader, like ReShade for OpenGL */);
+                                        true /* flip vertex shader, like ReShade for OpenGL */,
+                                        device.es /* OpenGL ES has no 1D textures: 2D textures one texel high */);
                 const bool                parsed  = parser.parse(preprocessor.output());
                 const reshadefx::codegen* codegen = parser.output();
 
@@ -245,6 +246,62 @@ namespace vkPost::gl
                     {
                         throw std::runtime_error("shader " + shaderFile + " uses an unsupported texture format for " + texture.name);
                     }
+                    using format = reshadefx::effect::texture_format;
+                    if (device.es && !device.norm16 && texture.semantic.empty()
+                        && (texture.format == format::r16 || texture.format == format::rg16 || texture.format == format::rgba16))
+                    {
+                        throw std::runtime_error("shader " + shaderFile + " uses a 16-bit normalized texture (" + texture.name
+                                                 + "), which this OpenGL ES driver doesn't have (GL_EXT_texture_norm16)");
+                    }
+                }
+                // OpenGL ES stores only to some formats (compute shaders, ReShade's storage objects), checked for the passes
+                // that run (the file's other techniques can use other formats)
+                if (device.es)
+                {
+                    for (const auto& binding : [&] {
+                             std::vector<reshadefx::effect::storage_binding> used;
+                             for (const auto* pass : passList.passes)
+                                 used.insert(used.end(), pass->storage_bindings.begin(), pass->storage_bindings.end());
+                             return used;
+                         }())
+                    {
+                        const auto& storage = module.storages[binding.index];
+                        const auto texture = std::find_if(module.textures.begin(), module.textures.end(),
+                                                          [&](const auto& t) { return t.unique_name == storage.texture_name; });
+                        if (texture == module.textures.end())
+                            continue;
+                        using format = reshadefx::effect::texture_format;
+                        switch (texture->format)
+                        {
+                            case format::rgba8:
+                            case format::rgba16f:
+                            case format::rgba32f:
+                            case format::r32f:
+                            case format::r32i:
+                            case format::r32u:
+                            case format::rgba32i:
+                            case format::rgba32u: break;
+                            case format::r8:
+                            case format::rg8:
+                            case format::r16f:
+                            case format::rg16f:
+                            case format::rg32f:
+                            case format::rgb10a2:
+                                if (device.imageFormats)
+                                    break;
+                                [[fallthrough]];
+                            case format::r16:
+                            case format::rg16:
+                            case format::rgba16:
+                                if (device.imageFormats && device.norm16)
+                                    break;
+                                [[fallthrough]];
+                            default:
+                                throw std::runtime_error("shader " + shaderFile + " stores to the texture " + texture->name
+                                                         + " in a format that this OpenGL ES driver can't store to (it can RGBA8, RGBA16F, "
+                                                           "RGBA32F, R32F, R32I, R32U, RGBA32I and RGBA32U, the others with GL_NV_image_formats)");
+                        }
+                    }
                 }
                 checkReshadeTextureFiles(module, config, effectName);
 
@@ -273,6 +330,7 @@ namespace vkPost::gl
             void apply(Device& device, const Image& input, const Image& output) override
             {
                 Functions& gl = *device;
+                depthTexture  = device.depthTexture;
 
                 if (!uniformData.empty())
                 {
@@ -377,7 +435,7 @@ namespace vkPost::gl
                     }
 
                     if (pass.srgb_write_enable)
-                        gl.Enable(GL_FRAMEBUFFER_SRGB);
+                        setSrgbWrites(device, true);
 
                     for (GLuint i = 0; i < targets.size(); i++)
                     {
@@ -429,7 +487,7 @@ namespace vkPost::gl
                     }
                     gl.Disable(GL_STENCIL_TEST);
                     gl.StencilMaskSeparate(GL_FRONT_AND_BACK, 0xFF);
-                    gl.Disable(GL_FRAMEBUFFER_SRGB);
+                    setSrgbWrites(device, false);
 
                     if (toBackBuffer)
                     {
@@ -547,10 +605,12 @@ namespace vkPost::gl
                     {
                         continue; // COLOR is the image of the chain, DEPTH a placeholder
                     }
-                    const GLenum target = texture.type == reshadefx::effect::texture_type::texture_1d   ? GL_TEXTURE_1D
+                    // OpenGL ES has no 1D textures: there they are 2D textures one texel high (the shader code says so too)
+                    const GLenum target = texture.type == reshadefx::effect::texture_type::texture_1d   ? (device.es ? GL_TEXTURE_2D : GL_TEXTURE_1D)
                                           : texture.type == reshadefx::effect::texture_type::texture_3d ? GL_TEXTURE_3D
                                                                                                         : GL_TEXTURE_2D;
-                    Image image = createImage(device, target, convertFormat(texture.format), texture.width, texture.height, texture.depth, texture.levels);
+                    const uint32_t height = texture.type == reshadefx::effect::texture_type::texture_1d ? 1 : texture.height;
+                    Image image = createImage(device, target, convertFormat(texture.format), texture.width, height, texture.depth, texture.levels);
                     textures.emplace(texture.unique_name, image);
 
                     auto source =
@@ -652,7 +712,8 @@ namespace vkPost::gl
                 }
                 if (texture != module.textures.end() && texture->semantic == "DEPTH")
                 {
-                    return depthPlaceholder.texture;
+                    // the frame's depth buffer with depthCapture = on, else black as in ReShade without a depth buffer
+                    return depthTexture ? depthTexture : depthPlaceholder.texture;
                 }
                 auto it = textures.find(info.texture_name);
                 if (it == textures.end())
@@ -676,6 +737,7 @@ namespace vkPost::gl
             Image                                        backBufferCopy;
             Image                                        depthPlaceholder;
             GLuint                                       stencil       = 0;
+            GLuint                                       depthTexture  = 0; // of this frame
             GLuint                                       uniformBuffer = 0;
             std::vector<uint8_t>                         uniformData;
             std::vector<std::shared_ptr<ReshadeUniform>> uniforms;

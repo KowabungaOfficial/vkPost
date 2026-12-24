@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Tests of vkPost's OpenGL version: runs tests/gl/gl_test_app.c (GLX and EGL, core and compatibility profiles, linked
-# and looked up with dlsym like SDL) with libvkpost-gl.so under Xvfb and checks what the window shows, that the
+# Tests of vkPost's OpenGL version: runs tests/gl/gl_test_app.c (GLX and EGL, core and compatibility profiles, OpenGL ES
+# 3.2, linked and looked up with dlsym like SDL) with libvkpost-gl.so under Xvfb and checks what the window shows, that the
 # program's OpenGL state survives every swap, and that vkPost causes no OpenGL errors (debug contexts).
 #
 # usage: tests/run-gl-tests.sh [build-dir]   (configured with -Dtests=true)
 #
 # needs: Xvfb (if DISPLAY is not set), xdotool and ImageMagick
 # optional: sway, wtype and grim for native Wayland (SDL); Mesa's Zink and vkcube for the vkpost launcher's Vulkan side;
-#           RESHADE_SHADERS=/path/to/reshade-shaders[:/path/to/more-shaders] runs every .fx file as an effect;
+#           RESHADE_SHADERS=/path/to/reshade-shaders[:/path/to/more-shaders] runs every .fx file as an effect, in
+#           desktop OpenGL and in OpenGL ES;
 #           SANITIZER_PRELOAD=libasan.so:libubsan.so for a sanitizer build of the library
 
 set -u
@@ -129,13 +130,13 @@ GRAY="effects=color;colorSaturation=0"
 echo "== contexts and ways of loading OpenGL"
 for variant in "core:--profile core" "compat:--profile compat" "legacy:--profile legacy" "dlsym:--load dlsym" \
     "egl:--api egl" "egl-dlsym:--api egl --load dlsym" "egl-compat:--api egl --profile compat" \
-    "fbo-bound:--fbo" "resize:--resize-at 3 --frames 8"; do
+    "fbo-bound:--fbo" "resize:--resize-at 3 --frames 8" "es:--api egl --profile es" \
+    "es-multisampled:--api egl --profile es --samples 4"; do
     name="${variant%%:*}"
     read -r -a options <<<"${variant#*:}"
     run_app "passthrough-$name" "effects=none" "$RED" "$BLUE" "" -- "${options[@]}"
     run_app "gray-$name" "$GRAY" "$GRAY_TOP" "$GRAY_BOTTOM" "" -- "${options[@]}"
 done
-run_app "opengl-es-skipped" "$GRAY" "$RED" "$BLUE" "OpenGL ES isn't supported" -- --api egl --profile es
 # a multisampled default framebuffer is resolved before the effects and drawn into afterwards
 run_app "multisampled" "$GRAY" "$GRAY_TOP" "$GRAY_BOTTOM" "^samples 4" -- --api egl --samples 4
 
@@ -268,6 +269,20 @@ run_app keep-blended "effects=fx;fx=Blend@$SHADERS/Keep.fx" "255,255,0" "255,255
 EXPECT_CORNER="0,255,0" run_app keep-three-writes "effects=fx;fx=Three@$SHADERS/Keep.fx" "255,0,0" "255,0,0"
 run_app compute-storage-r8 "effects=fx;fx=Narrow@$SHADERS/Compute.fx" "255,0,0" "255,0,0"
 run_app windows-include-paths "effects=fx;fx=$SHADERS/WindowsPaths.fx" "0,0,255" "0,0,255"
+run_app 1d-textures "effects=fx;fx=$SHADERS/Texture1D.fx" "0,255,0" "0,255,0"
+run_app compute-signed-thread-id "effects=fx;fx=SignedId@$SHADERS/Compute.fx" "0,0,255" "0,0,255"
+
+echo "== depth (depthCapture = on)"
+# the test program writes depth 0.25 at the top and 0.75 at the bottom; Depth.fx shows it as gray
+DEPTH_FX="effects=fx;fx=$SHADERS/Depth.fx;depthCapture=on"
+run_app depth-window "$DEPTH_FX" "64,64,64" "191,191,191" "depth capture: the depth buffer of the window" -- --depth window
+run_app depth-framebuffer-object "$DEPTH_FX" "64,64,64" "191,191,191" "depth capture: the depth buffer of framebuffer object" -- --depth fbo
+run_app depth-egl "$DEPTH_FX" "64,64,64" "191,191,191" "" -- --api egl --depth fbo
+run_app depth-multisampled "$DEPTH_FX" "64,64,64" "191,191,191" "" -- --api egl --samples 4 --depth window
+run_app depth-resize "$DEPTH_FX" "64,64,64" "191,191,191" "" -- --depth fbo --resize-at 3 --frames 8
+run_app depth-fbo-bound "$DEPTH_FX" "64,64,64" "191,191,191" "" -- --depth fbo --fbo
+run_app depth-off "effects=fx;fx=$SHADERS/Depth.fx" "0,0,0" "0,0,0" "" -- --depth fbo
+run_app smaa-depth "effects=smaa;smaaEdgeDetection=depth;depthCapture=on" "$RED" "$BLUE" "" -- --depth fbo
 run_app reshade-shader-by-name "effects=fx;fx=Add@Math.fx;reshadeIncludePath=$FX" "255,115,115" "115,115,255"
 run_app reshade-missing-technique "effects=fx;fx=Nope@$FX/Math.fx" "$RED" "$BLUE" 'technique Nope not found'
 run_app reshade-defines "effects=fx;fx=$FX/Defines.fx;reshadeDefines=TEST_RED=1.0,TEST_GREEN" "255,255,0" "255,255,0"
@@ -283,6 +298,64 @@ run_app reshade-uniform-config "effects=fx;fx=$FX/Uniform.fx;TestEnable=true;Tes
 run_app reshade-back-buffer-passes "effects=fx;fx=$FX/BackBufferPasses.fx" "77,38,38" "38,38,77"
 run_app reshade-broken "effects=fx;fx=$FX/Broken.fx" "$RED" "$BLUE" 'effect "fx" could not be loaded'
 run_app reshade-with-builtins "effects=cas:fx:color;fx=$FX/Identity.fx;colorSaturation=0" "$GRAY_TOP" "$GRAY_BOTTOM" "" -- --profile compat
+
+echo "== OpenGL ES 3.2"
+# the same runs in an OpenGL ES context (EGL): GLSL ES shaders, 1D textures as 2D ones, image formats, depth
+ES_RUNS=(
+    "cas|effects=cas;casSharpness=1|$RED|$BLUE|"
+    "dls|effects=dls|$RED|$BLUE|"
+    "fxaa|effects=fxaa|$RED|$BLUE|"
+    "smaa|effects=smaa|$RED|$BLUE|"
+    "smaa-color|effects=smaa;smaaEdgeDetection=color|$RED|$BLUE|"
+    "deband|effects=deband|$RED|$BLUE|"
+    "rcas|effects=rcas;rcasSharpness=1;rcasDenoise=true|$RED|$BLUE|"
+    "grain-off|effects=grain;grainIntensity=0|$RED|$BLUE|"
+    "vignette-corners|effects=vignette;vignetteRadius=1|$RED|$BLUE|"
+    "lut-invert|effects=lut;lutFile=$LUT_CUBE|51,204,204|204,204,51|"
+    "chain|effects=smaa:cas:fxaa:dls:deband:rcas:grain:vignette:color;colorSaturation=0;grainIntensity=0;vignetteRadius=1|$GRAY_TOP|$GRAY_BOTTOM|"
+    "chain-multisampled|effects=smaa:cas:fxaa:dls:deband:color;colorSaturation=0|$GRAY_TOP|$GRAY_BOTTOM|--samples 4"
+    "reshade-identity|effects=fx;fx=$FX/Identity.fx|$RED|$BLUE|"
+    "reshade-orientation|effects=fx;fx=$FX/Orientation.fx|0,255,0|51,51,102|"
+    "reshade-uniform-config|effects=fx;fx=$FX/Uniform.fx;TestEnable=true;TestColor=1.0,0.5,0.0|255,128,0|255,128,0|"
+    "reshade-back-buffer-passes|effects=fx;fx=$FX/BackBufferPasses.fx|77,38,38|38,38,77|"
+    "reshade-preset-order|effects=p;p=$FX/order.ini;reshadeIncludePath=$FX|166,89,89|89,89,166|"
+    "compute-store|effects=fx;fx=Store@$SHADERS/Compute.fx|0,0,255|0,0,255|"
+    "compute-render-compute-sample|effects=fx;fx=Invert@$SHADERS/Compute.fx|0,255,255|0,255,255|"
+    "compute-3d-texture|effects=fx;fx=Volume@$SHADERS/Compute.fx|0,255,0|0,255,0|"
+    "compute-group-shared-atomics|effects=fx;fx=Shared@$SHADERS/Compute.fx|255,255,0|255,255,0|"
+    "compute-storage-mip-level|effects=fx;fx=Level@$SHADERS/Compute.fx|255,0,255|255,0,255|"
+    "compute-reads-back-buffer|effects=fx;fx=Back@$SHADERS/Compute.fx|0,255,255|0,255,255|"
+    "compute-uniforms|effects=fx;fx=Uniform@$SHADERS/Compute.fx;FillColor=0,0,1|0,0,255|0,0,255|"
+    "compute-generated-mipmaps|effects=fx;fx=Mips@$SHADERS/Compute.fx|0,255,0|0,255,0|"
+    "compute-runs-once|effects=fx;fx=$SHADERS/Once.fx|0,255,0|0,255,0|--frames 14"
+    "keep-blended|effects=fx;fx=Blend@$SHADERS/Keep.fx|255,255,0|255,255,0|"
+    "compute-storage-r8|effects=fx;fx=Narrow@$SHADERS/Compute.fx|255,0,0|255,0,0|"
+    "1d-textures|effects=fx;fx=$SHADERS/Texture1D.fx|0,255,0|0,255,0|"
+    "compute-signed-thread-id|effects=fx;fx=SignedId@$SHADERS/Compute.fx|0,0,255|0,0,255|"
+    "depth-window|$DEPTH_FX|64,64,64|191,191,191|--depth window"
+    "depth-framebuffer-object|$DEPTH_FX|64,64,64|191,191,191|--depth fbo"
+    "depth-multisampled|$DEPTH_FX|64,64,64|191,191,191|--depth window --samples 4"
+    "smaa-depth|effects=smaa;smaaEdgeDetection=depth;depthCapture=on|$RED|$BLUE|--depth fbo"
+)
+for entry in "${ES_RUNS[@]}"; do
+    IFS='|' read -r name config top bottom extra <<<"$entry"
+    read -r -a options <<<"$extra"
+    run_app "es-$name" "$config" "$top" "$bottom" "" -- --api egl --profile es "${options[@]}"
+done
+EXPECT_CORNER="0,255,0" run_app es-keep-discarded "effects=fx;fx=Discard@$SHADERS/Keep.fx" "255,0,0" "255,0,0" "" -- --api egl --profile es
+run_app es-gpu-times "effects=cas:fxaa;showTimings=on" "" "" "GPU time" -- --api egl --profile es
+# drivers without the optional extensions: no texture views, sRGB writes always on, no clip control, no timer
+# queries, storages only in the core formats
+ES_BARE="GL_EXT_sRGB_write_control,GL_OES_texture_view,GL_EXT_texture_view,GL_EXT_clip_control,GL_EXT_disjoint_timer_query,GL_NV_image_formats,GL_EXT_texture_norm16"
+for entry in "${ES_RUNS[@]}"; do
+    IFS='|' read -r name config top bottom extra <<<"$entry"
+    case "$name" in chain | lut-invert | reshade-orientation | compute-store | 1d-textures | depth-framebuffer-object) ;; *) continue ;; esac
+    read -r -a options <<<"$extra"
+    VKPOST_GL_HIDE_EXTENSIONS="$ES_BARE" run_app "es-bare-$name" "$config" "$top" "$bottom" "" -- --api egl --profile es "${options[@]}"
+done
+VKPOST_GL_HIDE_EXTENSIONS="$ES_BARE" run_app es-bare-storage-r8 "effects=fx;fx=Narrow@$SHADERS/Compute.fx" "$RED" "$BLUE" \
+    "in a format that this OpenGL ES driver can't store to" -- --api egl --profile es
+VKPOST_GL_HIDE_EXTENSIONS="$ES_BARE" run_app es-bare-gpu-times "effects=cas;showTimings=on" "$RED" "$BLUE" "" -- --api egl --profile es
 
 echo "== controls"
 # png_pixel <file> <x> <y>: "r,g,b"
@@ -374,6 +447,16 @@ grep -q "config reloaded \[none\]: cas" "$WORK/presets.log" || problems+="no rel
 color_near "$(awk '/^pixel top/ { print $3 }' "$WORK/presets.log")" "$RED" || problems+="preset not applied; "
 if [ -z "$problems" ]; then pass presets; else fail presets "$problems"; fi
 
+# depthCapture turned on in the config file while the program runs: in OpenGL it needs no restart
+printf 'effects = fx\nfx = %s\ndepthCapture = off\n' "$SHADERS/Depth.fx" >"$WORK/depth.conf"
+VKPOST_CONFIG_FILE="$WORK/depth.conf" interactive depth-live-reload "" --depth fbo
+printf 'effects = fx\nfx = %s\ndepthCapture = on\n' "$SHADERS/Depth.fx" >"$WORK/depth.conf"
+sleep 2
+finish
+problems="$(check_run depth-live-reload "$CODE" "$WORK/depth-live-reload.log" "config reloaded")"
+color_near "$(awk '/^pixel top/ { print $3 }' "$WORK/depth-live-reload.log")" "64,64,64" || problems+="no depth after the reload; "
+if [ -z "$problems" ]; then pass depth-live-reload; else fail depth-live-reload "$problems"; fi
+
 echo "== the launcher"
 log="$WORK/launcher.log"
 VKPOST_GL_LIBRARY="$PRELOAD" VKPOST_CONFIG="$GRAY" timeout 120 sh "$LAUNCHER" "$APP" --frames 6 >"$log" 2>&1
@@ -429,6 +512,17 @@ if [ "$VULKAN_LAYER" = 1 ] \
     color_near "$(awk '/^pixel top/ { print $3 }' "$log")" "51,204,204" || problems+="top is $(awk '/^pixel top/ { print $3 }' "$log"), the LUT wasn't applied once; "
     color_near "$(awk '/^pixel bottom/ { print $3 }' "$log")" "204,204,51" || problems+="bottom is $(awk '/^pixel bottom/ { print $3 }' "$log"); "
     if [ -z "$problems" ]; then pass launcher-zink; else fail launcher-zink "$problems"; fi
+
+    # the same with an OpenGL ES context (EGL): the Vulkan layer applies the effects, once
+    log="$WORK/launcher-zink-es.log"
+    XDG_DATA_HOME="$WORK/data" LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink __GLX_VENDOR_LIBRARY_NAME=mesa \
+        VKPOST_GL_LIBRARY="$PRELOAD" VKPOST_CONFIG="effects=lut;lutFile=$LUT_CUBE" \
+        timeout 120 sh "$LAUNCHER" "$APP" --frames 6 --api egl --profile es >"$log" 2>&1
+    problems="$(check_run launcher-zink-es $? "$log")"
+    grep -q "Vulkan layer applies the effects" "$log" || problems+="the OpenGL library didn't leave Zink to the Vulkan layer; "
+    color_near "$(awk '/^pixel top/ { print $3 }' "$log")" "51,204,204" || problems+="top is $(awk '/^pixel top/ { print $3 }' "$log"), the LUT wasn't applied once; "
+    color_near "$(awk '/^pixel bottom/ { print $3 }' "$log")" "204,204,51" || problems+="bottom is $(awk '/^pixel bottom/ { print $3 }' "$log"); "
+    if [ -z "$problems" ]; then pass launcher-zink-es; else fail launcher-zink-es "$problems"; fi
 
     # only the OpenGL library (LD_PRELOAD without the launcher): it applies the effects on Zink itself
     log="$WORK/opengl-on-zink.log"
@@ -542,26 +636,36 @@ if [ -n "${RESHADE_SHADERS:-}" ]; then
     for collection in "${collections[@]}"; do
         search_paths+="${search_paths:+:}$collection/**"
     done
-    for collection in "${collections[@]}"; do
-        echo "== ReShade shaders from $collection"
-        while IFS= read -r fx; do
-            name="reshade-$(basename "$collection")-$(basename "$fx" .fx)"
-            if grep -qx "$(basename "$fx")" "$SRC_DIR/tests/reshade-excluded.txt" 2>/dev/null; then
-                echo "SKIP  $name (excluded, see tests/reshade-excluded.txt)"
-                continue
-            fi
-            log="$WORK/$name.log"
-            VKPOST_CONFIG="effects=shader;shader=$fx;reshadeTexturePath=$search_paths;reshadeIncludePath=$search_paths" \
-                LD_PRELOAD="$PRELOAD" timeout 120 "$APP" --frames 3 --debug >"$log" 2>&1
-            code=$?
-            expected=""
-            if grep -qx "$(basename "$fx")" "$SRC_DIR/tests/reshade-expected-skips.txt" 2>/dev/null; then
-                # shaders that are invalid or use features vkPost doesn't support yet must be skipped cleanly
-                expected="could not be loaded"
-            fi
-            problems="$(check_run "$name" $code "$log" "$expected")"
-            if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
-        done < <(find "$collection" -name '*.fx' | sort)
+    # each shader in desktop OpenGL and in OpenGL ES; tests/reshade-expected-skips-es.txt lists the ones that need
+    # what GLSL ES doesn't have (reading and writing an RGBA8 storage in one pass)
+    for api in gl es; do
+        app_options=()
+        skips=("$SRC_DIR/tests/reshade-expected-skips.txt")
+        if [ "$api" = es ]; then
+            app_options=(--api egl --profile es)
+            skips+=("$SRC_DIR/tests/reshade-expected-skips-es.txt")
+        fi
+        for collection in "${collections[@]}"; do
+            echo "== ReShade shaders from $collection ($api)"
+            while IFS= read -r fx; do
+                name="reshade-$api-$(basename "$collection")-$(basename "$fx" .fx)"
+                if grep -qx "$(basename "$fx")" "$SRC_DIR/tests/reshade-excluded.txt" 2>/dev/null; then
+                    echo "SKIP  $name (excluded, see tests/reshade-excluded.txt)"
+                    continue
+                fi
+                log="$WORK/$name.log"
+                VKPOST_CONFIG="effects=shader;shader=$fx;reshadeTexturePath=$search_paths;reshadeIncludePath=$search_paths" \
+                    LD_PRELOAD="$PRELOAD" timeout 120 "$APP" --frames 3 --debug "${app_options[@]}" >"$log" 2>&1
+                code=$?
+                expected=""
+                if cat "${skips[@]}" 2>/dev/null | grep -qx "$(basename "$fx")"; then
+                    # shaders that are invalid or use features vkPost doesn't support yet must be skipped cleanly
+                    expected="could not be loaded"
+                fi
+                problems="$(check_run "$name" $code "$log" "$expected")"
+                if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
+            done < <(find "$collection" -name '*.fx' | sort)
+        done
     done
 fi
 

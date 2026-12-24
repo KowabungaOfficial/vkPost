@@ -40,7 +40,8 @@ inline void increase_indentation_level(std::string &block)
 class codegen_glsl : public codegen
 {
 public:
-	codegen_glsl(bool vulkan_semantics, bool debug_info, bool uniforms_to_spec_constants, bool enable_16bit_types, bool flip_vert_y) :
+	codegen_glsl(bool vulkan_semantics, bool debug_info, bool uniforms_to_spec_constants, bool enable_16bit_types, bool flip_vert_y, bool textures_1d_as_2d = false) :
+		_textures_1d_as_2d(textures_1d_as_2d),
 		_debug_info(debug_info),
 		_vulkan_semantics(vulkan_semantics),
 		_uniforms_to_spec_constants(uniforms_to_spec_constants),
@@ -53,6 +54,15 @@ public:
 	}
 
 protected:
+	// vkPost: OpenGL ES has no 1D textures, so with this they are 2D textures one texel high (samplers, images and the
+	// coordinates of the 1D intrinsics; the runtime creates the textures that way)
+	bool _textures_1d_as_2d = false;
+	std::string coord_1d(const std::string &x) const { return _textures_1d_as_2d ? "vec2(" + x + ", 0.5)" : x; }
+	std::string deriv_1d(const std::string &d) const { return _textures_1d_as_2d ? "vec2(" + d + ", 0.0)" : d; }
+	std::string texel_1d(const std::string &i) const { return _textures_1d_as_2d ? "ivec2(" + i + ", 0)" : i; }
+	std::string texel_of(const expression &image, const std::string &coords) const { return image.type.texture_dimension() == 1 ? texel_1d(coords) : coords; }
+	const char *size_1d() const { return _textures_1d_as_2d ? ".x" : ""; }
+
 	enum class naming
 	{
 		// After escaping, name should already be unique, so no additional steps are taken
@@ -342,7 +352,7 @@ protected:
 			if (!type.is_floating_point())
 				s += type.is_signed() ? 'i' : 'u';
 			s += "sampler";
-			s += to_digit(type.texture_dimension());
+			s += to_digit(_textures_1d_as_2d && type.texture_dimension() == 1 ? 2u : type.texture_dimension());
 			s += 'D';
 			break;
 		case type::t_storage1d_int:
@@ -359,7 +369,7 @@ protected:
 			if (!type.is_floating_point())
 				s += type.is_signed() ? 'i' : 'u';
 			s += "image";
-			s += to_digit(type.texture_dimension());
+			s += to_digit(_textures_1d_as_2d && type.texture_dimension() == 1 ? 2u : type.texture_dimension());
 			s += 'D';
 			break;
 		default:
@@ -1075,7 +1085,9 @@ protected:
 							cast_type.array_length = 0;
 							if (register_count > 1)
 								cast_type.rows = cast_type.cols = 1;
-							const bool cast = cast_type.base != register_type.base;
+							// vkPost: built-in inputs are converted to the declared type too (gl_VertexID is an int, which GLSL ES doesn't
+							// turn into the usual uint implicitly, and no GLSL turns gl_GlobalInvocationID into an ivec3)
+							const bool cast = cast_type.base != register_type.base || (in && !builtin.empty());
 							if (!in)
 								cast_type.base = register_type.base;
 
@@ -1241,6 +1253,18 @@ protected:
 					expr_code += '[' + std::to_string(op.index) + ']';
 				break;
 			case expression::operation::op_swizzle:
+				// vkPost: GLSL ES has no swizzles of scalars (desktop GLSL since 4.20), so a scalar repeated into a vector
+				// ("x.xxxx") becomes a constructor, and a single component of it the scalar itself
+				if (op.from.is_scalar() && !op.from.is_array())
+				{
+					if (op.to.rows > 1)
+					{
+						type.clear();
+						write_type<false, false>(type, op.to);
+						expr_code = type + '(' + expr_code + ')';
+					}
+					break;
+				}
 				expr_code += '.';
 				for (int i = 0; i < 4 && op.swizzle[i] >= 0; ++i)
 					expr_code += "xyzw"[op.swizzle[i]];
@@ -1350,6 +1374,9 @@ protected:
 				code += '[' + std::to_string(op.index) + ']';
 				break;
 			case expression::operation::op_swizzle:
+				// vkPost: no swizzles of scalars in GLSL ES, ".x" of a scalar is the scalar
+				if (op.from.is_scalar() && !op.from.is_array())
+					break;
 				code += '.';
 				for (int i = 0; i < 4 && op.swizzle[i] >= 0; ++i)
 					code += "xyzw"[op.swizzle[i]];
@@ -1776,7 +1803,7 @@ protected:
 		{
 			_uses_control_flow_attributes = true;
 
-			code += "#if GL_EXT_control_flow_attributes\n\t[[";
+			code += "#ifdef GL_EXT_control_flow_attributes\n\t[[";
 			if ((flags & 0x1) == 0x1)
 				code += "flatten";
 			if ((flags & 0x3) == 0x3)
@@ -1862,7 +1889,7 @@ protected:
 		{
 			_uses_control_flow_attributes = true;
 
-			attributes += "#if GL_EXT_control_flow_attributes\n\t[[";
+			attributes += "#ifdef GL_EXT_control_flow_attributes\n\t[[";
 			if ((flags & 0x1) == 0x1)
 				attributes += "unroll";
 			if ((flags & 0x3) == 0x3)
@@ -2149,9 +2176,9 @@ protected:
 };
 
 #ifndef RESHADEFX_CODEGEN_GLSL_INLINE
-void reshadefx::parser::set_codegen_glsl(bool vulkan_semantics, bool debug_info, bool uniforms_to_spec_constants, bool enable_16bit_types, bool flip_vert_y)
+void reshadefx::parser::set_codegen_glsl(bool vulkan_semantics, bool debug_info, bool uniforms_to_spec_constants, bool enable_16bit_types, bool flip_vert_y, bool textures_1d_as_2d)
 {
 	delete _codegen;
-	_codegen = new codegen_glsl(vulkan_semantics, debug_info, uniforms_to_spec_constants, enable_16bit_types, flip_vert_y);
+	_codegen = new codegen_glsl(vulkan_semantics, debug_info, uniforms_to_spec_constants, enable_16bit_types, flip_vert_y, textures_1d_as_2d);
 }
 #endif

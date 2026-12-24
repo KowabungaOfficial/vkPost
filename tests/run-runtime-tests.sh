@@ -417,7 +417,8 @@ FX
         "uniforms|Uniform@$SHADERS/Compute.fx;FillColor=0,0,1|blue" "generated-mipmaps|Mips@$SHADERS/Compute.fx|green" \
         "runs-once|$SHADERS/Once.fx|green" "keep-discarded|Discard@$SHADERS/Keep.fx|half" \
         "keep-blended|Blend@$SHADERS/Keep.fx|yellow" "keep-three-writes|Three@$SHADERS/Keep.fx|half" \
-        "storage-r8|Narrow@$SHADERS/Compute.fx|red" "windows-include-paths|$SHADERS/WindowsPaths.fx|blue"; do
+        "storage-r8|Narrow@$SHADERS/Compute.fx|red" "windows-include-paths|$SHADERS/WindowsPaths.fx|blue" \
+        "1d-textures|$SHADERS/Texture1D.fx|green" "signed-thread-id|SignedId@$SHADERS/Compute.fx|blue"; do
         IFS='|' read -r label settings expected <<<"$variant"
         log="$WORK/compute-$label.log"
         VKPOST_CONFIG="effects=fx;fx=$settings" VKPOST_CONFIG_FILE="" \

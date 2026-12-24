@@ -1,5 +1,6 @@
 ReShade FX 6.9.1 (564c6c1)
-effect_codegen_glsl.cpp (the GLSL code generator, used by the OpenGL version) is unchanged.
+effect_codegen_glsl.cpp is the GLSL code generator of the OpenGL version; its local changes, for GLSL ES (OpenGL ES games) and
+desktop GLSL alike, are listed below.
 SPIR-V headers: KhronosGroup/SPIRV-Headers vulkan-sdk-1.4.370.0 (spirv.hpp, GLSL.std.450.h)
 
 Local change: effect_codegen_spirv.cpp finalize_code() returns one module with all entry points and the
@@ -38,3 +39,19 @@ Local change: effect_preprocessor.cpp, expand_macro() and evaluate_identifier_as
 while it exists: an empty macro expansion at the end of the input ("#define F(x) x" / "F()" followed by a NUL character) is
 popped at once by consume(), and the index then pointed past the end of the stack, so the macro name went into a destroyed
 set (memory leak and undefined behavior, found by fuzzing; in 6.8 too).
+
+Local change: effect_codegen_glsl.cpp, built-in inputs (gl_VertexID, gl_GlobalInvocationID and so on) are converted to the
+declared type: "uint id = gl_VertexID;" needs an implicit int to uint conversion GLSL ES doesn't have, and no GLSL converts
+gl_GlobalInvocationID (a uvec3) to the ivec3 of "int3 id : SV_DispatchThreadID", which failed to compile in desktop OpenGL too.
+
+Local change: effect_codegen_glsl.cpp and effect_symbol_table_intrinsics.inl, no swizzles of scalars ("x.xxxx", "(1.0).xxxx",
+which GLSL ES doesn't have and desktop GLSL only since 4.20): a constructor repeats the scalar ("bvec4(x)", "vec4(1.0)"),
+and ".x" of a scalar is the scalar.
+
+Local change: effect_codegen_glsl.cpp, "#ifdef GL_EXT_control_flow_attributes" instead of "#if": an undefined macro in #if
+is an error in GLSL ES.
+
+Local change: effect_codegen_glsl.cpp, effect_parser.hpp and effect_symbol_table_intrinsics.inl, set_codegen_glsl() takes
+textures_1d_as_2d: 1D samplers and images become 2D ones and the coordinates of the 1D intrinsics (tex1D, tex1Dlod,
+tex1Dgrad, tex1Dfetch, tex1Dstore, tex1Dsize and the image atomics on 1D storages) get a second one, for OpenGL ES, which
+has no 1D textures (the runtime creates them as 2D textures one texel high).

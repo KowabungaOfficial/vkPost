@@ -137,3 +137,11 @@ technique Narrow
     pass { ComputeShader = NarrowCS<8, 8>; DispatchSizeX = 1; DispatchSizeY = 1; }
     pass { VertexShader = VS; PixelShader = NarrowPS; }
 }
+
+// SignedId: the dispatch thread ID declared as int3 (GLSL's gl_GlobalInvocationID is a uvec3), blue if stored
+void SignedIdCS(int3 id : SV_DispatchThreadID) { tex2Dstore(stStore, id.xy, float4(0.0, 0.0, 1.0, 1.0)); }
+technique SignedId
+{
+    pass { ComputeShader = SignedIdCS<8, 8>; DispatchSizeX = 8; DispatchSizeY = 8; }
+    pass { VertexShader = VS; PixelShader = StorePS; }
+}

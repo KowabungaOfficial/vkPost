@@ -100,6 +100,8 @@ namespace vkPost::gl
     constexpr GLenum GL_UNSIGNED_INT_24_8 = 0x84FA;
     constexpr GLenum GL_UNSIGNED_INT_2_10_10_10_REV = 0x8368;
     constexpr GLenum GL_RGBA8 = 0x8058;
+    constexpr GLenum GL_RGB8 = 0x8051;
+    constexpr GLenum GL_RGB565 = 0x8D62;
     constexpr GLenum GL_SRGB8_ALPHA8 = 0x8C43;
     constexpr GLenum GL_R8 = 0x8229;
     constexpr GLenum GL_RG8 = 0x822B;
@@ -160,6 +162,25 @@ namespace vkPost::gl
     constexpr GLenum GL_ELEMENT_ARRAY_BUFFER = 0x8893;
     constexpr GLenum GL_UNIFORM_BUFFER = 0x8A11;
     constexpr GLenum GL_TIMESTAMP              = 0x8E28;
+    // depth capture
+    constexpr GLenum GL_DEPTH_ATTACHMENT = 0x8D00;
+    constexpr GLenum GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE = 0x8CD0;
+    constexpr GLenum GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME = 0x8CD1;
+    constexpr GLenum GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL = 0x8CD2;
+    constexpr GLenum GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE = 0x8216;
+    constexpr GLenum GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE = 0x8217;
+    constexpr GLenum GL_RENDERBUFFER_WIDTH = 0x8D42;
+    constexpr GLenum GL_RENDERBUFFER_HEIGHT = 0x8D43;
+    constexpr GLenum GL_RENDERBUFFER_SAMPLES = 0x8CAB;
+    constexpr GLenum GL_TEXTURE_WIDTH = 0x1000;
+    constexpr GLenum GL_TEXTURE_HEIGHT = 0x1001;
+    constexpr GLenum GL_TEXTURE_SAMPLES = 0x9106;
+    constexpr GLenum GL_TEXTURE = 0x1702;
+    constexpr GLenum GL_DEPTH_COMPONENT16 = 0x81A5;
+    constexpr GLenum GL_DEPTH_COMPONENT24 = 0x81A6;
+    constexpr GLenum GL_DEPTH_COMPONENT32 = 0x81A7;
+    constexpr GLenum GL_DEPTH_COMPONENT32F = 0x8CAC;
+    constexpr GLenum GL_DEPTH32F_STENCIL8 = 0x8CAD;
     constexpr GLenum GL_QUERY_RESULT           = 0x8866;
     constexpr GLenum GL_QUERY_RESULT_AVAILABLE = 0x8867;
     constexpr GLenum GL_PIXEL_PACK_BUFFER = 0x88EB;
@@ -372,8 +393,10 @@ namespace vkPost::gl
     X(void, FramebufferTexture2D, (GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level)) \
     X(void, FramebufferRenderbuffer, (GLenum target, GLenum attachment, GLenum renderbuffertarget, GLuint renderbuffer)) \
     X(GLenum, CheckFramebufferStatus, (GLenum target)) \
+    X(GLboolean, IsFramebuffer, (GLuint framebuffer)) \
     X(void, BlitFramebuffer, (GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1, GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1, GLbitfield mask, GLenum filter)) \
     X(void, GetFramebufferAttachmentParameteriv, (GLenum target, GLenum attachment, GLenum pname, GLint* params)) \
+    X(void, GetRenderbufferParameteriv, (GLenum target, GLenum pname, GLint* params)) \
     X(void, GenRenderbuffers, (GLsizei n, GLuint* renderbuffers)) \
     X(void, DeleteRenderbuffers, (GLsizei n, const GLuint* renderbuffers)) \
     X(void, BindRenderbuffer, (GLenum target, GLuint renderbuffer)) \
@@ -399,7 +422,7 @@ namespace vkPost::gl
     X(void, GenQueries, (GLsizei n, GLuint* ids)) \
     X(void, DeleteQueries, (GLsizei n, const GLuint* ids)) \
     X(void, QueryCounter, (GLuint id, GLenum target)) \
-    X(void, GetQueryObjectiv, (GLuint id, GLenum pname, GLint* params)) \
+    X(void, GetQueryObjectuiv, (GLuint id, GLenum pname, GLuint* params)) \
     X(void, GetQueryObjectui64v, (GLuint id, GLenum pname, GLuint64* params)) \
     X(void, DeleteBuffers, (GLsizei n, const GLuint* buffers)) \
     X(void, BindBuffer, (GLenum target, GLuint buffer)) \
@@ -444,10 +467,15 @@ namespace vkPost::gl
 
         // optional (OpenGL 4.5 or GL_ARB_clip_control)
         void (*ClipControl)(GLenum origin, GLenum depth) = nullptr;
+        // optional (OpenGL 4.5 or GL_ARB_direct_state_access): the size of a texture of any kind, without binding it
+        void (*GetTextureLevelParameteriv)(GLuint texture, GLint level, GLenum pname, GLint* params) = nullptr;
 
         using GetProcAddress = void* (*) (const char* name);
 
         // loads all functions, false (with the missing one in missing) if one isn't there
-        bool load(GetProcAddress getProcAddress, const char** missing);
+        // es: an OpenGL ES context, where some functions are optional (see optionalOnEs)
+        bool load(GetProcAddress getProcAddress, const char** missing, bool es = false);
     };
+    // glDrawBuffer, or the same with glDrawBuffers where it doesn't exist (OpenGL ES)
+    void drawBuffer(const Functions& gl, GLenum buffer);
 } // namespace vkPost::gl

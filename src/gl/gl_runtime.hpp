@@ -16,6 +16,10 @@ namespace vkPost::gl
     // forgets a context the application destroyed (its objects went with it)
     void contextDestroyed(void* context);
 
+    // the application bound a framebuffer object for drawing (glBindFramebuffer): candidates for the depth buffer of the
+    // frame, see depthCapture; per thread, the thread that also swaps
+    void framebufferBound(uint32_t framebuffer);
+
     // the Wayland display of an EGL application, for the keys
     void useWaylandDisplay(wl_display* display);
 
