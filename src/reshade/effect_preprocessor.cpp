@@ -236,6 +236,8 @@ void reshadefx::preprocessor::push(std::string input, const std::string &name)
 	// Inherit hidden macros from parent
 	if (!_input_stack.empty())
 		level.hidden_macros = _input_stack.back().hidden_macros;
+	else if (name.empty()) // vkPost: a macro expansion after the end of the input inherits from the level that ended
+		level.hidden_macros = _end_hidden_macros;
 
 	_input_stack.push_back(std::move(level));
 	_next_input_index = _input_stack.size() - 1;
@@ -301,6 +303,10 @@ void reshadefx::preprocessor::consume()
 		if (_next_input_index == 0)
 		{
 			// End of input has been reached, so cannot pop further and this is the last token
+			// vkPost: the level that goes is the current token's (everything above it was cleared out), and the macros it
+			// hides still apply to that token and to what it expands to; without them a macro at the very end of the
+			// input that expands to itself ("#define x ) x", "x" before a NUL character) expanded forever
+			_end_hidden_macros = std::move(_input_stack.back().hidden_macros);
 			_input_stack.pop_back();
 			return;
 		}
@@ -1162,6 +1168,27 @@ bool reshadefx::preprocessor::evaluate_expression()
 	stack[stack_index - 2] = stack[stack_index - 2] op stack[stack_index - 1]; \
 	stack_index--; \
 	}
+// vkPost: + - * and shifts wrap around like two's complement (computed unsigned, the conversion back is modular in C++20),
+// shift counts are taken modulo 32, instead of signed overflow and oversized shifts (undefined behavior), e.g. in
+// "#if 2147483647 * 50902" (found by fuzzing)
+#define IMPLEMENT_PP_WRAPPING_BINARY_OPERATION(op) { \
+	if (stack_index < 2) \
+	{ \
+		error(_token.location, "invalid expression"); \
+		return false; \
+	} \
+	stack[stack_index - 2] = static_cast<int>(static_cast<unsigned int>(stack[stack_index - 2]) op static_cast<unsigned int>(stack[stack_index - 1])); \
+	stack_index--; \
+	}
+#define IMPLEMENT_PP_SHIFT_OPERATION(op, operand_type) { \
+	if (stack_index < 2) \
+	{ \
+		error(_token.location, "invalid expression"); \
+		return false; \
+	} \
+	stack[stack_index - 2] = static_cast<int>(static_cast<operand_type>(stack[stack_index - 2]) op (static_cast<unsigned int>(stack[stack_index - 1]) & 31u)); \
+	stack_index--; \
+	}
 
 	// Evaluate reverse polish notation output
 	for (rpn_token *token = rpn; rpn_index--; token++)
@@ -1208,19 +1235,19 @@ bool reshadefx::preprocessor::evaluate_expression()
 			IMPLEMENT_PP_BINARY_OPERATION(>=);
 			break;
 		case op_leftshift:
-			IMPLEMENT_PP_BINARY_OPERATION(<<);
+			IMPLEMENT_PP_SHIFT_OPERATION(<<, unsigned int);
 			break;
 		case op_rightshift:
-			IMPLEMENT_PP_BINARY_OPERATION(>>);
+			IMPLEMENT_PP_SHIFT_OPERATION(>>, int);
 			break;
 		case op_add:
-			IMPLEMENT_PP_BINARY_OPERATION(+);
+			IMPLEMENT_PP_WRAPPING_BINARY_OPERATION(+);
 			break;
 		case op_subtract:
-			IMPLEMENT_PP_BINARY_OPERATION(-);
+			IMPLEMENT_PP_WRAPPING_BINARY_OPERATION(-);
 			break;
 		case op_multiply:
-			IMPLEMENT_PP_BINARY_OPERATION(*);
+			IMPLEMENT_PP_WRAPPING_BINARY_OPERATION(*);
 			break;
 		case op_divide:
 			if (stack_index >= 2 && stack[stack_index - 1] == 0)
@@ -1232,7 +1259,7 @@ bool reshadefx::preprocessor::evaluate_expression()
 			if (stack_index >= 2 && stack[stack_index - 1] == -1)
 			{
 				stack_index--;
-				IMPLEMENT_PP_UNARY_OPERATION(-);
+				stack[stack_index - 1] = static_cast<int>(0u - static_cast<unsigned int>(stack[stack_index - 1])); // vkPost: INT_MIN
 				break;
 			}
 			IMPLEMENT_PP_BINARY_OPERATION(/);
@@ -1256,7 +1283,13 @@ bool reshadefx::preprocessor::evaluate_expression()
 			IMPLEMENT_PP_UNARY_OPERATION(+);
 			break;
 		case op_negate:
-			IMPLEMENT_PP_UNARY_OPERATION(-);
+			// vkPost: -INT_MIN wraps around to INT_MIN instead of overflowing
+			if (stack_index < 1)
+			{
+				error(_token.location, "invalid expression");
+				return false;
+			}
+			stack[stack_index - 1] = static_cast<int>(0u - static_cast<unsigned int>(stack[stack_index - 1]));
 			break;
 		case op_not:
 			IMPLEMENT_PP_UNARY_OPERATION(!);
@@ -1320,9 +1353,10 @@ bool reshadefx::preprocessor::evaluate_identifier_as_macro()
 	if (macro_it == _macros.end())
 		return false;
 
-	if (_current_input_index < _input_stack.size()) // vkPost: the current level can be gone at the end of the input
 	{
-		const std::unordered_set<std::string> &hidden_macros = _input_stack[_current_input_index].hidden_macros;
+		// vkPost: at the end of the input the current level is gone, its hidden macros are kept for the last token
+		const std::unordered_set<std::string> &hidden_macros =
+			_current_input_index < _input_stack.size() ? _input_stack[_current_input_index].hidden_macros : _end_hidden_macros;
 		if (hidden_macros.find(_token.literal_as_string) != hidden_macros.end())
 			return false;
 	}

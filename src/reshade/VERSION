@@ -55,3 +55,13 @@ Local change: effect_codegen_glsl.cpp, effect_parser.hpp and effect_symbol_table
 textures_1d_as_2d: 1D samplers and images become 2D ones and the coordinates of the 1D intrinsics (tex1D, tex1Dlod,
 tex1Dgrad, tex1Dfetch, tex1Dstore, tex1Dsize and the image atomics on 1D storages) get a second one, for OpenGL ES, which
 has no 1D textures (the runtime creates them as 2D textures one texel high).
+
+Local change: effect_preprocessor.cpp, the macros the last token's input level hides still apply after consume() popped that
+level at the end of the input (kept in _end_hidden_macros, inherited by expansions pushed then): a macro at the very end of
+the input that expands to itself ("#define x ) x" / "x" followed by a NUL character) or to a macro that expands back to
+it expanded forever (found by fuzzing; in 6.8 too, where the hidden macros weren't looked at once the stack was empty).
+
+Local change: effect_preprocessor.cpp, #if arithmetic: + - * and unary minus wrap around like two's complement and shift
+counts are taken modulo 32, instead of signed overflow and oversized shifts ("#if 2147483647 * 50902", found by fuzzing).
+effect_expression.cpp, constant folding: shift counts modulo 32 (as in HLSL), and negating INT_MIN (also INT_MIN / -1)
+gives INT_MIN without overflow.

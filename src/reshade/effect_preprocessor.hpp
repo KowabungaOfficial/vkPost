@@ -148,6 +148,7 @@ namespace reshadefx
 
 		unsigned short _recursion_count = 0;
 		std::unordered_set<std::string> _used_macros;
+		std::unordered_set<std::string> _end_hidden_macros; // vkPost: of the last token's level, after the end of the input
 		std::unordered_map<std::string, macro> _macros;
 
 		std::vector<if_level> _if_stack;
