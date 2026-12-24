@@ -24,6 +24,12 @@ Copyright: 2013-2020 The Khronos Group Inc.
 License: MIT
  The OpenGL types and enum values are from Khronos' glcorearb.h.
 
+Files: src/shader/cas.frag.glsl src/shader/rcas.frag.glsl
+Copyright: 2017-2021 Advanced Micro Devices, Inc.
+           2025 KowabungaOfficial
+License: MIT
+ CAS and RCAS are based on AMD FidelityFX CAS and FidelityFX Super Resolution 1.
+
 Files: src/font8x8.hpp
 Copyright: Daniel Hepper, Marcel Sondaar, IBM
 License: public-domain

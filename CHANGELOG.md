@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 ### New
 - ReShade presets: an effect set to a `ReShadePreset.ini` (or any preset ReShade saved, also from ReShade 3) runs the preset's techniques that are on, in its order, with its settings and preprocessor definitions; saving the preset reloads it

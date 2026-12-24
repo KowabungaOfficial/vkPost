@@ -1,3 +1,11 @@
+vkpost (0.9.0-1) unstable; urgency=medium
+
+  * ReShade compute shaders, OpenGL ES games, depth in OpenGL games, HDR for the
+    built-in effects, control from outside the game and shader downloads, see
+    CHANGELOG.md.
+
+ -- Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com>  Thu, 24 Dec 2026 04:00:00 -0600
+
 vkpost (0.8.0-1) unstable; urgency=medium
 
   * OpenGL games and the vkpost launcher for every game, see CHANGELOG.md.

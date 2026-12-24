@@ -93,14 +93,14 @@ The `vkpost` package installs the default config to `/etc/vkPost.conf`, with `re
 #### Pacman from binary
 64bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.8.0/vkpost-0.8.0-1-x86_64.pkg.tar.zst
-sudo pacman -U vkpost-0.8.0-1-x86_64.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.9.0/vkpost-0.9.0-1-x86_64.pkg.tar.zst
+sudo pacman -U vkpost-0.9.0-1-x86_64.pkg.tar.zst
 ```
 
 32bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.8.0/lib32-vkpost-0.8.0-1-x86_64.pkg.tar.zst
-sudo pacman -U lib32-vkpost-0.8.0-1-x86_64.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.9.0/lib32-vkpost-0.9.0-1-x86_64.pkg.tar.zst
+sudo pacman -U lib32-vkpost-0.9.0-1-x86_64.pkg.tar.zst
 ```
 
 Like the AUR package, these install the default config to `/etc/vkPost.conf`.
@@ -172,7 +172,7 @@ To remove it: `flatpak uninstall --user org.freedesktop.Platform.VulkanLayer.vkP
 Use the [installer](#-steam-deck-and-other-distros) or build it [from source](#-building-from-source-and-debugging). Packagers for other distributions are very welcome.
 
 ### Checking Downloads
-Every release (from the one after 0.8.0 on) has a `SHA256SUMS` file, and every file of a release has a signed record from GitHub that it was built by this repository's release workflow from the release's commit. To check a download, put it in a folder with `SHA256SUMS` and run:
+Every release (from 0.9.0 on) has a `SHA256SUMS` file, and every file of a release has a signed record from GitHub that it was built by this repository's release workflow from the release's commit. To check a download, put it in a folder with `SHA256SUMS` and run:
 ```ini
 sha256sum -c SHA256SUMS --ignore-missing
 ```

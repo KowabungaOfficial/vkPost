@@ -1,6 +1,6 @@
 project('vkPost', ['c', 'cpp'],
     default_options: ['c_std=c11', 'cpp_std=c++20', 'b_ndebug=if-release'],
-    version: '0.8.0',
+    version: '0.9.0',
     license: 'Zlib'
 )
 
