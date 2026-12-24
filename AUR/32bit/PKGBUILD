@@ -18,7 +18,8 @@ optdepends=('reshade-shaders-git: collection of shaders to use with vkPost'
             'lib32-wayland: key bindings in native Wayland games'
             'lib32-libxkbcommon: key bindings in native Wayland games'
             'vkpost: default config at /etc/vkPost.conf and the vkpost launcher')
-source=("${url}/releases/download/v${pkgver}/vkPost-${pkgver}.tar.gz")
+# GitHub's source archive of the release's tag ("Source code (tar.gz)" on the release page)
+source=("vkPost-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
 # updated with updpkgsums when releasing, the release workflow does it automatically
 b2sums=('SKIP')
 
