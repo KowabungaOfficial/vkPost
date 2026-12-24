@@ -55,8 +55,21 @@ namespace vkPost
         // a child the game forked has a copy of this, and its exit must not take the game's folder away
         if (!m_folder.empty() && getpid() == m_pid)
         {
-            std::error_code error;
-            std::filesystem::remove_all(m_folder, error);
+            // renamed first to a name nobody sends commands to: a command written while the folder is being removed
+            // would make it fail (a folder that isn't empty); what's left is removed by the next one to look for stale
+            // folders, the lock being free then
+            const std::filesystem::path folder(m_folder);
+            const std::filesystem::path gone = folder.parent_path() / (".gone-" + folder.filename().string());
+            std::error_code             error;
+            std::filesystem::rename(folder, gone, error);
+            const std::filesystem::path removing = error ? folder : gone;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                error.clear();
+                std::filesystem::remove_all(removing, error);
+                if (!error)
+                    break;
+            }
         }
         if (m_lockFd >= 0)
             close(m_lockFd);
@@ -88,8 +101,9 @@ namespace vkPost
                 stale = !ageError && age > std::chrono::minutes(1) &&
                         (!std::filesystem::exists(entry.path() / "lock", error) || lockFree(entry.path() / "lock"));
             }
-            else if (name.front() != '.')
+            else if (name.front() != '.' || name.rfind(".gone-", 0) == 0)
             {
+                // a game's folder, or one a game that ended couldn't remove
                 stale = lockFree(entry.path() / "lock");
             }
             if (stale)

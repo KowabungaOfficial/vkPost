@@ -173,10 +173,10 @@ odd_files() {
         for folder in "$CONTROL"/*/commands; do
             [ -d "$folder" ] || continue
             n=$((n + 1))
-            head -c 10000 /dev/urandom >"$folder/.big" && mv -f "$folder/.big" "$folder/1-big-$n"     # too big: skipped
-            head -c 200 /dev/urandom >"$folder/.bin" && mv -f "$folder/.bin" "$folder/2-binary-$n"   # garbage
-            : >"$folder/3-empty-$n"
-            mkdir -p "$folder/4-directory-$n" 2>/dev/null
+            { head -c 10000 /dev/urandom >"$folder/.big" && mv -f "$folder/.big" "$folder/1-big-$n"; } 2>/dev/null   # too big: skipped
+            { head -c 200 /dev/urandom >"$folder/.bin" && mv -f "$folder/.bin" "$folder/2-binary-$n"; } 2>/dev/null # garbage
+            : 2>/dev/null >"$folder/3-empty-$n"
+            mkdir "$folder/4-directory-$n" 2>/dev/null # not -p: that would make the folder again once the game removed it
             mkfifo "$folder/5-fifo-$n" 2>/dev/null                                                   # must not block
             ln -sf /dev/zero "$folder/6-zero-$n" 2>/dev/null                                         # nor this
             ln -sf /etc/passwd "$folder/7-link-$n" 2>/dev/null

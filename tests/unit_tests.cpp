@@ -627,6 +627,18 @@ namespace
         close(held);
         for (const char* name : {"/.new-1-vulkan-000001", "/.new-2-vulkan-000002", "/.new-5-vulkan-000005"})
             fs::remove_all(root + name);
+        // what a game that ended couldn't remove: gone when its lock is free
+        fs::create_directories(root + "/.gone-6-vulkan-000006/commands");
+        std::ofstream(root + "/.gone-6-vulkan-000006/lock");
+        fs::create_directories(root + "/.gone-7-vulkan-000007");
+        const int gone = open((root + "/.gone-7-vulkan-000007/lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        CHECK(gone >= 0 && flock(gone, LOCK_EX | LOCK_NB) == 0);
+        RemoteControl::removeStale(root);
+        CHECK(!fs::exists(root + "/.gone-6-vulkan-000006"));
+        CHECK(fs::exists(root + "/.gone-7-vulkan-000007")); // still being removed by its game
+        close(gone);
+        RemoteControl::removeStale(root);
+        CHECK(!fs::exists(root + "/.gone-7-vulkan-000007"));
 
         // games starting at the same moment: each keeps its folder (another one's look for stale folders used to take
         // a folder that didn't have its lock yet)
