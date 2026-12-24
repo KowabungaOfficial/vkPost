@@ -1,0 +1,12 @@
+# Pull requests for new versions of the GitHub Actions the workflows use, once a week, all in one pull request.
+# What vkPost bundles (ReShade, stb, the SPIR-V and Vulkan headers) and the shader collections the tests use are
+# checked by .github/workflows/updates.yml instead.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]

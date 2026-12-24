@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Releases and CI
+- Every release gets a `SHA256SUMS` file and a signed build provenance attestation from GitHub for each of its files, checked with `sha256sum -c SHA256SUMS --ignore-missing` or `gh attestation verify <file> --repo KowabungaOfficial/vkPost`
+- CI builds the Arch packages from every commit and installs them in a clean Arch container (64 and 32-bit); the release's AUR packages are only published when that passes
+- CI runs real Direct3D 9, 11 and 12 programs under Wine with DXVK and VKD3D-Proton, like Proton runs Windows games, with the layer and the launcher, a screenshot and the toggle key: `tests/run-dx-tests.sh`
+- CI runs the `vkpost` launcher in Steam's container runtime (Steam Linux Runtime 3.0 'sniper', which native Steam games and Proton use): `tests/run-steam-runtime-tests.sh`
+- Dependabot keeps the GitHub Actions up to date, and a weekly check (`.github/scripts/check-updates.sh`) keeps an issue open while ReShade, stb, the SPIR-V or Vulkan headers or the tested shader collections have newer versions upstream
+
+### Updated
+- stb_image_resize2 2.52 (it moved to its own repository, nothings/stb_image_resize)
+
 ## 0.8.0
 
 ### New

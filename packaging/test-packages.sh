@@ -3,7 +3,8 @@
 # loads the layer, 64 and 32-bit, with /etc/vkPost.conf as config, and that the vkpost launcher enables it and loads the OpenGL library. Runs as root, e.g.:
 #   docker run --rm -v "$PWD:/src:ro" -w /src fedora:latest packaging/test-packages.sh /src/packages
 # Fedora and openSUSE use the .rpm packages, Debian and Ubuntu the .deb packages (both architectures together,
-# in an i386 container only the i386 one). Mesa's lavapipe is the Vulkan driver (32-bit RADV on openSUSE).
+# in an i386 container only the i386 one), Arch the vkpost and lib32-vkpost packages (with [multilib] enabled).
+# Mesa's lavapipe is the Vulkan driver (32-bit RADV on openSUSE).
 set -uo pipefail
 
 PACKAGES="$(realpath "${1:?usage: $0 <folder with the packages>}")"
@@ -46,6 +47,17 @@ case " $ID ${ID_LIKE:-} " in
             libvulkan1 libvulkan1-32bit libvulkan_lvp libvulkan_radeon-32bit gcc gcc-32bit glibc-devel glibc-devel-32bit
         rpm -q vkpost vkpost-32bit
         CONFFILES="$(rpm -qc vkpost vkpost-32bit | sort -u)"
+        ARCHES="64 32"
+        ;;
+    *" arch "*)
+        grep -q '^\[multilib\]' /etc/pacman.conf || printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
+        pacman -Sy --noconfirm
+        pacman -U --noconfirm "$PACKAGES"/vkpost-[0-9]*-x86_64.pkg.tar.zst "$PACKAGES"/lib32-vkpost-[0-9]*-x86_64.pkg.tar.zst
+        pacman -S --noconfirm --needed vulkan-swrast lib32-vulkan-swrast vulkan-icd-loader lib32-vulkan-icd-loader \
+            gcc lib32-glibc lib32-gcc-libs
+        pacman -Q vkpost lib32-vkpost
+        # "Backup Files    : etc/vkPost.conf    UNMODIFIED"
+        CONFFILES="$(pacman -Qii vkpost | sed -n 's|^Backup Files *: *\([^ ]*\).*|/\1|p')"
         ARCHES="64 32"
         ;;
     *)

@@ -1,0 +1,46 @@
+name: Upstream updates
+
+# Once a week: are ReShade, stb, the SPIR-V headers, the Vulkan headers or the shader collections the tests use newer
+# upstream than what vkPost has? Keeps one open issue that lists what is out of date, and closes it when nothing is.
+on:
+  schedule:
+    - cron: '23 14 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    name: Check for upstream updates
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check
+        run: .github/scripts/check-updates.sh | tee updates.md
+
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: Upstream updates available
+        run: |
+          number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" \
+            --json number,title --jq ".[] | select(.title == \"$TITLE\") | .number" | head -n1)"
+          if [ -s updates.md ]; then
+            {
+              echo "Found by the weekly check (.github/scripts/check-updates.sh), $(date -u +%F):"
+              echo
+              cat updates.md
+              echo
+              echo "This issue is updated every week and closed when everything is up to date."
+            } > body.md
+            if [ -n "$number" ]; then
+              gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --body-file body.md
+            else
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file body.md
+            fi
+          elif [ -n "$number" ]; then
+            gh issue close "$number" --repo "$GITHUB_REPOSITORY" --comment "Everything is up to date again."
+          fi
