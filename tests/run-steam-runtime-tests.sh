@@ -62,7 +62,7 @@ run() {
     (cd "$WORK" && timeout 300 "$@") >"$WORK/$name.log" 2>&1
 }
 
-echo "== $(head -n1 "$RUNTIME/VERSIONS.txt" 2>/dev/null || basename "$RUNTIME")"
+echo "== $(grep -v -m1 '^#' "$RUNTIME/VERSIONS.txt" 2>/dev/null || basename "$RUNTIME")"
 
 # an OpenGL program started with the launcher: the OpenGL library is preloaded into it inside the container
 name=launcher-opengl

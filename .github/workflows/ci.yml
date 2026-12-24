@@ -428,6 +428,56 @@ jobs:
       - name: Test
         run: tests/run-steam-runtime-tests.sh "$HOME/runtime/SteamLinuxRuntime_sniper" build
 
+  dx-tests:
+    # Windows games the way Proton runs them: small Direct3D 9, 11 and 12 programs under Wine with DXVK and
+    # VKD3D-Proton on lavapipe, with vkPost's layer and launcher (tests/run-dx-tests.sh)
+    name: Direct3D 9, 11 and 12 (Wine, DXVK, VKD3D-Proton)
+    runs-on: ubuntu-26.04
+    env:
+      DXVK_VERSION: 3.2.1
+      DXVK_SHA256: 18798917339c189a6b310f7f72a52fb85bbffc3b2c947b7934b5d271e522405c
+      VKD3D_VERSION: '3.2'
+      VKD3D_SHA256: 48c7bec7ce0846d045d97998a66a9d1a34bc7643ef6dae75a3cb81e810d08d9b
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers \
+            libx11-dev libwayland-dev libxkbcommon-dev mesa-vulkan-drivers libvulkan1 \
+            xvfb x11-utils xdotool imagemagick python3-pil gcc-mingw-w64-x86-64 zstd curl \
+            wine $(apt-cache show wine64 >/dev/null 2>&1 && echo wine64)
+
+      - name: Build
+        run: |
+          meson setup build
+          ninja -C build
+
+      - name: Download DXVK and VKD3D-Proton
+        run: |
+          curl -fsSL --retry 3 -o /tmp/dxvk.tar.gz "https://github.com/doitsujin/dxvk/releases/download/v$DXVK_VERSION/dxvk-$DXVK_VERSION.tar.gz"
+          curl -fsSL --retry 3 -o /tmp/vkd3d.tar.zst "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v$VKD3D_VERSION/vkd3d-proton-$VKD3D_VERSION.tar.zst"
+          printf '%s  %s\n' "$DXVK_SHA256" /tmp/dxvk.tar.gz "$VKD3D_SHA256" /tmp/vkd3d.tar.zst | sha256sum -c
+          mkdir -p /tmp/dx
+          tar -xzf /tmp/dxvk.tar.gz -C /tmp/dx
+          tar --zstd -xf /tmp/vkd3d.tar.zst -C /tmp/dx
+
+      - name: Test
+        run: |
+          WINE="$(command -v /usr/lib/wine/wine64 || command -v wine64 || command -v wine)"
+          WINE="$WINE" DXVK_DIR="/tmp/dx/dxvk-$DXVK_VERSION" VKD3D_DIR="/tmp/dx/vkd3d-proton-$VKD3D_VERSION" \
+            tests/run-dx-tests.sh build
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: dx-test-logs
+          path: /tmp/vkpost-dx-tests-*/
+          if-no-files-found: ignore
+
   distro-packages-release:
     name: Attach the Fedora and Debian packages to the release
     needs: [distro-packages-test]
