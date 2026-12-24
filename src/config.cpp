@@ -69,6 +69,16 @@ namespace vkPost
 
     Config::Config(const Config& other) = default;
 
+    std::string userDataDirectory()
+    {
+        return getXdgDirectory("XDG_DATA_HOME", ".local/share");
+    }
+
+    std::string userCacheDirectory()
+    {
+        return getXdgDirectory("XDG_CACHE_HOME", ".cache");
+    }
+
     std::vector<std::string> Config::getConfigSearchPaths() const
     {
         const std::string xdgConfig = getXdgDirectory("XDG_CONFIG_HOME", ".config");
@@ -186,6 +196,7 @@ namespace vkPost
         configFileSignature = FileSignature();
         appConfigFilePath.clear();
         appConfigFileSignature = FileSignature();
+        watchedFiles.clear();
 
         if (!readFirstExisting(getConfigSearchPaths(), configFilePath, configFileSignature, "config file"))
         {
@@ -276,8 +287,21 @@ namespace vkPost
         {
             return true;
         }
+        for (const auto& [path, signature] : watchedFiles)
+        {
+            if (changed(path, signature))
+                return true;
+        }
         // a per-application config may be created while the game runs, e.g. to try settings for it
         return appConfigFilePath.empty() ? anyExists(getAppConfigSearchPaths()) : changed(appConfigFilePath, appConfigFileSignature);
+    }
+
+    void Config::watchFile(const std::string& path)
+    {
+        if (!path.empty() && watchedFiles.find(path) == watchedFiles.end())
+        {
+            watchedFiles[path] = getFileSignature(path);
+        }
     }
 
     bool Config::hasOption(const std::string& option) const

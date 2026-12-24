@@ -39,6 +39,7 @@
     FORVKFUNC(CreateGraphicsPipelines) \
     FORVKFUNC(CreateImage) \
     FORVKFUNC(CreateImageView) \
+    FORVKFUNC(CreatePipelineCache) \
     FORVKFUNC(CreatePipelineLayout) \
     FORVKFUNC(CreateRenderPass) \
     FORVKFUNC(CreateSampler) \
@@ -55,6 +56,7 @@
     FORVKFUNC(DestroyImage) \
     FORVKFUNC(DestroyImageView) \
     FORVKFUNC(DestroyPipeline) \
+    FORVKFUNC(DestroyPipelineCache) \
     FORVKFUNC(DestroyPipelineLayout) \
     FORVKFUNC(DestroyRenderPass) \
     FORVKFUNC(DestroySampler) \
@@ -67,6 +69,7 @@
     FORVKFUNC(GetBufferMemoryRequirements) \
     FORVKFUNC(GetDeviceProcAddr) \
     FORVKFUNC(GetDeviceQueue) \
+    FORVKFUNC(GetPipelineCacheData) \
     FORVKFUNC(GetDeviceQueue2) \
     FORVKFUNC(GetImageMemoryRequirements) \
     FORVKFUNC(GetSwapchainImagesKHR) \

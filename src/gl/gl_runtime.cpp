@@ -3,6 +3,7 @@
 // reloading, messages, before/after view, screenshots), shared with it through runtime_control.cpp.
 
 #include "gl_runtime.hpp"
+#include "disk_cache.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -152,6 +153,7 @@ void main()
             const char* renderer       = reinterpret_cast<const char*>(gl.GetString(GL_RENDERER));
             state.device.vendor        = vendor ? vendor : "";
             state.device.renderer      = renderer ? renderer : "";
+            state.device.version       = version;
             Logger::info(std::string("OpenGL ") + version + " (" + state.device.renderer + ", "
                          + (state.device.compatibility ? "compatibility" : "core") + " profile)");
             if (zinkHandledByVulkanLayer() && state.device.renderer.find("zink") != std::string::npos)
@@ -176,6 +178,15 @@ void main()
             gl.SamplerParameteri(device.linearSampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             gl.SamplerParameteri(device.linearSampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             gl.SamplerParameteri(device.linearSampler, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+            // compiled programs are kept on disk, if the driver can give them out
+            GLint formats = 0;
+            gl.GetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &formats);
+            if (formats > 0 && shaderCacheEnabled(config.get()))
+            {
+                device.binaryFormats.resize(formats);
+                gl.GetIntegerv(GL_PROGRAM_BINARY_FORMATS, device.binaryFormats.data());
+                device.programCacheDir = cacheDirectory("opengl");
+            }
             state.presentProgram = createProgram(device, presentVertexShader, presentFragmentShader, "", "vkPost present");
         }
 

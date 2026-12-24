@@ -25,6 +25,7 @@
 #endif
 
 #include "logical_device.hpp"
+#include "pipeline_cache.hpp"
 #include "logical_swapchain.hpp"
 
 #include "image_view.hpp"
@@ -292,6 +293,8 @@ namespace vkPost
 
         Logger::debug("effect string count: " + std::to_string(effectCount));
         Logger::debug("effect count: " + std::to_string(pLogicalSwapchain->effects.size()));
+        // the effects' compiled shaders, for the next start
+        savePipelineCache(pLogicalDevice);
 
         recordEffectCommandBuffers(pLogicalSwapchain);
     }
@@ -647,6 +650,8 @@ namespace vkPost
         pLogicalDevice->supportsMutableFormat = supportsMutableFormat;
 
         fillDispatchTableDevice(*pDevice, gdpa, &pLogicalDevice->vkd);
+        initConfig();
+        createPipelineCache(pLogicalDevice.get(), pConfig.get());
 
         uint32_t count;
 
@@ -743,6 +748,7 @@ namespace vkPost
             Logger::debug("DestroyCommandPool");
             pLogicalDevice->vkd.DestroyCommandPool(device, pLogicalDevice->commandPool, nullptr);
         }
+        destroyPipelineCache(pLogicalDevice);
 
         pLogicalDevice->vkd.DestroyDevice(device, pAllocator);
 

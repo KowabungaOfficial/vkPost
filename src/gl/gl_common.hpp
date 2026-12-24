@@ -34,6 +34,9 @@ namespace vkPost::gl
         bool        compatibility = false; // compatibility profile: some legacy state (alpha test) exists
         std::string vendor;
         std::string renderer;
+        std::string version;             // GL_VERSION, with the driver's version
+        std::vector<GLint> binaryFormats; // the program binary formats of the driver
+        std::string programCacheDir;     // where compiled programs are kept (see disk_cache.hpp); empty: not kept
         GLuint      emptyVao      = 0; // full-screen triangles are made from gl_VertexID
         GLuint      linearSampler = 0; // linear, clamp to edge, no mip maps: the sampler of the built-in effects
         GLuint      framebuffer   = 0; // a framebuffer for the effects' passes

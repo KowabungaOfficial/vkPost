@@ -218,8 +218,9 @@ namespace vkPost::gl
                 {
                     throw std::runtime_error("shader " + shaderFile + " for effect " + effectName + " does not contain a technique");
                 }
+                technique = reshadeTechniqueIndex(module, config, effectName);
                 // the same limits as the Vulkan layer, so that an effect does the same in both
-                for (const auto& pass : module.techniques[0].passes)
+                for (const auto& pass : module.techniques[technique].passes)
                 {
                     if (!pass.cs_entry_point.empty())
                     {
@@ -242,7 +243,7 @@ namespace vkPost::gl
 
                 // the values set in the config, as the 'SPEC_CONSTANT_<ID>' macros of ReShade's GLSL code
                 std::string defines;
-                for (const auto& [id, bits] : reshadeSpecConstants(module, config))
+                for (const auto& [id, bits] : reshadeSpecConstants(module, config, effectName))
                 {
                     defines += "#define SPEC_CONSTANT_" + std::to_string(id) + " " + std::to_string(bits) + "u\n";
                 }
@@ -283,7 +284,7 @@ namespace vkPost::gl
                 const Image* color        = &input;
                 bool         stencilClear = true;
 
-                const auto& passes = module.techniques[0].passes;
+                const auto& passes = module.techniques[technique].passes;
                 for (size_t p = 0; p < passes.size(); p++)
                 {
                     const auto& pass         = passes[p];
@@ -446,7 +447,7 @@ namespace vkPost::gl
         private:
             void createPrograms(Device& device, const reshadefx::codegen& codegen, const std::string& defines, const std::string& shaderFile)
             {
-                for (const auto& pass : module.techniques[0].passes)
+                for (const auto& pass : module.techniques[technique].passes)
                 {
                     const std::string key = pass.vs_entry_point + "|" + pass.ps_entry_point;
                     auto              it  = programCache.find(key);
@@ -585,6 +586,7 @@ namespace vkPost::gl
             uint32_t                                     height;
             GLenum                                       format;
             reshadefx::effect::effect_module             module;
+            size_t                                       technique = 0; // the technique of module that runs
             std::map<std::string, GLuint>                programCache;
             std::vector<GLuint>                          programs; // per pass
             std::unordered_map<std::string, Image>       textures;

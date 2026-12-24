@@ -209,7 +209,43 @@ cat >"$FX/Broken.fx" <<'EOF'
 float4 PS(float4 p : SV_Position) : SV_Target { return oops; }
 technique T { pass { PixelShader = PS; } }
 EOF
+# two techniques in one file, whose order shows (0.8 -> Half 0.4 -> Add 0.65; Add 1.0 -> Half 0.5)
+cat >"$FX/Math.fx" <<'EOF'
+#include "Common.fxh"
+float4 HalfPS(float4 position : SV_Position, float2 texcoord : TEXCOORD) : SV_Target { return float4(tex2D(BackBuffer, texcoord).rgb * 0.5, 1.0); }
+float4 AddPS(float4 position : SV_Position, float2 texcoord : TEXCOORD) : SV_Target { return float4(tex2D(BackBuffer, texcoord).rgb + 0.25, 1.0); }
+technique Half { pass { VertexShader = VS; PixelShader = HalfPS; } }
+technique Add { pass { VertexShader = VS; PixelShader = AddPS; } }
+EOF
+cat >"$FX/Defines.fx" <<'EOF'
+#include "Common.fxh"
+#ifndef TEST_RED
+#define TEST_RED 0.0
+#endif
+#ifndef TEST_GREEN
+#define TEST_GREEN 0.0
+#endif
+float4 PS(float4 position : SV_Position, float2 texcoord : TEXCOORD) : SV_Target { return float4(TEST_RED, TEST_GREEN, 0.0, 1.0); }
+technique Defines { pass { VertexShader = VS; PixelShader = PS; } }
+EOF
+# ReShade presets, as ReShade writes them: TechniqueSorting decides the order of the techniques that are on
+printf 'PreprocessorDefinitions=TEST_GREEN=1.0\r\nTechniques=Add@Math.fx,Half@Math.fx\r\nTechniqueSorting=Half@Math.fx,Add@Math.fx\r\n' >"$FX/order.ini"
+printf 'Techniques=Add@Math.fx,Half@Math.fx\n' >"$FX/order2.ini"
+printf 'Techniques=Uniform@Uniform.fx,Defines@Defines.fx\nPreprocessorDefinitions=TEST_GREEN=1.0\n[Uniform.fx]\nTestEnable=1\nTestColor=1.000000,0.500000,0.000000\n[Defines.fx]\nPreprocessorDefinitions=TEST_RED=1.0\n' >"$FX/settings.ini"
+printf 'Techniques=Uniform@Uniform.fx\n[Uniform.fx]\nTestEnable=1\nTestColor=1.000000,0.500000,0.000000\n' >"$FX/uniform.ini"
+
 run_app reshade-identity "effects=fx;fx=$FX/Identity.fx" "$RED" "$BLUE"
+run_app reshade-first-technique "effects=fx;fx=$FX/Math.fx" "102,26,26" "26,26,102"
+run_app reshade-chosen-technique "effects=fx;fx=Add@$FX/Math.fx" "255,115,115" "115,115,255"
+run_app reshade-shader-by-name "effects=fx;fx=Add@Math.fx;reshadeIncludePath=$FX" "255,115,115" "115,115,255"
+run_app reshade-missing-technique "effects=fx;fx=Nope@$FX/Math.fx" "$RED" "$BLUE" 'technique Nope not found'
+run_app reshade-defines "effects=fx;fx=$FX/Defines.fx;reshadeDefines=TEST_RED=1.0,TEST_GREEN" "255,255,0" "255,255,0"
+run_app reshade-preset-order "effects=p;p=$FX/order.ini;reshadeIncludePath=$FX" "166,89,89" "89,89,166"
+run_app reshade-preset-order-techniques "effects=p;p=$FX/order2.ini;reshadeIncludePath=$FX" "128,57,57" "57,57,128"
+run_app reshade-preset-settings "effects=p;p=$FX/settings.ini;reshadeIncludePath=$FX;TestColor=0,0,1" "255,255,0" "255,255,0"
+run_app reshade-preset-uniforms "effects=p;p=$FX/uniform.ini;reshadeIncludePath=$FX;TestColor=0,0,1" "255,128,0" "255,128,0"
+run_app reshade-preset-with-builtins "effects=color:p;p=$FX/order.ini;reshadeIncludePath=$FX;colorSaturation=0" "106,106,106" "95,95,95"
+run_app reshade-preset-missing "effects=p;p=$FX/none.ini" "$RED" "$BLUE" "can't read the ReShade preset"
 run_app reshade-orientation "effects=fx;fx=$FX/Orientation.fx" "0,255,0" "51,51,102"
 run_app reshade-uniform-default "effects=fx;fx=$FX/Uniform.fx" "128,128,128" "128,128,128"
 run_app reshade-uniform-config "effects=fx;fx=$FX/Uniform.fx;TestEnable=true;TestColor=1.0,0.5,0.0" "255,128,0" "255,128,0"

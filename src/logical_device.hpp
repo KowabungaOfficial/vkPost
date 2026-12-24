@@ -28,6 +28,9 @@ namespace vkPost
         std::vector<VkImage>     depthImages;
         std::vector<VkFormat>    depthFormats;
         std::vector<VkImageView> depthImageViews;
+        VkPipelineCache          pipelineCache = VK_NULL_HANDLE; // see pipeline_cache.hpp
+        std::string              pipelineCachePath;
+        size_t                   pipelineCacheSavedSize = 0;
     };
 } // namespace vkPost
 

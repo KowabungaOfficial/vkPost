@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### New
+- ReShade presets: an effect set to a `ReShadePreset.ini` (or any preset ReShade saved, also from ReShade 3) runs the preset's techniques that are on, in its order, with its settings and preprocessor definitions; saving the preset reloads it
+- `Technique@File.fx` picks a technique of a shader file that has several (the first one runs otherwise, and the log names the others); shader files can be given by name alone and are searched for in `reshadeIncludePath`, next to a preset and in the downloaded shaders
+- `reshadeDefines` sets preprocessor definitions for every ReShade shader, e.g. `RESHADE_DEPTH_INPUT_IS_REVERSED=0`
+- Shader cache: the Vulkan layer keeps its pipelines (per GPU and driver) and the OpenGL version its compiled programs in `~/.cache/vkPost`, and decoded textures are kept while a game runs, so games start faster the second time and reloads, preset switches and resizes are faster; `shaderCache = off` turns it off
+
 ### Releases and CI
 - Every release gets a `SHA256SUMS` file and a signed build provenance attestation from GitHub for each of its files, checked with `sha256sum -c SHA256SUMS --ignore-missing` or `gh attestation verify <file> --repo KowabungaOfficial/vkPost`
 - CI builds the Arch packages from every commit and installs them in a clean Arch container (64 and 32-bit); the release's AUR packages are only published when that passes

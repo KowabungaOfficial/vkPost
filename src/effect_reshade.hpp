@@ -79,6 +79,7 @@ namespace vkPost
         Config*                               pConfig;
         std::string                           effectName;
         reshadefx::effect::effect_module                     module;
+        size_t                                               technique = 0; // the technique of module that runs
         std::vector<uint32_t>                        spirvCode;
         VkColorSpaceKHR                              colorSpace;
         std::vector<VkDeviceMemory>           textureMemory;

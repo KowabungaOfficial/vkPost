@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,6 +16,7 @@ namespace reshadefx
 namespace vkPost
 {
     class Config;
+    struct ReshadePreset;
 
     // What a ReShade shader sees of the image it works on, for its macros
     struct ReshadeTarget
@@ -29,8 +31,30 @@ namespace vkPost
         uint32_t    device      = 0;
     };
 
-    // The shader file of a ReShade effect, from the config; throws if there is none
+    // Where a ReShade effect comes from. Either an effect name set to a shader file in the config (a full path, or a
+    // file name searched for in reshadeIncludePath and the shaders that `vkpost shaders` downloads), optionally with a
+    // technique: `name = Technique@File.fx`. Or one technique of a ReShade preset: the effect name is then
+    // `<preset effect>/<Technique>@<File.fx>`, from an effect set to a .ini file (see expandReshadePresets).
+    struct ReshadeEffectSource
+    {
+        std::string                          shaderFile; // the file that was found
+        std::string                          technique;  // empty: the file's first technique
+        std::shared_ptr<const ReshadePreset> preset;     // the preset it comes from, if any
+        std::string                          presetFile; // the effect file's name as the preset has it ([section])
+    };
+
+    // Resolves an effect name; throws std::runtime_error with a message for the user if it can't
+    ReshadeEffectSource resolveReshadeEffect(Config* config, const std::string& effectName);
+
+    // The effect list with every effect that is set to a ReShade preset (.ini) replaced by the preset's techniques that
+    // are on, in the preset's order ("<name>/<Technique>@<File.fx>"). The presets are watched for changes like the config.
+    std::vector<std::string> expandReshadePresets(Config* config, const std::vector<std::string>& effects);
+
+    // The shader file of a ReShade effect; throws if there is none
     std::string reshadeShaderFile(Config* config, const std::string& effectName);
+
+    // The technique of the module to run for the effect; throws if the module doesn't have the one asked for
+    size_t reshadeTechniqueIndex(const reshadefx::effect::effect_module& module, Config* config, const std::string& effectName);
 
     // Sets up the preprocessor like ReShade does (macros, include paths) and reads the shader; throws on errors
     void preprocessReshadeShader(reshadefx::preprocessor& preprocessor, Config* config, const std::string& effectName, const ReshadeTarget& target);
@@ -42,12 +66,15 @@ namespace vkPost
     // Throws if an image file of the effect is missing: like ReShade, the effect isn't run then
     void checkReshadeTextureFiles(const reshadefx::effect::effect_module& module, Config* config, const std::string& effectName);
 
-    // The values of the effect's uniforms set in the config, as specialization constants: (ID, 32-bit pattern).
-    // Every scalar component has its own ID, assigned consecutively: "name = 1.0,0.5,0.0" sets the components in order.
-    // Components that aren't set keep the shader's default.
-    std::vector<std::pair<uint32_t, uint32_t>> reshadeSpecConstants(const reshadefx::effect::effect_module& module, Config* config);
+    // The values of the effect's uniforms, as specialization constants: (ID, 32-bit pattern). From the effect's ReShade
+    // preset if it has one and sets the uniform, else from the config. Every scalar component has its own ID, assigned
+    // consecutively: "name = 1.0,0.5,0.0" sets the components in order. Components that aren't set keep the default.
+    std::vector<std::pair<uint32_t, uint32_t>> reshadeSpecConstants(const reshadefx::effect::effect_module& module, Config* config, const std::string& effectName);
 
     // Loads an image file (PNG, JPEG, DDS, ...) as width x height texels of 1, 2 or 4 channels of 8 bits, resized if
     // needed. Black if it can't be loaded (logged).
+    // Decoded images are kept for reloads (see TextureImageCache).
     std::vector<uint8_t> loadReshadeTextureImage(const std::string& path, const std::string& name, uint32_t width, uint32_t height, int channels);
+    // the same without the cache
+    std::vector<uint8_t> decodeReshadeTextureImage(const std::string& path, const std::string& name, uint32_t width, uint32_t height, int channels);
 } // namespace vkPost
