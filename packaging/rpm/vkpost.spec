@@ -4,7 +4,7 @@
 # architectures of one package, like openSUSE's own -32bit packages.
 # packaging/build-rpm.sh builds both in a Fedora container and sets Version from meson.build.
 Name:           vkpost%{?name_suffix}
-Version:        0.8.0
+Version:        0.9.0
 Release:        1%{?dist}
 Summary:        Vulkan post processing layer for games, the continuation of vkBasalt%{?name_suffix: (32-bit)}
 License:        Zlib AND BSD-3-Clause AND (MIT OR Unlicense) AND LicenseRef-Fedora-Public-Domain AND MIT
@@ -66,6 +66,10 @@ rm %{buildroot}%{_bindir}/vkpost
 %config(noreplace) %{_sysconfdir}/vkPost.conf
 
 %changelog
+* Thu Dec 24 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 0.9.0-1
+- ReShade compute shaders, OpenGL ES games, depth in OpenGL games, HDR for the built-in effects, control from outside
+  the game and shader downloads, see CHANGELOG.md
+
 * Wed Dec 23 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 0.8.0-1
 - OpenGL games and the vkpost launcher for every game, see CHANGELOG.md
 
