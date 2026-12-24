@@ -354,6 +354,80 @@ jobs:
           docker run --rm ${{ startsWith(matrix.image, 'i386/') && '--security-opt seccomp=unconfined' || '' }} \
             -v "$PWD:/src:ro" -w /src "${{ matrix.image }}" packaging/test-packages.sh /src/packages
 
+  arch-packages:
+    # builds vkpost and lib32-vkpost with the PKGBUILDs of this commit, from a source tarball of this commit, and installs
+    # them in a clean Arch container (the arch job below builds them again from the release's tarball and publishes them)
+    name: Arch packages (build and install)
+    runs-on: ubuntu-26.04
+    container: archlinux:base-devel
+    steps:
+      - name: Install dependencies
+        run: |
+          printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
+          pacman -Syu --noconfirm --needed git pacman-contrib \
+            glslang meson ninja spirv-headers vulkan-headers libx11 wayland libxkbcommon \
+            lib32-glibc lib32-gcc-libs lib32-libx11 lib32-wayland lib32-libxkbcommon
+          useradd -m builder
+
+      - uses: actions/checkout@v7
+
+      - name: Build packages
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          VERSION="$(sed -n "s/^ *version: '\(.*\)',$/\1/p" meson.build | head -n1)"
+          git archive --format=tar --prefix="vkPost-$VERSION/" HEAD | gzip -n > "/tmp/vkPost-$VERSION.tar.gz"
+          for dir in AUR AUR/32bit; do
+            cp "/tmp/vkPost-$VERSION.tar.gz" "$dir/"
+            sed -i "s|^source=.*|source=(\"vkPost-\${pkgver}.tar.gz\")|; s/^pkgver=.*/pkgver=$VERSION/; s/^pkgrel=.*/pkgrel=1/" "$dir/PKGBUILD"
+          done
+          chown -R builder: AUR
+          sed -i -E 's/^(OPTIONS=\(.*[( ])debug([ )])/\1!debug\2/' /etc/makepkg.conf
+          for dir in AUR AUR/32bit; do
+            (cd "$dir" && sudo -u builder updpkgsums && sudo -u builder makepkg --noconfirm -f)
+          done
+          mkdir -p /tmp/packages
+          cp AUR/*.pkg.tar.zst AUR/32bit/*.pkg.tar.zst /tmp/packages/
+          ls -l /tmp/packages
+
+      - name: Install and test
+        run: packaging/test-packages.sh /tmp/packages
+
+  steam-runtime:
+    # The launcher in Steam's container runtime, Steam Linux Runtime 3.0 'sniper', which native Steam games and Proton
+    # run in: in Steam `vkpost %command%` wraps the runtime's entry point, which starts the game in a container
+    # (pressure-vessel) that gets the host's graphics drivers, Vulkan layers and LD_PRELOAD modules
+    name: Steam Linux Runtime (sniper)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers \
+            libx11-dev libwayland-dev libxkbcommon-dev libgl-dev libegl-dev \
+            mesa-vulkan-drivers libgl1-mesa-dri libegl-mesa0 libvulkan1 xvfb x11-utils curl xz-utils
+          # pressure-vessel's bubblewrap needs unprivileged user namespaces, which Ubuntu's AppArmor restricts
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Build and install
+        run: |
+          meson setup --prefix=/usr -Dtests=true -Dstatic_libstdcxx=true build
+          ninja -C build
+          sudo meson install -C build --no-rebuild
+
+      - name: Download the runtime
+        run: |
+          curl -fsSL --retry 3 -o /tmp/sniper.tar.xz \
+            https://repo.steampowered.com/steamrt-images-sniper/snapshots/latest-container-runtime-public-beta/SteamLinuxRuntime_sniper.tar.xz
+          mkdir -p "$HOME/runtime"
+          tar -xf /tmp/sniper.tar.xz -C "$HOME/runtime"
+          cat "$HOME"/runtime/SteamLinuxRuntime_sniper/VERSIONS.txt 2>/dev/null | head -n 5 || true
+
+      - name: Test
+        run: tests/run-steam-runtime-tests.sh "$HOME/runtime/SteamLinuxRuntime_sniper" build
+
   distro-packages-release:
     name: Attach the Fedora and Debian packages to the release
     needs: [distro-packages-test]
@@ -467,9 +541,9 @@ jobs:
     # Run manually with the input aur_tag, it builds and publishes that release again (with this workflow), but
     # leaves the release itself alone.
     name: Arch packages and AUR
-    needs: [source]
+    needs: [source, arch-packages]
     if: >-
-      ${{ !cancelled() && needs.source.result != 'failure' &&
+      ${{ !cancelled() && needs.source.result != 'failure' && needs.arch-packages.result == 'success' &&
       (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.aur_tag != '')) }}
     runs-on: ubuntu-26.04
     container: archlinux:base-devel
@@ -561,3 +635,55 @@ jobs:
           }
           publish AUR vkpost
           publish AUR/32bit lib32-vkpost
+
+  checksums:
+    # SHA256SUMS for the release's files and a signed build provenance attestation for each of them (and for the
+    # SHA256SUMS), so that a download can be checked with `sha256sum -c SHA256SUMS --ignore-missing` or
+    # `gh attestation verify <file> --repo KowabungaOfficial/vkPost`. Runs after every job that attaches files.
+    name: Checksums and build provenance
+    needs: [publish, source, arch, distro-packages-release, flatpak]
+    if: ${{ github.event_name == 'release' && !cancelled() }}
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download the release's files
+        run: |
+          mkdir assets
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir assets
+          rm -f assets/SHA256SUMS
+          (cd assets && sha256sum -- * > ../SHA256SUMS)
+          cat SHA256SUMS
+
+      - uses: actions/attest@v4
+        with:
+          subject-checksums: SHA256SUMS
+
+      - uses: actions/attest@v4
+        with:
+          subject-path: SHA256SUMS
+
+      - name: Attach SHA256SUMS
+        run: gh release upload "$TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Check that every file is there
+        run: |
+          VERSION="${TAG#v}"
+          missing=""
+          for file in "vkPost-$VERSION.tar.gz" vkPost.conf "vkPost-$TAG-linux.tar.gz" "vkPost-$VERSION.flatpak" \
+              "vkpost-$VERSION-1-x86_64.pkg.tar.zst" "lib32-vkpost-$VERSION-1-x86_64.pkg.tar.zst" \
+              "vkpost_$VERSION-1_amd64.deb" "vkpost_$VERSION-1_i386.deb"; do
+            [ -f "assets/$file" ] || missing="$missing $file"
+          done
+          ls assets/vkpost-"$VERSION"-1.*.x86_64.rpm assets/vkpost-32bit-"$VERSION"-1.*.i686.rpm >/dev/null 2>&1 ||
+            missing="$missing the .rpm packages"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing from the release (a job that attaches it failed):$missing"
+            exit 1
+          fi

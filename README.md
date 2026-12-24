@@ -163,6 +163,16 @@ To remove it: `flatpak uninstall --user org.freedesktop.Platform.VulkanLayer.vkP
 ### Other Distros
 Use the [installer](#-steam-deck-and-other-distros) or build it [from source](#-building-from-source-and-debugging). Packagers for other distributions are very welcome.
 
+### Checking Downloads
+Every release (from the one after 0.8.0 on) has a `SHA256SUMS` file, and every file of a release has a signed record from GitHub that it was built by this repository's release workflow from the release's commit. To check a download, put it in a folder with `SHA256SUMS` and run:
+```ini
+sha256sum -c SHA256SUMS --ignore-missing
+```
+or check the signature with the [GitHub CLI](https://cli.github.com/):
+```ini
+gh attestation verify vkPost-v0.9.0-linux.tar.gz --repo KowabungaOfficial/vkPost
+```
+
 ---------------------------------------------------------
 
 ## <img style="width: 18px; height: 18px;" src="misc/vkPostRightArrow.svg"> How To Enable
@@ -466,6 +476,8 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bo
 `tests/run-stress-tests.sh builddir` runs `vkpost-stress-test` without a window (it needs a driver with `VK_EXT_headless_surface`, e.g. lavapipe) under the validation layer with synchronization validation: many swapchain recreations at odd sizes from 1×1, several swapchains presented at once, devices presenting from several threads, the config rewritten while presenting, devices destroyed with their swapchains still alive, devices created like DXVK does, every surface format, on-screen messages, the before/after view and screenshots on every frame, and bypassed applications. Build with `-Db_sanitize=address,undefined` to run it, and the unit and runtime tests, with AddressSanitizer and UndefinedBehaviorSanitizer. `tests/fuzz/fuzz_parsers.cpp` is a libFuzzer harness for the config, `.cube` and key name parsers, the build command is at its top.
 
 `tests/run-gl-tests.sh builddir` tests the OpenGL version (build with `-Dtests=true`; the test programs need the OpenGL, EGL and X11 development files, and SDL2 for the SDL tests): GLX and EGL contexts, core, compatibility and legacy profiles, OpenGL loaded directly or with `dlopen` and `dlsym` like SDL does, multisampled windows, resizes and framebuffer objects left bound, with debug contexts that report every OpenGL error vkPost would cause and a check of the program's OpenGL state after every frame. It checks what the window shows for every built-in effect, ReShade shaders (also the image orientation and passes that write the back buffer), the keys, screenshots, the before/after view, messages, presets, the launcher with OpenGL and Vulkan programs, OpenGL on Zink with both the OpenGL library and the Vulkan layer (the effects must be applied once), `--zink`, and SDL programs on X11 and on native Wayland (with sway). `RESHADE_SHADERS` works like for the runtime tests.
+
+`tests/run-steam-runtime-tests.sh <SteamLinuxRuntime_sniper> builddir` runs programs in Steam's container runtime (Steam Linux Runtime 3.0 'sniper', which native Steam games and Proton use) the way `vkpost %command%` does in Steam, and checks that the OpenGL library and the Vulkan layer work inside the container (needs vkPost installed with the prefix `/usr`, and the runtime from `repo.steampowered.com`). CI also builds the Arch packages from every commit and installs them with `packaging/test-packages.sh`, like the Fedora, openSUSE, Debian and Ubuntu packages.
 
 `tests/run-runtime-tests.sh builddir` runs vkcube with vkPost under the Vulkan validation layer (with synchronization validation) for every effect, broken configs, live reload, the toggle key, window resizes, presets, the before/after view, screenshots (and what they contain), on-screen messages, hold to toggle, per-game configs and bypass. It works on a real GPU or with Mesa's software renderer lavapipe, and starts Xvfb if there is no display. Set `RESHADE_SHADERS=/path/to/reshade-shaders:/path/to/SweetFX` to also test every ReShade shader in those folders; shaders listed in `tests/reshade-expected-skips.txt` must be skipped with a clean error, every other shader must run without validation errors. If sway, wtype, grim and vkcube-wayland are installed it also tests the toggle key in a native Wayland window. CI runs all of it on every push, also with the sanitizers, fuzzes the parsers, with pinned versions of the reshade-shaders, SweetFX, prod80, qUINT, FXShaders and AstrayFX collections, builds the Flatpak extension and tests it inside a Flatpak sandbox, and builds the Fedora and Debian packages and installs them on several distributions.
 
