@@ -154,10 +154,12 @@ if [ -n "$VERSION" ] || [ ! -f "$SOURCE/lib/libvkpost.so" ]; then
         VERSION="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)"
         [ -n "$VERSION" ] || { echo "could not find the latest vkPost release" >&2; exit 1; }
     fi
-    ARCHIVE="vkPost-$VERSION-linux.tar.gz"
+    # vkPost-0.9.0-SteamDeck-OtherDistros.tar.gz since 0.9.0, vkPost-v0.8.0-linux.tar.gz before
+    ARCHIVE="vkPost-${VERSION#v}-SteamDeck-OtherDistros.tar.gz"
+    curl -fsIL -o /dev/null "https://github.com/$REPO/releases/download/$VERSION/$ARCHIVE" || ARCHIVE="vkPost-$VERSION-linux.tar.gz"
     echo "downloading vkPost $VERSION"
     curl -fL --progress-bar -o "$TMP/$ARCHIVE" "https://github.com/$REPO/releases/download/$VERSION/$ARCHIVE" || {
-        echo "this release has no $ARCHIVE, releases since v0.5.0 have one" >&2
+        echo "this release has no vkPost-${VERSION#v}-SteamDeck-OtherDistros.tar.gz or vkPost-$VERSION-linux.tar.gz, releases since v0.5.0 have one" >&2
         exit 1
     }
     tar -xzf "$TMP/$ARCHIVE" -C "$TMP"

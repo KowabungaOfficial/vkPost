@@ -15,12 +15,12 @@ the game shows. vkPost itself has to be installed too; the plugin only controls 
 
 ## Install
 
-The plugin is `vkPost-decky-<version>.zip` in vkPost's [releases](https://github.com/KowabungaOfficial/vkPost/releases)
+The plugin is `vkPost-<version>-Decky-Plugin.zip` in vkPost's [releases](https://github.com/KowabungaOfficial/vkPost/releases)
 (it isn't in Decky's plugin store). In Game Mode, open the Quick Access menu, Decky's tab, its settings (the gear), and
 under General turn on Developer mode. Then in the Developer section either:
 
 - "Install Plugin From URL", with the zip's link from the release:
-  `https://github.com/KowabungaOfficial/vkPost/releases/download/v<version>/vkPost-decky-<version>.zip`, or
+  `https://github.com/KowabungaOfficial/vkPost/releases/download/v<version>/vkPost-<version>-Decky-Plugin.zip`, or
 - "Install Plugin from ZIP file", after downloading the zip (in Desktop mode, for example).
 
 ## Build

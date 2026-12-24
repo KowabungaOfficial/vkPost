@@ -246,7 +246,7 @@ jobs:
             --state-dir="$RUNNER_TEMP/flatpak-state" --repo="$RUNNER_TEMP/flatpak-repo" \
             "$RUNNER_TEMP/flatpak-build" "flatpak/$EXT.yml"
           VERSION="$(sed -n "s/^ *version: '\([^']*\)'.*/\1/p" meson.build | head -n1)"
-          echo "BUNDLE=vkPost-$VERSION.flatpak" >> "$GITHUB_ENV"
+          echo "BUNDLE=vkPost-$VERSION-Flatpak.flatpak" >> "$GITHUB_ENV"
 
       - name: Bundle and install it
         run: |
@@ -327,6 +327,10 @@ jobs:
           docker run --rm --security-opt seccomp=unconfined -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src \
             i386/debian:bookworm packaging/build-deb.sh /out
 
+      - name: Give them their release names
+        # (Docker made the folder as root) the install tests and the release use these names
+        run: sudo packaging/release-names.sh packages
+
       - uses: actions/upload-artifact@v7
         with:
           name: distro-packages
@@ -357,7 +361,8 @@ jobs:
 
   arch-packages:
     # builds vkpost and lib32-vkpost with the PKGBUILDs of this commit, from a source tarball of this commit, and installs
-    # them in a clean Arch container (the arch job below builds them again from the release's tarball and publishes them)
+    # them in a clean Arch container (the arch job below builds them again from GitHub's source archive of the release's
+    # tag and publishes them)
     name: Arch packages (build and install)
     runs-on: ubuntu-26.04
     container: archlinux:base-devel
@@ -388,6 +393,8 @@ jobs:
           done
           mkdir -p /tmp/packages
           cp AUR/*.pkg.tar.zst AUR/32bit/*.pkg.tar.zst /tmp/packages/
+          # tested with the names they have in a release
+          packaging/release-names.sh /tmp/packages
           ls -l /tmp/packages
 
       - name: Install and test
@@ -531,7 +538,7 @@ jobs:
           else
             VERSION="$(git describe --tags --always 2>/dev/null || echo dev)"
           fi
-          DIR="vkPost-$VERSION-linux"
+          DIR="vkPost-${VERSION#v}"
           mkdir -p "$DIR/lib" "$DIR/lib32"
           cp build64/src/libvkpost.so build64/src/libvkpost-gl.so "$DIR/lib/"
           cp build32/src/libvkpost.so build32/src/libvkpost-gl.so "$DIR/lib32/"
@@ -541,8 +548,10 @@ jobs:
             file "$DIR/lib32/$library" | grep -q 'ELF 32-bit'
           done
           cp config/vkPost.conf install.sh README.md LICENSE build64/src/vkpost "$DIR/"
-          tar -czf "$DIR.tar.gz" "$DIR"
-          echo "ARCHIVE=$DIR.tar.gz" >> "$GITHUB_ENV"
+          # install.sh downloads it by this name
+          ARCHIVE="vkPost-${VERSION#v}-SteamDeck-OtherDistros.tar.gz"
+          tar -czf "$ARCHIVE" "$DIR"
+          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -564,27 +573,7 @@ jobs:
       - name: Upload release asset
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" vkPost-*-linux.tar.gz --repo "${{ github.repository }}" --clobber
-
-  source:
-    # Same assets as the earlier releases: the source tarball the PKGBUILDs download, and the default config
-    name: Attach source tarball and config
-    needs: [test, build-32bit]
-    if: github.event_name == 'release'
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Create and upload
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: |
-          VERSION="${TAG#v}"
-          git archive --format=tar --prefix="vkPost-$VERSION/" HEAD | gzip -n -9 > "vkPost-$VERSION.tar.gz"
-          gh release upload "$TAG" "vkPost-$VERSION.tar.gz" config/vkPost.conf --repo "${{ github.repository }}" --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" vkPost-*-SteamDeck-OtherDistros.tar.gz --repo "${{ github.repository }}" --clobber
 
   arch:
     # Builds the vkpost and lib32-vkpost packages with makepkg, attaches them to the release and,
@@ -592,9 +581,9 @@ jobs:
     # Run manually with the input aur_tag, it builds and publishes that release again (with this workflow), but
     # leaves the release itself alone.
     name: Arch packages and AUR
-    needs: [source, arch-packages]
+    needs: [arch-packages]
     if: >-
-      ${{ !cancelled() && needs.source.result != 'failure' && needs.arch-packages.result == 'success' &&
+      ${{ !cancelled() && needs.arch-packages.result == 'success' &&
       (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.aur_tag != '')) }}
     runs-on: ubuntu-26.04
     container: archlinux:base-devel
@@ -641,7 +630,11 @@ jobs:
 
       - name: Upload packages
         if: github.event_name == 'release'
-        run: gh release upload "$TAG" AUR/*.pkg.tar.zst AUR/32bit/*.pkg.tar.zst --repo "$GITHUB_REPOSITORY" --clobber
+        run: |
+          mkdir /tmp/release
+          cp AUR/*.pkg.tar.zst AUR/32bit/*.pkg.tar.zst /tmp/release/
+          packaging/release-names.sh /tmp/release
+          gh release upload "$TAG" /tmp/release/* --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Publish to the AUR
         run: |
@@ -688,7 +681,7 @@ jobs:
           publish AUR/32bit lib32-vkpost
 
   decky:
-    # the Steam Deck plugin for Decky Loader (decky/), attached to releases as vkPost-decky-<version>.zip
+    # the Steam Deck plugin for Decky Loader (decky/), attached to releases as vkPost-<version>-Decky-Plugin.zip
     name: Decky plugin
     runs-on: ubuntu-26.04
     permissions:
@@ -700,9 +693,9 @@ jobs:
         run: |
           npm install -g pnpm@10
           decky/build.sh
-          unzip -l vkPost-decky-*.zip
-          unzip -l vkPost-decky-*.zip | grep -q ' vkPost/dist/index.js$'
-          unzip -l vkPost-decky-*.zip | grep -q ' vkPost/main.py$'
+          unzip -l vkPost-*-Decky-Plugin.zip
+          unzip -l vkPost-*-Decky-Plugin.zip | grep -q ' vkPost/dist/index.js$'
+          unzip -l vkPost-*-Decky-Plugin.zip | grep -q ' vkPost/main.py$'
           (cd decky && npx tsc --noEmit -p .)
 
       - name: Test the backend
@@ -711,20 +704,20 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: vkPost-decky
-          path: vkPost-decky-*.zip
+          path: vkPost-*-Decky-Plugin.zip
 
       - name: Attach to the release
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" vkPost-decky-*.zip --repo "${{ github.repository }}" --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" vkPost-*-Decky-Plugin.zip --repo "${{ github.repository }}" --clobber
 
   checksums:
     # SHA256SUMS for the release's files and a signed build provenance attestation for each of them (and for the
     # SHA256SUMS), so that a download can be checked with `sha256sum -c SHA256SUMS --ignore-missing` or
     # `gh attestation verify <file> --repo KowabungaOfficial/vkPost`. Runs after every job that attaches files.
     name: Checksums and build provenance
-    needs: [publish, source, arch, distro-packages-release, flatpak, decky]
+    needs: [publish, arch, distro-packages-release, flatpak, decky]
     if: ${{ github.event_name == 'release' && !cancelled() }}
     runs-on: ubuntu-26.04
     permissions:
@@ -759,13 +752,11 @@ jobs:
         run: |
           VERSION="${TAG#v}"
           missing=""
-          for file in "vkPost-$VERSION.tar.gz" vkPost.conf "vkPost-$TAG-linux.tar.gz" "vkPost-$VERSION.flatpak" \
-              "vkpost-$VERSION-1-x86_64.pkg.tar.zst" "lib32-vkpost-$VERSION-1-x86_64.pkg.tar.zst" \
-              "vkpost_$VERSION-1_amd64.deb" "vkpost_$VERSION-1_i386.deb" "vkPost-decky-$VERSION.zip"; do
-            [ -f "assets/$file" ] || missing="$missing $file"
+          for file in Arch-64bit.pkg.tar.zst Arch-32bit.pkg.tar.zst Debian-Ubuntu-64bit.deb Debian-Ubuntu-32bit.deb \
+              Fedora-openSUSE-64bit.rpm Fedora-openSUSE-32bit.rpm Flatpak.flatpak SteamDeck-OtherDistros.tar.gz \
+              Decky-Plugin.zip; do
+            [ -f "assets/vkPost-$VERSION-$file" ] || missing="$missing vkPost-$VERSION-$file"
           done
-          ls assets/vkpost-"$VERSION"-1.*.x86_64.rpm assets/vkpost-32bit-"$VERSION"-1.*.i686.rpm >/dev/null 2>&1 ||
-            missing="$missing the .rpm packages"
           if [ -n "$missing" ]; then
             echo "::error::Missing from the release (a job that attaches it failed):$missing"
             exit 1

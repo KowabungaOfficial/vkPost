@@ -21,12 +21,12 @@ case " $ID ${ID_LIKE:-} " in
         if [ "$native" = amd64 ]; then
             dpkg --add-architecture i386
             apt-get update
-            apt-get install -y --no-install-recommends "$PACKAGES"/vkpost_*_amd64.deb "$PACKAGES"/vkpost_*_i386.deb \
+            apt-get install -y --no-install-recommends "$PACKAGES"/vkPost-*-Debian-Ubuntu-64bit.deb "$PACKAGES"/vkPost-*-Debian-Ubuntu-32bit.deb \
                 mesa-vulkan-drivers mesa-vulkan-drivers:i386 libvulkan1 libvulkan1:i386 gcc gcc-multilib libc6-dev
             ARCHES="64 32"
         else
             apt-get update
-            apt-get install -y --no-install-recommends "$PACKAGES"/vkpost_*_"$native".deb mesa-vulkan-drivers libvulkan1 gcc libc6-dev
+            apt-get install -y --no-install-recommends "$PACKAGES"/vkPost-*-Debian-Ubuntu-32bit.deb mesa-vulkan-drivers libvulkan1 gcc libc6-dev
             ARCHES="32"
         fi
         dpkg -l vkpost | tail -n +6
@@ -34,7 +34,7 @@ case " $ID ${ID_LIKE:-} " in
         ;;
     *" fedora "*)
         # with the architecture on every library: given "name" and "name.i686", dnf can install only the i686 one
-        dnf -y install "$PACKAGES"/vkpost-[0-9]*.x86_64.rpm "$PACKAGES"/vkpost-32bit-*.i686.rpm gcc \
+        dnf -y install "$PACKAGES"/vkPost-*-Fedora-openSUSE-64bit.rpm "$PACKAGES"/vkPost-*-Fedora-openSUSE-32bit.rpm gcc \
             mesa-vulkan-drivers.x86_64 mesa-vulkan-drivers.i686 vulkan-loader.x86_64 vulkan-loader.i686 \
             glibc-devel.x86_64 glibc-devel.i686 libatomic.x86_64 libatomic.i686 libgcc.x86_64 libgcc.i686
         rpm -q vkpost vkpost-32bit
@@ -43,7 +43,7 @@ case " $ID ${ID_LIKE:-} " in
         ;;
     *" suse "* | *" opensuse "*)
         # there is no 32-bit lavapipe; creating an instance only needs a driver that loads, RADV does without a GPU
-        zypper --non-interactive install --allow-unsigned-rpm "$PACKAGES"/vkpost-[0-9]*.x86_64.rpm "$PACKAGES"/vkpost-32bit-*.i686.rpm \
+        zypper --non-interactive install --allow-unsigned-rpm "$PACKAGES"/vkPost-*-Fedora-openSUSE-64bit.rpm "$PACKAGES"/vkPost-*-Fedora-openSUSE-32bit.rpm \
             libvulkan1 libvulkan1-32bit libvulkan_lvp libvulkan_radeon-32bit gcc gcc-32bit glibc-devel glibc-devel-32bit
         rpm -q vkpost vkpost-32bit
         CONFFILES="$(rpm -qc vkpost vkpost-32bit | sort -u)"
@@ -52,7 +52,7 @@ case " $ID ${ID_LIKE:-} " in
     *" arch "*)
         grep -q '^\[multilib\]' /etc/pacman.conf || printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
         pacman -Sy --noconfirm
-        pacman -U --noconfirm "$PACKAGES"/vkpost-[0-9]*-x86_64.pkg.tar.zst "$PACKAGES"/lib32-vkpost-[0-9]*-x86_64.pkg.tar.zst
+        pacman -U --noconfirm "$PACKAGES"/vkPost-*-Arch-64bit.pkg.tar.zst "$PACKAGES"/vkPost-*-Arch-32bit.pkg.tar.zst
         pacman -S --noconfirm --needed vulkan-swrast lib32-vulkan-swrast vulkan-icd-loader lib32-vulkan-icd-loader \
             gcc lib32-glibc lib32-gcc-libs
         pacman -Q vkpost lib32-vkpost
