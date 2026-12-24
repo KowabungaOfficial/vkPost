@@ -60,35 +60,28 @@ jobs:
           meson test -C build-clang --print-errorlogs
 
       - name: Get ReShade shaders
-        # pinned, so that changes in the shader repositories can't break the build
+        # with the vkpost launcher, which tests `vkpost shaders`: the collections and commits it downloads are pinned in
+        # src/vkpost.in, so that changes in the shader repositories can't break the build
         run: |
-          fetch() {
-            mkdir -p "$1" && git -C "$1" init -q && git -C "$1" fetch -q --depth 1 "$2" "$3" && git -C "$1" checkout -q FETCH_HEAD
-          }
-          fetch /tmp/shaders/reshade-shaders https://github.com/crosire/reshade-shaders fd0022170615ce0d8162d219bff07232fa6dd84f
-          fetch /tmp/reshade-legacy https://github.com/crosire/reshade-shaders bcb5ba54199f4455026dd8ba66dc1b74461d3152
-          cp /tmp/reshade-legacy/Shaders/*.fx /tmp/shaders/reshade-shaders/Shaders/
-          cp --update=none /tmp/reshade-legacy/Textures/* /tmp/shaders/reshade-shaders/Textures/
-          fetch /tmp/shaders/SweetFX https://github.com/CeeJayDK/SweetFX 93ddf39b357f5da534ed6d34ba4ec8cc7dcfa361
-          fetch /tmp/shaders/prod80 https://github.com/prod80/prod80-ReShade-Repository 1c2ed5b093b03c558bfa6aea45c2087052e99554
-          fetch /tmp/shaders/qUINT https://github.com/martymcmodding/qUINT 98fed77b26669202027f575a6d8f590426c21ebd
-          fetch /tmp/shaders/FXShaders https://github.com/luluco250/FXShaders 76365e35c48e30170985ca371e67d8daf8eb9a98
-          fetch /tmp/shaders/AstrayFX https://github.com/BlueSkyDefender/AstrayFX 59bae8b33e34f37a8e521e666864085ccbf08535
-          # compute shaders: Marty's iMMERSE and Lilium's HDR shaders
-          fetch /tmp/shaders/iMMERSE https://github.com/martymcmodding/iMMERSE f57d3afa1ebe5d1fd6152d4f6fb9a2e75bd1d1cb
-          fetch /tmp/shaders/LiliumHDR https://github.com/EndlesslyFlowering/ReShade_HDR_shaders b1ada21b27666aa0703c6f9b9d83c389e92063a1
+          sh build/src/vkpost shaders install --dir /tmp/shaders
+          sh build/src/vkpost shaders list --dir /tmp/shaders
+          # update is a no-op, and remove takes one out
+          sh build/src/vkpost shaders update --dir /tmp/shaders | grep -q "up to date"
+          sh build/src/vkpost shaders install --dir /tmp/shaders-remove qUINT
+          sh build/src/vkpost shaders remove --dir /tmp/shaders-remove qUINT
+          [ -d /tmp/shaders-remove/reshade-shaders/Shaders ] && [ ! -e /tmp/shaders-remove/qUINT ]
 
       - name: Stress tests
         run: tests/run-stress-tests.sh build
 
       - name: Runtime tests
         env:
-          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR
+          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR
         run: tests/run-runtime-tests.sh build
 
       - name: OpenGL tests
         env:
-          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR
+          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR
         run: tests/run-gl-tests.sh build
 
       - name: Upload logs
@@ -690,12 +683,44 @@ jobs:
           publish AUR vkpost
           publish AUR/32bit lib32-vkpost
 
+  decky:
+    # the Steam Deck plugin for Decky Loader (decky/), attached to releases as vkPost-decky-<version>.zip
+    name: Decky plugin
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: |
+          npm install -g pnpm@10
+          decky/build.sh
+          unzip -l vkPost-decky-*.zip
+          unzip -l vkPost-decky-*.zip | grep -q ' vkPost/dist/index.js$'
+          unzip -l vkPost-decky-*.zip | grep -q ' vkPost/main.py$'
+          (cd decky && npx tsc --noEmit -p .)
+
+      - name: Test the backend
+        run: python3 tests/decky_backend_test.py
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vkPost-decky
+          path: vkPost-decky-*.zip
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" vkPost-decky-*.zip --repo "${{ github.repository }}" --clobber
+
   checksums:
     # SHA256SUMS for the release's files and a signed build provenance attestation for each of them (and for the
     # SHA256SUMS), so that a download can be checked with `sha256sum -c SHA256SUMS --ignore-missing` or
     # `gh attestation verify <file> --repo KowabungaOfficial/vkPost`. Runs after every job that attaches files.
     name: Checksums and build provenance
-    needs: [publish, source, arch, distro-packages-release, flatpak]
+    needs: [publish, source, arch, distro-packages-release, flatpak, decky]
     if: ${{ github.event_name == 'release' && !cancelled() }}
     runs-on: ubuntu-26.04
     permissions:
@@ -732,7 +757,7 @@ jobs:
           missing=""
           for file in "vkPost-$VERSION.tar.gz" vkPost.conf "vkPost-$TAG-linux.tar.gz" "vkPost-$VERSION.flatpak" \
               "vkpost-$VERSION-1-x86_64.pkg.tar.zst" "lib32-vkpost-$VERSION-1-x86_64.pkg.tar.zst" \
-              "vkpost_$VERSION-1_amd64.deb" "vkpost_$VERSION-1_i386.deb"; do
+              "vkpost_$VERSION-1_amd64.deb" "vkpost_$VERSION-1_i386.deb" "vkPost-decky-$VERSION.zip"; do
             [ -f "assets/$file" ] || missing="$missing $file"
           done
           ls assets/vkpost-"$VERSION"-1.*.x86_64.rpm assets/vkpost-32bit-"$VERSION"-1.*.i686.rpm >/dev/null 2>&1 ||

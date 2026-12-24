@@ -7,6 +7,8 @@
 #include <chrono>
 #include <cstdlib>
 
+#include <unistd.h>
+
 #include "config.hpp"
 #include "config_paths.hpp"
 #include "logger.hpp"
@@ -89,6 +91,47 @@ namespace vkPost
         return next;
     }
 
+    PresetSwitch switchPreset(Config* config, const std::string& request)
+    {
+        PresetSwitch result;
+        const auto&  presets = config->getPresetNames();
+        const std::string name = request;
+        const std::string lower = toLowerCopy(name);
+        if (presets.empty())
+        {
+            result.error = "no presets: add [name] sections to the config";
+            return result;
+        }
+        const std::string current = config->getActivePreset();
+        auto              it      = std::find(presets.begin(), presets.end(), current);
+        std::string       next;
+        if (lower.empty() || lower == "next")
+        {
+            next = current.empty() ? presets.front() : (it == presets.end() || it + 1 == presets.end() ? "" : *(it + 1));
+        }
+        else if (lower == "previous" || lower == "prev")
+        {
+            next = current.empty() ? presets.back() : (it == presets.end() || it == presets.begin() ? "" : *(it - 1));
+        }
+        else if (lower == "default")
+        {
+            next = "";
+        }
+        else if (std::find(presets.begin(), presets.end(), name) != presets.end())
+        {
+            next = name;
+        }
+        else
+        {
+            result.error = "no preset " + name;
+            return result;
+        }
+        config->setActivePreset(next);
+        result.switched = true;
+        result.preset   = next;
+        return result;
+    }
+
     void KeyAction::set(const std::string& keys)
     {
         binding = parseKeyBinding(keys);
@@ -111,6 +154,9 @@ namespace vkPost
         splitKey.set(config->getOption<std::string>("splitKey", ""));
         timingsKey.set(config->getOption<std::string>("timingsKey", ""));
         showTimings = config->getOption<bool>("showTimings", false);
+        remoteEnabled = config->getOption<bool>("remoteControl", true);
+        if (!remoteEnabled)
+            remote.reset();
         autoReload   = config->getOption<bool>("reloadOnConfigChange", true);
         holdToToggle = toLowerCopy(config->getOption<std::string>("toggleMode", "press")) == "hold";
 
@@ -284,6 +330,25 @@ namespace vkPost
         bool preset = presetKey.pressed(keyboard);
         bool reload = reloadKey.pressed(keyboard);
 
+        // commands from outside, and what this process shows for them
+        if (remoteEnabled)
+        {
+            const uint64_t now = nowNs();
+            if (!remote)
+                remote = std::make_unique<RemoteControl>(api);
+            const std::vector<std::string> commands = remote->poll(now);
+            for (const auto& command : commands)
+                runCommand(command, reload, preset);
+            commandsDone += commands.size();
+            // a preset switch or reload happens after this returns, so the state after commands goes out next frame
+            if (commands.empty() && (publishNextFrame || now - lastPublishNs > 100000000))
+            {
+                lastPublishNs = now;
+                remote->publish(stateText(config));
+            }
+            publishNextFrame = !commands.empty();
+        }
+
         if (!reload && autoReload)
         {
             uint64_t now = nowNs();
@@ -300,6 +365,77 @@ namespace vkPost
         }
 
         return reload ? Action::Reload : preset ? Action::NextPreset : Action::None;
+    }
+
+    std::string RuntimeControl::takePresetRequest()
+    {
+        std::string request = std::move(presetRequest);
+        presetRequest.clear();
+        return request;
+    }
+
+    void RuntimeControl::runCommand(const std::string& command, bool& reload, bool& preset)
+    {
+        // the first word, and the rest (a preset name keeps its letter case)
+        const size_t      space = command.find(' ');
+        const std::string verb  = toLowerCopy(command.substr(0, space));
+        std::string       rest;
+        if (space != std::string::npos && command.find_first_not_of(' ', space) != std::string::npos)
+            rest = command.substr(command.find_first_not_of(' ', space));
+        const std::string argument = toLowerCopy(rest);
+        Logger::info("command: " + command);
+        // on/off arguments of split and timings; anything else flips
+        auto set = [&](bool& value) {
+            value = argument == "on" ? true : argument == "off" ? false : !value;
+        };
+        if (verb == "toggle" || verb == "on" || verb == "off")
+        {
+            effectsEnabled = verb == "on" ? true : verb == "off" ? false : !effectsEnabled;
+            notify(effectsEnabled ? "effects on" : "effects off");
+        }
+        else if (verb == "split")
+        {
+            set(splitView);
+            notify(splitView ? "before/after view on" : "before/after view off");
+        }
+        else if (verb == "timings")
+        {
+            set(showTimings);
+            timingsText.clear();
+            timingNames.clear();
+            notify(showTimings ? "GPU times on" : "GPU times off");
+        }
+        else if (verb == "screenshot")
+        {
+            screenshotRequested = true;
+        }
+        else if (verb == "reload")
+        {
+            reload = true;
+        }
+        else if (verb == "preset")
+        {
+            presetRequest = rest;
+            preset        = true;
+        }
+        else
+        {
+            Logger::warn("unknown command: " + command);
+        }
+    }
+
+    std::string RuntimeControl::stateText(Config* config) const
+    {
+        std::string presets;
+        for (const auto& name : config->getPresetNames())
+            presets += (presets.empty() ? "" : ",") + name;
+        std::string chain;
+        for (const auto& name : getConfiguredEffects(config))
+            chain += (chain.empty() ? "" : ",") + name;
+        return "pid=" + std::to_string(getpid()) + "\napp=" + config->getAppName() + "\napi=" + api + "\neffects="
+               + (effectsEnabled ? "on" : "off") + "\npreset=" + config->getActivePreset() + "\npresets=" + presets
+               + "\nchain=" + chain + "\nsplit=" + (splitView ? "on" : "off") + "\ntimings=" + (showTimings ? "on" : "off")
+               + "\nversion=" VKPOST_VERSION "\ncommands=" + std::to_string(commandsDone) + "\n";
     }
 
     void RuntimeControl::reportScreenshots()

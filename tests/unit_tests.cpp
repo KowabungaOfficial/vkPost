@@ -9,6 +9,7 @@
 #include "lut_cube.hpp"
 #include "pixels.hpp"
 #include "reshade_common.hpp"
+#include "remote_control.hpp"
 #include "reshade_preset.hpp"
 #include "runtime_control.hpp"
 #include "reshade/effect_codegen.hpp"
@@ -27,11 +28,16 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace vkPost
@@ -89,6 +95,7 @@ namespace
             fs::create_directories(dir / "data");
             setenv("XDG_CONFIG_HOME", (dir / "config").c_str(), 1);
             setenv("XDG_DATA_HOME", (dir / "data").c_str(), 1);
+            setenv("XDG_CACHE_HOME", (dir / "cache").c_str(), 1);
             unsetenv("VKPOST_CONFIG_FILE");
             unsetenv("VKPOST_CONFIG");
             unsetenv("VKBASALT_CONFIG_FILE");
@@ -421,6 +428,167 @@ namespace
         config.reload();
         CHECK(config.getActivePreset().empty());
         CHECK(config.getPresetNames().size() == 1);
+    }
+
+    void testPresetSwitching()
+    {
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf", "effects = cas\n[warm]\neffects = color\n[Cold One]\neffects = smaa\n[gray]\neffects = none\n");
+        Config config;
+        CHECK(config.getPresetNames().size() == 3);
+        // next and previous wrap through the settings outside of the presets ("")
+        CHECK(switchPreset(&config, "").preset == "warm");
+        CHECK(switchPreset(&config, "next").preset == "ColdOne");
+        CHECK(switchPreset(&config, "NEXT").preset == "gray");
+        CHECK(switchPreset(&config, "next").preset.empty());
+        CHECK(switchPreset(&config, "previous").preset == "gray");
+        CHECK(switchPreset(&config, "prev").preset == "ColdOne");
+        // by name (as the config has it), and default
+        PresetSwitch named = switchPreset(&config, "warm");
+        CHECK(named.switched && named.preset == "warm" && config.getActivePreset() == "warm");
+        CHECK(switchPreset(&config, "default").switched && config.getActivePreset().empty());
+        PresetSwitch unknown = switchPreset(&config, "nope");
+        CHECK(!unknown.switched && unknown.error == "no preset nope" && config.getActivePreset().empty());
+        CHECK(switchToNextPreset(&config) == std::optional<std::string>("warm"));
+
+        sandbox.write("vkPost.conf", "effects = cas\n");
+        config.reload();
+        PresetSwitch none = switchPreset(&config, "next");
+        CHECK(!none.switched && none.error.rfind("no presets", 0) == 0);
+    }
+
+    void testCommands()
+    {
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf", "effects = cas:smaa\n[warm]\neffects = color\n");
+        Config         config;
+        RuntimeControl control;
+        control.start(&config, {});
+        control.remoteEnabled = false; // only the commands, no folder
+        bool reload = false, preset = false;
+
+        control.runCommand("toggle", reload, preset);
+        CHECK(!control.effectsEnabled);
+        control.runCommand("toggle", reload, preset);
+        CHECK(control.effectsEnabled);
+        control.runCommand("off", reload, preset);
+        CHECK(!control.effectsEnabled);
+        control.runCommand("on", reload, preset);
+        CHECK(control.effectsEnabled);
+        control.runCommand("split", reload, preset);
+        CHECK(control.splitView);
+        control.runCommand("split on", reload, preset);
+        CHECK(control.splitView);
+        control.runCommand("split OFF", reload, preset);
+        CHECK(!control.splitView);
+        control.runCommand("timings on", reload, preset);
+        CHECK(control.showTimings);
+        control.runCommand("screenshot", reload, preset);
+        CHECK(control.screenshotRequested && !reload && !preset);
+        control.runCommand("reload", reload, preset);
+        CHECK(reload && !preset);
+        control.runCommand("preset  Cold One", reload, preset);
+        CHECK(preset && control.takePresetRequest() == "Cold One" && control.presetRequest.empty());
+        control.runCommand("preset", reload, preset);
+        CHECK(control.takePresetRequest().empty()); // the next one
+        control.runCommand("dance", reload, preset); // unknown: logged, nothing changes
+        CHECK(control.effectsEnabled && control.showTimings);
+
+        const std::string state = control.stateText(&config);
+        CHECK(state.rfind("pid=" + std::to_string(getpid()) + "\n", 0) == 0);
+        for (const char* line : {"\napp=UnitTestApp\n", "\napi=vulkan\n", "\neffects=on\n", "\npreset=\n", "\npresets=warm\n",
+                                 "\nchain=cas,smaa\n", "\nsplit=off\n", "\ntimings=on\n", "\ncommands=0\n"})
+            CHECK(state.find(line) != std::string::npos);
+    }
+
+    void testRemoteControl()
+    {
+        Sandbox     sandbox;
+        std::string folder;
+        {
+            RemoteControl remote("opengl");
+            CHECK(remote.folder().empty());
+            CHECK(remote.poll(1000000000).empty()); // creates the folder
+            folder = remote.folder();
+            CHECK(RemoteControl::controlRoot() == (sandbox.dir / "cache/vkPost/control").string());
+            CHECK(folder.rfind(RemoteControl::controlRoot() + "/" + std::to_string(getpid()) + "-opengl-", 0) == 0);
+            CHECK(fs::is_directory(folder + "/commands") && fs::exists(folder + "/lock"));
+
+            // the lock is taken while it runs
+            const int fd = open((folder + "/lock").c_str(), O_RDONLY);
+            CHECK(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0);
+            close(fd);
+
+            // commands in the order of their file names, one per line; files starting with "." are being written
+            std::ofstream(folder + "/commands/200-1") << "preset warm\n";
+            std::ofstream(folder + "/commands/100-1") << "toggle\n\n  split on  \n";
+            std::ofstream(folder + "/commands/.300-1") << "off\n";
+            CHECK(remote.poll(1050000000).empty()); // within 100 ms of the last look
+            const auto commands = remote.poll(1200000000);
+            CHECK(commands.size() == 3);
+            CHECK(commands.size() == 3 && commands[0] == "toggle" && commands[1] == "split on" && commands[2] == "preset warm");
+            CHECK(!fs::exists(folder + "/commands/100-1") && !fs::exists(folder + "/commands/200-1"));
+            CHECK(fs::exists(folder + "/commands/.300-1"));
+            CHECK(remote.poll(1400000000).empty());
+            // a command in the same tick of a file system with coarse times: found by the look once a second
+            std::ofstream(folder + "/commands/400-1") << "reload\n";
+            const auto late = remote.poll(2500000000);
+            CHECK(late.size() == 1 && late[0] == "reload");
+
+            remote.publish("effects=on\n");
+            std::ifstream     stateFile(folder + "/state");
+            std::stringstream state;
+            state << stateFile.rdbuf();
+            CHECK(state.str() == "effects=on\n");
+
+            // a forked child leaves the folder alone when it ends
+            const pid_t child = fork();
+            if (child == 0)
+            {
+                CHECK(remote.poll(5000000000).empty());
+                _exit(fs::exists(folder) ? 0 : 1); // without running destructors; the child's copy is checked below
+            }
+            int status = 0;
+            waitpid(child, &status, 0);
+            CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+            if (fork() == 0)
+            {
+                remote.~RemoteControl(); // what the child's exit does with its copy
+                _exit(0);
+            }
+            wait(nullptr);
+            CHECK(fs::exists(folder));
+
+            // the folder of a process that is gone (its lock is free) is removed, a live one isn't
+            fs::create_directories(RemoteControl::controlRoot() + "/1-vulkan-abcdef/commands");
+            std::ofstream(RemoteControl::controlRoot() + "/1-vulkan-abcdef/lock");
+            RemoteControl::removeStale(RemoteControl::controlRoot());
+            CHECK(!fs::exists(RemoteControl::controlRoot() + "/1-vulkan-abcdef"));
+            CHECK(fs::exists(folder));
+        }
+        // and its own folder goes with it
+        CHECK(!folder.empty() && !fs::exists(folder));
+
+        // remoteControl = off: no folder
+        sandbox.write("vkPost.conf", "effects = cas\nremoteControl = off\n");
+        Config         config;
+        RuntimeControl control;
+        control.start(&config, {});
+        control.update(&config);
+        CHECK(!control.remote);
+        CHECK(!fs::exists(RemoteControl::controlRoot()) || fs::is_empty(RemoteControl::controlRoot()));
+    }
+
+    void testDownloadedShaders()
+    {
+        Sandbox sandbox;
+        // a collection `vkpost shaders install` put there, and one being downloaded (in a folder starting with ".")
+        sandbox.write("data/vkPost/shaders/Mine/Shaders/Sub/Found.fx", "technique T {}\n");
+        sandbox.write("data/vkPost/shaders/.download.abc/Mine/Shaders/Half.fx", "technique T {}\n");
+        sandbox.write("vkPost.conf", "effects = a:b\na = Found.fx\nb = Half.fx\n");
+        Config config;
+        CHECK(reshadeShaderFile(&config, "a") == (sandbox.dir / "data/vkPost/shaders/Mine/Shaders/Sub/Found.fx").string());
+        CHECK(throws([&] { reshadeShaderFile(&config, "b"); }));
     }
 
     void testAppConfig()
@@ -875,6 +1043,10 @@ int main()
     testKeyBindings();
     testAppNames();
     testPresets();
+    testPresetSwitching();
+    testCommands();
+    testRemoteControl();
+    testDownloadedShaders();
     testAppConfig();
     testTextLayout();
     testPixelFormats();

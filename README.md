@@ -39,6 +39,8 @@ vkPost is a continuation of where vkBasalt left off.
 | Presets | One set of settings | `[sections]` in the config, **switched in game** with `presetKey` |
 | Per-game settings | A config in the game's folder | `~/.config/vkPost/apps/<game>.conf`, found by executable name, also for Proton/Wine games |
 | Comparing | Toggle on and off | **Before/after split view**, or hold the toggle key to see the original |
+| Control from outside the game | | **`vkpost toggle`, `vkpost preset next`, `vkpost status`** (for scripts, controller buttons, keyboard shortcuts) and a **Steam Deck plugin** for Decky Loader |
+| Getting ReShade shaders | Download them yourself | **`vkpost shaders install`** downloads the tested collections, and games find their shaders by file name |
 | Screenshots | | **PNG with the effects**, optionally also without, from a key (also HDR and 10-bit swapchains) |
 | Feedback in game | None, check the terminal | **On-screen messages**: on/off, presets, reloads, screenshots and effects that failed to load |
 | Excluding games when enabled globally | | `bypassApps = steamwebhelper:obs` or `bypass = on` per game |
@@ -375,7 +377,17 @@ SMAA with `smaaEdgeDetection = depth` and ReShade shaders that use depth need `d
 
 #### Reshade Fx Shaders
 
-To run ReShade FX shaders, e.g. shaders from the [reshade repo](https://github.com/crosire/reshade-shaders), give a shader a name, set the name to the shader path and add the name to `effects` like every other effect:
+`vkpost shaders install` downloads ReShade shader collections for every game: ReShade's own shaders, SweetFX, prod80, qUINT, FXShaders, AstrayFX, Marty's iMMERSE and Lilium's HDR shaders, the versions vkPost's tests run every shader of. `vkpost shaders list` shows them, `vkpost shaders install SweetFX iMMERSE` downloads only those (and ReShade's own, whose include files the others need), `vkpost shaders update` gets the versions of a newer vkPost and `vkpost shaders remove NAME` deletes one. They go into `~/.local/share/vkPost/shaders` (or `$XDG_DATA_HOME/vkPost/shaders`), and games find them by file name:
+
+```ini
+effects = clarity:vibrance
+clarity = Clarity.fx
+vibrance = Vibrance.fx
+```
+
+For Flatpak Steam, put them into its folder: `vkpost shaders install --dir ~/.var/app/com.valvesoftware.Steam/data/vkPost/shaders`. Each collection keeps its license file; they're the work of their authors.
+
+Shaders from anywhere else, e.g. the [reshade repo](https://github.com/crosire/reshade-shaders), work too: give a shader a name, set the name to the shader path and add the name to `effects` like every other effect:
 
 ```ini
 effects = colorfulness:denoise
@@ -432,6 +444,23 @@ The [HOME](https://en.wikipedia.org/wiki/Home_key) key toggles the effects on an
 | `presetKey` | Next preset |
 | `splitKey` | Before/after view on/off |
 | `screenshotKey` | Save a screenshot |
+
+##### Control From Outside The Game
+The `vkpost` command controls the games that run with vkPost, for scripts, keyboard shortcuts of the desktop, controller button bindings (Steam Input can run a command), or a second screen:
+
+```sh
+vkpost status                  # the games with vkPost and what they show
+vkpost toggle                  # effects on/off (also: vkpost on, vkpost off)
+vkpost preset next             # or previous, default, or a preset's name: vkpost preset sharp
+vkpost split                   # before/after view on/off (vkpost split on, vkpost split off)
+vkpost timings                 # GPU times on/off
+vkpost screenshot
+vkpost reload
+```
+
+A command goes to every game with vkPost, `--app NAME` sends it to one (the name `vkpost status` shows). Games take it with their next frame, Vulkan and OpenGL games, native and Proton games, also in Steam's container runtime and in Flatpak apps. Each game has a folder in `~/.cache/vkPost/control` for that, which it removes when it ends; `remoteControl = off` in the config turns it off.
+
+On the Steam Deck, the [Decky plugin](decky/README.md) does the same from the Quick Access menu: effects on and off, presets, the before/after view, GPU times and screenshots, for the game that runs.
 
 ##### Key Names
 Keys use X11 names, for example `Home`, `End`, `Insert`, `Delete`, `Prior` (Page Up), `Next` (Page Down), `F1` to `F12`, `Scroll_Lock`, `Pause`, `Control_L`, `Shift_L`, `Alt_L`, letters (`a`) and digits (`1`). The full list is in `/usr/include/X11/keysymdef.h` (without the `XK_` prefix).
@@ -520,7 +549,7 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bo
 
 `tests/run-stress-tests.sh builddir` runs `vkpost-stress-test` without a window (it needs a driver with `VK_EXT_headless_surface`, e.g. lavapipe) under the validation layer with synchronization validation: many swapchain recreations at odd sizes from 1×1, several swapchains presented at once, devices presenting from several threads, the config rewritten while presenting, devices destroyed with their swapchains still alive, devices created like DXVK does, every surface format, on-screen messages, the before/after view and screenshots on every frame, and bypassed applications. Build with `-Db_sanitize=address,undefined` to run it, and the unit and runtime tests, with AddressSanitizer and UndefinedBehaviorSanitizer. `tests/fuzz/fuzz_parsers.cpp` is a libFuzzer harness for the config, `.cube` and key name parsers, the build command is at its top.
 
-`tests/run-gl-tests.sh builddir` tests the OpenGL version (build with `-Dtests=true`; the test programs need the OpenGL, EGL and X11 development files, and SDL2 for the SDL tests): GLX and EGL contexts, core, compatibility and legacy profiles, OpenGL ES 3.2 (also as if the driver had none of the optional ES extensions, with `VKPOST_GL_HIDE_EXTENSIONS`), OpenGL loaded directly or with `dlopen` and `dlsym` like SDL does, multisampled windows, resizes and framebuffer objects left bound, with debug contexts that report every OpenGL error vkPost would cause and a check of the program's OpenGL state after every frame. It checks what the window shows for every built-in effect, ReShade shaders (also the image orientation and passes that write the back buffer), the keys, screenshots, the before/after view, messages, presets, the launcher with OpenGL and Vulkan programs, OpenGL on Zink with both the OpenGL library and the Vulkan layer (the effects must be applied once), `--zink`, and SDL programs on X11 and on native Wayland (with sway). It also checks depth from the window and from framebuffer objects, multisampled ones too. `RESHADE_SHADERS` works like for the runtime tests, and runs every shader in desktop OpenGL and in OpenGL ES (`tests/reshade-expected-skips-es.txt` lists the ones ES can't run).
+`tests/run-gl-tests.sh builddir` tests the OpenGL version (build with `-Dtests=true`; the test programs need the OpenGL, EGL and X11 development files, and SDL2 for the SDL tests): GLX and EGL contexts, core, compatibility and legacy profiles, OpenGL ES 3.2 (also as if the driver had none of the optional ES extensions, with `VKPOST_GL_HIDE_EXTENSIONS`), OpenGL loaded directly or with `dlopen` and `dlsym` like SDL does, multisampled windows, resizes and framebuffer objects left bound, with debug contexts that report every OpenGL error vkPost would cause and a check of the program's OpenGL state after every frame. It checks what the window shows for every built-in effect, ReShade shaders (also the image orientation and passes that write the back buffer), the keys, screenshots, the before/after view, messages, presets, the launcher with OpenGL and Vulkan programs, OpenGL on Zink with both the OpenGL library and the Vulkan layer (the effects must be applied once), `--zink`, and SDL programs on X11 and on native Wayland (with sway). It also checks depth from the window and from framebuffer objects, multisampled ones too, the control from outside with the `vkpost` command and the Decky plugin's backend, and `vkpost shaders` (CI downloads the collections it tests with it). `RESHADE_SHADERS` works like for the runtime tests, and runs every shader in desktop OpenGL and in OpenGL ES (`tests/reshade-expected-skips-es.txt` lists the ones ES can't run).
 
 `tests/run-dx-tests.sh builddir` runs small Direct3D 9, 11 and 12 programs (`tests/windows/dxtest.c`, built with MinGW) under Wine with DXVK and VKD3D-Proton, the way Proton runs Windows games, and checks what their window shows without vkPost, with the layer, with the `vkpost` launcher, in a screenshot and with the toggle key (set `DXVK_DIR` and `VKD3D_DIR` to unpacked releases, `WINE` to the Wine binary).
 
@@ -557,6 +586,6 @@ Only the Vulkan loader reads it, to load the Vulkan layer, and OpenGL has no lay
 #### Does it work on Wayland?
 Yes. Effects and key bindings work in native Wayland games and in XWayland games.
 #### Will there be a GUI in the future?
-Not for this project, but if anyone wants to make one they are free to. Since the config reloads live, any text editor works as a GUI, and tools that write a `vkBasalt.conf` such as GOverlay work too. In game, presets, the before/after view and on-screen messages cover what a menu is mostly used for.
+Not a settings editor: since the config reloads live, any text editor works as one, and tools that write a `vkBasalt.conf` such as GOverlay work too. In game, presets, the before/after view and on-screen messages cover what a menu is mostly used for, and on the Steam Deck the [Decky plugin](decky/README.md) turns the effects on and off and switches presets from the Quick Access menu. Anything else can control a game with the [`vkpost` command](#control-from-outside-the-game).
 #### Do ReShade shaders work?
 Yes, see [Reshade Fx Shaders](#reshade-fx-shaders). The built in compiler is ReShade 6.9.1, and compute shaders work too, in Vulkan, OpenGL and OpenGL ES games. Shaders that use depth need `depthCapture = on`.

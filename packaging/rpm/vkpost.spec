@@ -21,6 +21,7 @@ BuildRequires:  pkgconfig(xkbcommon)
 # loaded at run time, for key bindings in native Wayland games
 Recommends:     libwayland-client
 Recommends:     libxkbcommon
+Recommends:     curl
 
 %description
 vkPost enhances the visuals of Vulkan games and of DirectX games through DXVK and

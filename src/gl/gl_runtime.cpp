@@ -492,6 +492,7 @@ void main()
         {
             if (!control.initialized)
             {
+                control.api = "opengl";
                 control.start(config.get(), allErrors());
             }
 
@@ -507,14 +508,14 @@ void main()
                 }
                 else
                 {
-                    const std::optional<std::string> preset = switchToNextPreset(config.get());
-                    if (!preset)
+                    const PresetSwitch preset = switchPreset(config.get(), control.takePresetRequest());
+                    if (!preset.switched)
                     {
-                        control.notify("no presets: add [name] sections to the config");
+                        control.notify(preset.error, !config->getPresetNames().empty()); // an unknown name is an error
                         control.reportScreenshots();
                         return;
                     }
-                    prefix = "preset " + (preset->empty() ? std::string("default") : *preset) + ": ";
+                    prefix = "preset " + (preset.preset.empty() ? std::string("default") : preset.preset) + ": ";
                 }
                 control.applyConfig(config.get());
                 // the other contexts rebuild on their next frame; this one is current and rebuilds now

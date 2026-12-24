@@ -114,7 +114,8 @@ namespace vkPost
             std::vector<std::filesystem::path> collections;
             for (const auto& entry : std::filesystem::directory_iterator(data + "/vkPost/shaders", error))
             {
-                if (entry.is_directory(error))
+                // folders starting with "." are downloads in progress and old versions being replaced
+                if (entry.is_directory(error) && entry.path().filename().string().front() != '.')
                     collections.push_back(entry.path());
             }
             std::sort(collections.begin(), collections.end()); // the same order every time

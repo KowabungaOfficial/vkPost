@@ -344,6 +344,56 @@ FX
         esac
     done
 
+    echo "== control from outside (vkpost status, preset, screenshot, off)"
+    # Uniform.fx in gray, and blue in the preset [blue]; the screenshots that vkpost asks for show which is on
+    if [ -f "$BUILD_DIR/src/vkpost" ]; then
+        log="$WORK/remote-control.log"
+        CONTROL_SHOTS="$WORK/control-shots"
+        mkdir -p "$CONTROL_SHOTS"
+        printf 'effects = uni\nuni = %s\nscreenshotDir = %s\n[blue]\nTestEnable = true\n' "$UNIFORM_FX" "$CONTROL_SHOTS" >"$WORK/control.conf"
+        export XDG_CACHE_HOME="$WORK/cache"
+        VKPOST_CONFIG_FILE="$WORK/control.conf" timeout 60 vkcube --width 160 --height 120 >"$log" 2>&1 &
+        CUBE_PID=$!
+        sleep 4
+        problems=""
+        shot_color() {
+            local before after
+            before="$(ls "$CONTROL_SHOTS" | wc -l)"
+            sh "$BUILD_DIR/src/vkpost" screenshot >>"$WORK/remote-control-cli.log" 2>&1
+            for _ in $(seq 50); do
+                after="$(ls "$CONTROL_SHOTS" | wc -l)"
+                [ "$after" -gt "$before" ] && break
+                sleep 0.1
+            done
+            sleep 0.3 # written by a thread of its own
+            convert "$CONTROL_SHOTS/$(ls -t "$CONTROL_SHOTS" | head -n1)" -colorspace sRGB -format '%[fx:int(255*mean.r)],%[fx:int(255*mean.g)],%[fx:int(255*mean.b)]' info: 2>/dev/null
+        }
+        status="$(sh "$BUILD_DIR/src/vkpost" status 2>&1)"
+        case "$status" in
+            "vkcube (Vulkan, pid "*"): effects on, preset default (presets: blue), effects: uni") ;;
+            *) problems+="status: $status; " ;;
+        esac
+        sh "$BUILD_DIR/src/vkpost" preset blue --app vkcube >>"$WORK/remote-control-cli.log" 2>&1 || problems+="preset blue failed; "
+        color="$(shot_color)"
+        case "$color" in 0,0,25[0-5]) ;; *) problems+="the preset blue's screenshot is '$color'; " ;; esac
+        sh "$BUILD_DIR/src/vkpost" off >>"$WORK/remote-control-cli.log" 2>&1 || problems+="off failed; "
+        color="$(shot_color)"
+        case "$color" in 0,0,25[0-5] | "") problems+="with the effects off the screenshot is '$color'; " ;; esac
+        sh "$BUILD_DIR/src/vkpost" status | grep -q "effects off, preset blue" || problems+="status after: $(sh "$BUILD_DIR/src/vkpost" status 2>&1); "
+        kill "$CUBE_PID" 2>/dev/null
+        wait "$CUBE_PID" 2>/dev/null
+        unset XDG_CACHE_HOME
+        if [ -n "$problems" ]; then
+            echo "FAIL  remote-control: $problems"
+            FAILED=$((FAILED + 1))
+            FAILED_NAMES+=("remote-control")
+        else
+            check_log remote-control 0 "$log"
+        fi
+    else
+        echo "SKIP  remote-control (no vkpost launcher, the OpenGL version isn't built)"
+    fi
+
     echo "== ReShade presets and techniques"
     # fills with one color per technique; the last technique that runs decides the color. Defines.fx shows its
     # preprocessor definitions, Uniform.fx (above) its uniforms

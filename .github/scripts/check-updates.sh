@@ -69,20 +69,19 @@ for header in src/stb/*.h; do
 done
 rm -rf "$stb"
 
-# the ReShade shader collections the tests run, pinned in .github/workflows/ci.yml ("fetch <folder> <repository> <commit>")
-while read -r folder url commit; do
-    case "$folder" in
-        */reshade-shaders) branch=refs/heads/slim ;;
-        */reshade-legacy) branch=refs/heads/legacy ;;
-        *) branch=HEAD ;;
-    esac
-    head="$(git ls-remote "$url" "$branch" 2>/dev/null | head -n1 | cut -f1)"
+# the ReShade shader collections `vkpost shaders` downloads and the tests run, pinned in src/vkpost.in
+# ("<name> <owner/repository> <branch or -> <commit> <description>" lines between "cat <<'EOF'" and "EOF")
+while read -r name repository branch commit _; do
+    url="https://github.com/$repository"
+    ref=HEAD
+    [ "$branch" = - ] || ref="refs/heads/$branch"
+    head="$(git ls-remote "$url" "$ref" 2>/dev/null | head -n1 | cut -f1)"
     if [ -z "$head" ]; then
-        problem "couldn't check $url ($branch)"
+        problem "couldn't check $url ($ref)"
     elif [ "$head" != "$commit" ]; then
-        note "**Shaders** $url has new commits (${branch#refs/heads/}: ${head:0:12}, the tests use ${commit:0:12}): $url/compare/$commit...$head"
+        note "**Shaders** $name ($url) has new commits (${ref#refs/heads/}: ${head:0:12}, vkPost uses ${commit:0:12}): $url/compare/$commit...$head"
     fi
-done < <(sed -n 's/^ *fetch \(\/tmp\/[^ ]*\) \(https:[^ ]*\) \([0-9a-f]\{40\}\)$/\1 \2 \3/p' .github/workflows/ci.yml)
+done < <(sed -n '/^collections()/,/^}/p' src/vkpost.in | sed -n "/<<'EOF'/,/^EOF/p" | sed '1d;$d')
 
 if [ -n "$UPDATES" ]; then
     printf '%s' "$UPDATES"

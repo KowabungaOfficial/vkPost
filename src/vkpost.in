@@ -7,21 +7,345 @@
 # Steam launch options: vkpost %command%
 #
 # It enables the Vulkan layer (ENABLE_VKPOST=1) and loads vkPost's OpenGL library into the game (LD_PRELOAD); the one
-# the game uses applies the effects. The OpenGL library needs OpenGL 4.3, which every current Mesa and NVIDIA driver
-# has. When a game's OpenGL runs on Vulkan with Mesa's Zink, the Vulkan layer applies the effects and the OpenGL library
-# stays out of the way, so they're never applied twice.
+# the game uses applies the effects. The OpenGL library needs OpenGL 4.3 or OpenGL ES 3.2, which every current Mesa and
+# NVIDIA driver has. When a game's OpenGL runs on Vulkan with Mesa's Zink, the Vulkan layer applies the effects and the
+# OpenGL library stays out of the way, so they're never applied twice.
 #
 # --zink runs the game's OpenGL on Vulkan with Zink and applies the Vulkan layer, without the OpenGL library. For OpenGL
-# games the OpenGL library doesn't work with (OpenGL ES games, for example); it needs Mesa with Zink and a Vulkan driver.
+# games the OpenGL library doesn't work with (older drivers, for example); it needs Mesa with Zink and a Vulkan driver.
+#
+# It also controls the games that run with vkPost, and downloads ReShade shaders:
+#
+#   vkpost status                            the games with vkPost and what they show
+#   vkpost toggle | on | off                 effects on and off
+#   vkpost preset [next | previous | default | NAME]
+#   vkpost split [on | off]                  the before/after view
+#   vkpost timings [on | off]                the GPU time of each effect
+#   vkpost screenshot | reload
+#   vkpost shaders list | install [NAME...] | update | remove NAME...
+#
+# The control commands go to every game with vkPost, or with --app NAME to the one of that name (as `vkpost status`
+# shows it). Each game has a folder in <cache folder>/vkPost/control (also in a Flatpak app's cache folder) where
+# commands are put and that says what it shows; see src/remote_control.hpp.
 
 set -e
 
 usage()
 {
-    echo "usage: vkpost [--zink] game [arguments...]" >&2
-    echo "runs a Vulkan, DirectX (DXVK, VKD3D-Proton) or OpenGL game with vkPost's effects; in Steam's launch options: vkpost %command%" >&2
+    cat >&2 <<'EOF'
+usage: vkpost [--zink] game [arguments...]
+       runs a Vulkan, DirectX (DXVK, VKD3D-Proton) or OpenGL game with vkPost's effects;
+       in Steam's launch options: vkpost %command%
+
+       vkpost status                       the running games with vkPost and what they show
+       vkpost toggle | on | off            turns the effects on and off
+       vkpost preset [next | previous | default | NAME]
+       vkpost split [on | off]             the before/after view
+       vkpost timings [on | off]           the GPU time of each effect
+       vkpost screenshot | reload
+           add --app NAME for one game only (the name `vkpost status` shows)
+
+       vkpost shaders list                 the ReShade shader collections vkPost can download
+       vkpost shaders install [NAME...]    downloads them (all without a name), for every game
+       vkpost shaders update               downloads newer versions of the installed ones
+       vkpost shaders remove NAME...
+           add --dir FOLDER to put them elsewhere, e.g. for Flatpak Steam:
+           --dir ~/.var/app/com.valvesoftware.Steam/data/vkPost/shaders
+EOF
     exit 1
 }
+
+fail()
+{
+    echo "vkpost: $*" >&2
+    exit 1
+}
+
+# ---- control of running games ----------------------------------------------------------------------------------------
+
+# the folders of the processes that run with vkPost; the ones of processes that are gone (their lock is free) are
+# removed on the way
+control_folders()
+{
+    for root in "${XDG_CACHE_HOME:-$HOME/.cache}/vkPost/control" "$HOME"/.var/app/*/cache/vkPost/control; do
+        [ -d "$root" ] || continue
+        for folder in "$root"/*; do
+            [ -f "$folder/lock" ] || continue
+            if command -v flock >/dev/null 2>&1 && flock -n "$folder/lock" true 2>/dev/null; then
+                rm -rf "$folder"
+                continue
+            fi
+            printf '%s\n' "$folder"
+        done
+    done
+}
+
+# state_value <folder> <key>
+state_value()
+{
+    sed -n "s/^$2=//p" "$1/state" 2>/dev/null | head -n 1
+}
+
+# lines: sets the field separator to a line feed and turns off globbing, for loops over lists of paths
+newline='
+'
+lines()
+{
+    IFS="$newline"
+    set -f
+}
+
+lower()
+{
+    printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+control_status()
+{
+    found=0
+    folders=$(control_folders)
+    lines
+    for folder in $folders; do
+        [ -f "$folder/state" ] || continue
+        found=1
+        api=$(state_value "$folder" api)
+        case "$api" in vulkan) api=Vulkan ;; opengl) api=OpenGL ;; esac
+        preset=$(state_value "$folder" preset)
+        presets=$(state_value "$folder" presets)
+        chain=$(state_value "$folder" chain)
+        printf '%s (%s, pid %s): effects %s, preset %s' "$(state_value "$folder" app)" "$api" "$(state_value "$folder" pid)" \
+            "$(state_value "$folder" effects)" "${preset:-default}"
+        [ -n "$presets" ] && printf ' (presets: %s)' "$(printf '%s' "$presets" | sed 's/,/, /g')"
+        printf ', effects: %s' "$(printf '%s' "${chain:-none}" | sed 's/,/, /g')"
+        [ "$(state_value "$folder" split)" = on ] && printf ', before/after view'
+        [ "$(state_value "$folder" timings)" = on ] && printf ', GPU times'
+        printf '\n'
+    done
+    [ "$found" = 1 ] || { echo "no game with vkPost is running"; exit 1; }
+}
+
+# send <app or ""> <command>: puts the command into the folder of each matching game and waits until they took it
+control_send()
+{
+    app="$1"
+    command="$2"
+    sent=""
+    folders=$(control_folders)
+    lines
+    for folder in $folders; do
+        [ -d "$folder/commands" ] || continue
+        if [ -n "$app" ] && [ "$(lower "$(state_value "$folder" app)")" != "$(lower "$app")" ]; then
+            continue
+        fi
+        stamp=$(date +%s%N 2>/dev/null)
+        case "$stamp" in *N | "") stamp=$(date +%s)000000000 ;; esac
+        temporary="$folder/commands/.$$"
+        # the number of commands the game did so far: one more, and its state says what the command did
+        done_before=$(state_value "$folder" commands)
+        if ! printf '%s\n' "$command" >"$temporary" || ! mv -f "$temporary" "$folder/commands/$stamp-$$"; then
+            rm -f "$temporary"
+            continue
+        fi
+        sent="$sent$newline$folder ${done_before:-0}"
+    done
+    if [ -z "$sent" ]; then
+        if [ -n "$app" ]; then fail "no game called $app runs with vkPost (vkpost status shows the ones that do)"; fi
+        fail "no game with vkPost is running"
+    fi
+    # a game takes commands within a frame or two, unless it's paused or not drawing
+    tries=0
+    while [ "$tries" -lt 40 ]; do
+        waiting=0
+        for entry in $sent; do
+            done_now=$(state_value "${entry% *}" commands)
+            [ "${done_now:-0}" -gt "${entry##* }" ] || waiting=1
+        done
+        [ "$waiting" = 0 ] && return 0
+        sleep 0.05
+        tries=$((tries + 1))
+    done
+    echo "vkpost: sent, but not every game took it yet (they take it with the next frame they draw)" >&2
+}
+
+control_command()
+{
+    verb="$1"
+    shift
+    app=""
+    words=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --app) [ $# -ge 2 ] || usage; app="$2"; shift 2 ;;
+            --app=*) app="${1#--app=}"; shift ;;
+            *) words="${words:+$words }$1"; shift ;;
+        esac
+    done
+    case "$verb" in
+        toggle | on | off | screenshot | reload) [ -z "$words" ] || usage ;;
+        split | timings) case "$words" in "" | on | off) ;; *) usage ;; esac ;;
+        preset) case "$words" in *"
+"*) usage ;; esac ;;
+    esac
+    control_send "$app" "$verb${words:+ $words}"
+}
+
+# ---- ReShade shader collections --------------------------------------------------------------------------------------
+
+# name, GitHub repository, branch ("-" for the default one), commit and description of each collection; the commits are
+# the ones vkPost's tests run every shader of (CI downloads them with `vkpost shaders install`, and a weekly check says
+# when there are newer ones)
+collections()
+{
+    cat <<'EOF'
+reshade-shaders crosire/reshade-shaders slim fd0022170615ce0d8162d219bff07232fa6dd84f ReShade's own shaders and include files (DisplayDepth, UIMask, LUT, Deband)
+reshade-legacy crosire/reshade-shaders legacy bcb5ba54199f4455026dd8ba66dc1b74461d3152 The older shaders of ReShade's repository (AdaptiveSharpen, Bloom, Colourfulness, DOF, ...)
+SweetFX CeeJayDK/SweetFX - 93ddf39b357f5da534ed6d34ba4ec8cc7dcfa361 SweetFX by CeeJay.dk (Technicolor, LiftGammaGain, Curves, Vignette, CAS, ...)
+prod80 prod80/prod80-ReShade-Repository - 1c2ed5b093b03c558bfa6aea45c2087052e99554 prod80's color correction and grading shaders, with LUTs
+qUINT martymcmodding/qUINT - 98fed77b26669202027f575a6d8f590426c21ebd Marty McFly's qUINT (MXAO, SSR, depth of field, Lightroom, bloom)
+FXShaders luluco250/FXShaders - 76365e35c48e30170985ca371e67d8daf8eb9a98 luluco250's FXShaders (NeoBloom, MagicHDR, tone mappers, lens effects, ...)
+AstrayFX BlueSkyDefender/AstrayFX - 59bae8b33e34f37a8e521e666864085ccbf08535 BlueSkyDefender's AstrayFX (Clarity, Smart Sharp, NFAA, BloomingHDR, ...)
+iMMERSE martymcmodding/iMMERSE - f57d3afa1ebe5d1fd6152d4f6fb9a2e75bd1d1cb Marty McFly's iMMERSE (SMAA, MXAO, Sharpen, Solaris, film grain)
+LiliumHDR EndlesslyFlowering/ReShade_HDR_shaders - b1ada21b27666aa0703c6f9b9d83c389e92063a1 Lilium's HDR shaders (analysis, tone mapping, inverse tone mapping, ...)
+EOF
+}
+
+shaders_folder="${XDG_DATA_HOME:-$HOME/.local/share}/vkPost/shaders"
+
+# download <url> <file>
+download()
+{
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --retry 2 -o "$2" "$1"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O "$2" "$1"
+    else
+        fail "downloading shaders needs curl or wget"
+    fi
+}
+
+# installed_commit <name>: the commit of an installed collection, empty if it isn't installed
+installed_commit()
+{
+    sed -n 's/^commit=//p' "$shaders_folder/$1/.vkpost-collection" 2>/dev/null | head -n 1
+}
+
+# install_collection <name> <repository> <commit> <description>
+install_collection()
+{
+    name="$1"
+    repository="$2"
+    commit="$3"
+    mkdir -p "$shaders_folder"
+    # unpacked next to the collections, in a folder vkPost leaves alone (it starts with "."), and then renamed into place
+    work=$(mktemp -d "$shaders_folder/.download.XXXXXX")
+    echo "downloading $name from https://github.com/$repository"
+    if ! download "https://github.com/$repository/archive/$commit.tar.gz" "$work/archive.tar.gz" ||
+        ! mkdir -p "$work/unpacked" || ! tar -xzf "$work/archive.tar.gz" -C "$work/unpacked"; then
+        rm -rf "$work"
+        echo "vkpost: couldn't download $name" >&2
+        return 1
+    fi
+    top=$(find "$work/unpacked" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+    if [ -z "$top" ] || [ ! -d "$top/Shaders" ]; then
+        rm -rf "$work"
+        echo "vkpost: $name has no Shaders folder" >&2
+        return 1
+    fi
+    mkdir "$work/$name"
+    mv "$top/Shaders" "$work/$name/"
+    [ -d "$top/Textures" ] && mv "$top/Textures" "$work/$name/"
+    for file in "$top"/LICENSE* "$top"/README*; do
+        [ -f "$file" ] && mv "$file" "$work/$name/"
+    done
+    printf 'name=%s\nrepository=https://github.com/%s\ncommit=%s\n' "$name" "$repository" "$commit" >"$work/$name/.vkpost-collection"
+    rm -rf "$shaders_folder/.old-$name"
+    [ -d "$shaders_folder/$name" ] && mv "$shaders_folder/$name" "$shaders_folder/.old-$name"
+    mv "$work/$name" "$shaders_folder/$name"
+    rm -rf "$shaders_folder/.old-$name" "$work"
+    echo "installed $name in $shaders_folder/$name"
+}
+
+shaders_command()
+{
+    [ $# -gt 0 ] || usage
+    action="$1"
+    shift
+    names=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --dir) [ $# -ge 2 ] || usage; shaders_folder="$2"; shift 2 ;;
+            --dir=*) shaders_folder="${1#--dir=}"; shift ;;
+            -*) usage ;;
+            *) names="$names $1"; shift ;;
+        esac
+    done
+    # the names must be in the list
+    for wanted in $names; do
+        collections | awk -v n="$wanted" '$1 == n { found = 1 } END { exit !found }' || fail "no collection $wanted (vkpost shaders list shows them)"
+    done
+    case "$action" in
+        list)
+            [ -z "$names" ] || usage
+            collections | while read -r name repository _ commit description; do
+                installed=$(installed_commit "$name")
+                if [ -z "$installed" ]; then
+                    state="not installed"
+                elif [ "$installed" = "$commit" ]; then
+                    state="installed"
+                else
+                    state="installed, vkpost shaders update has a newer version"
+                fi
+                printf '%-16s %s\n%-16s https://github.com/%s (%s)\n' "$name" "$description" "" "$repository" "$state"
+            done
+            echo "folder: $shaders_folder"
+            ;;
+        install | update)
+            [ "$action" = install ] || [ -z "$names" ] || usage
+            # the other collections include ReShade.fxh and ReShadeUI.fxh, which come with reshade-shaders
+            case " $names " in
+                "  " | *" reshade-shaders "*) ;;
+                *) [ -n "$(installed_commit reshade-shaders)" ] || names="reshade-shaders$names" ;;
+            esac
+            result=0
+            while read -r name repository _ commit description; do
+                if [ -n "$names" ]; then
+                    case " $names " in *" $name "*) ;; *) continue ;; esac
+                fi
+                if [ "$action" = update ]; then
+                    installed=$(installed_commit "$name")
+                    [ -n "$installed" ] && [ "$installed" != "$commit" ] || continue
+                fi
+                install_collection "$name" "$repository" "$commit" "$description" || result=1
+            done <<EOF
+$(collections)
+EOF
+            [ "$action" = update ] && [ "$result" = 0 ] && echo "the installed collections are up to date"
+            [ "$action" = install ] && [ "$result" = 0 ] &&
+                echo "games find these shaders by file name: effects = name and name = File.fx in vkPost.conf"
+            return "$result"
+            ;;
+        remove)
+            [ -n "$names" ] || usage
+            for name in $names; do
+                if [ -d "$shaders_folder/$name" ]; then
+                    rm -rf "${shaders_folder:?}/$name"
+                    echo "removed $name"
+                else
+                    echo "$name isn't installed"
+                fi
+            done
+            ;;
+        *) usage ;;
+    esac
+}
+
+# ---- running a game --------------------------------------------------------------------------------------------------
+
+case "${1:-}" in
+    status) [ $# = 1 ] || usage; control_status; exit 0 ;;
+    toggle | on | off | preset | split | timings | screenshot | reload) control_command "$@"; exit 0 ;;
+    shaders) shift; shaders_command "$@"; exit $? ;;
+esac
 
 zink=0
 while [ $# -gt 0 ]; do
@@ -50,6 +374,7 @@ fi
 
 # $LIB is expanded by the dynamic loader to the library folder of each program (lib64, lib32, lib/x86_64-linux-gnu,
 # ...), so 64 and 32-bit games each get their version; VKPOST_GL_LIBRARY overrides the path
+# shellcheck disable=SC2016 # $LIB is for the dynamic loader
 default_library='@gl_library@'
 library="${VKPOST_GL_LIBRARY:-$default_library}"
 if [ -n "$library" ]; then

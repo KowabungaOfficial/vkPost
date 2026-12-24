@@ -1,0 +1,11 @@
+{
+  "name": "vkPost",
+  "author": "KowabungaOfficial",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["graphics", "reshade", "post-processing"],
+    "description": "Controls vkPost's effects (sharpening, anti-aliasing, color, ReShade shaders) in games that run with vkPost: on and off, presets, the before/after view, GPU times and screenshots.",
+    "image": "https://opengraph.githubassets.com/1/KowabungaOfficial/vkPost"
+  }
+}

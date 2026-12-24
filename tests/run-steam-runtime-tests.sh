@@ -96,6 +96,30 @@ problems=""
 grep -q '^vkPost info:  application: vulkan-instance-test' "$WORK/$name.log" || problems+="the Vulkan layer wasn't loaded in the container; "
 if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
 
+# control from the host: the program runs in the container, `vkpost status` and `vkpost off` on the host see it through
+# its folder in ~/.cache/vkPost/control (the container shares the home folder) and turn its effects off
+name=control-from-host
+(cd "$WORK" && VKPOST_CONFIG="$GRAY" VKPOST_LOG_LEVEL=info timeout 300 vkpost "$ENTRY" --verb=waitforexitandrun -- \
+    "$APP" --frames 400 --wait-ms 50 >"$WORK/$name.log" 2>&1) &
+control_pid=$!
+problems=""
+seen=""
+for _ in $(seq 1 600); do
+    seen="$(vkpost status 2>/dev/null | grep '^vkpost-gl-test-app (OpenGL' || true)"
+    [ -n "$seen" ] && break
+    sleep 0.1
+done
+if [ -z "$seen" ]; then
+    problems+="vkpost status doesn't see the program in the container: $(vkpost status 2>&1); "
+else
+    vkpost off --app vkpost-gl-test-app >>"$WORK/$name-cli.log" 2>&1 || problems+="vkpost off failed: $(cat "$WORK/$name-cli.log"); "
+    vkpost status | grep -q "^vkpost-gl-test-app (OpenGL.*effects off" || problems+="status after off: $(vkpost status 2>&1); "
+fi
+wait "$control_pid"
+grep -q "^pixel top 204,51,51" "$WORK/$name.log" || problems+="$(grep -m1 '^pixel top' "$WORK/$name.log" || echo 'no pixels'), the effects weren't off at the end; "
+grep -q 'vkPost err' "$WORK/$name.log" && problems+="$(grep -m1 'vkPost err' "$WORK/$name.log"); "
+if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
+
 # nothing asked for: no vkPost in the container
 name=off
 VKPOST_LOG_LEVEL=info run "$name" "$ENTRY" --verb=waitforexitandrun -- "$APP" --frames 3

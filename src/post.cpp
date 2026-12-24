@@ -451,16 +451,17 @@ namespace vkPost
         notify(chainSummary("config reloaded" + preset + ": ", names, errors), !errors.empty());
     }
 
-    // Switches to the next preset ([sections] of the config), after the last one back to the settings outside of them
+    // Switches to the next preset ([sections] of the config), after the last one back to the settings outside of them, or
+    // to the one a command asked for
     void nextPreset(LogicalDevice* pPresentDevice, VkQueue presentQueue)
     {
-        const std::optional<std::string> preset = switchToNextPreset(pConfig.get());
-        if (!preset)
+        const PresetSwitch preset = switchPreset(pConfig.get(), control.takePresetRequest());
+        if (!preset.switched)
         {
-            notify("no presets: add [name] sections to the config");
+            notify(preset.error, !pConfig->getPresetNames().empty()); // an unknown name is an error, no presets isn't
             return;
         }
-        const std::string next = *preset;
+        const std::string next = preset.preset;
         control.applyConfig(pConfig.get());
 
         auto                     start  = std::chrono::steady_clock::now();
