@@ -6,13 +6,17 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <list>
 #include <locale>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 
 #include "config.hpp"
 #include "logger.hpp"
+#include "reshade_preset.hpp"
 
 #include "reshade/effect_preprocessor.hpp"
 
@@ -31,10 +35,9 @@ namespace vkPost
             return value == "true" || value == "1" || value == "on" || value == "yes";
         }
 
-        // the index-th comma separated value of a config option, without surrounding spaces
-        std::optional<std::string> specConstantComponent(Config* pConfig, const std::string& name, uint32_t index)
+        // the index-th comma separated value of a setting, without surrounding spaces
+        std::optional<std::string> specConstantComponent(const std::string& value, uint32_t index)
         {
-            const std::string value = pConfig ? pConfig->getOption<std::string>(name) : std::string();
             if (value.empty())
             {
                 return std::nullopt;
@@ -98,6 +101,127 @@ namespace vkPost
             return paths;
         }
 
+        // the shader collections `vkpost shaders` downloads: <data folder>/vkPost/shaders/<collection>/{Shaders,Textures}
+        std::vector<std::filesystem::path> downloadedShaderPaths(const char* kind)
+        {
+            std::vector<std::filesystem::path> paths;
+            const std::string                  data = userDataDirectory();
+            std::error_code                    error;
+            if (data.empty() || !std::filesystem::is_directory(data + "/vkPost/shaders", error))
+                return paths;
+            std::vector<std::filesystem::path> collections;
+            for (const auto& entry : std::filesystem::directory_iterator(data + "/vkPost/shaders", error))
+            {
+                if (entry.is_directory(error))
+                    collections.push_back(entry.path());
+            }
+            std::sort(collections.begin(), collections.end()); // the same order every time
+            for (const auto& collection : collections)
+            {
+                if (std::filesystem::is_directory(collection / kind, error))
+                {
+                    auto found = expandSearchPaths((collection / kind).string() + "/**");
+                    paths.insert(paths.end(), found.begin(), found.end());
+                }
+            }
+            return paths;
+        }
+
+        // the folders a shader file named without a full path is searched in: reshadeIncludePath, next to the preset
+        // it is from (also in the Shaders folders a ReShade installation in a game folder has), the downloaded shaders
+        std::vector<std::filesystem::path> shaderSearchPaths(Config* config, const std::string& presetPath)
+        {
+            std::vector<std::filesystem::path> paths = expandSearchPaths(config->getOption<std::string>("reshadeIncludePath"));
+            if (!presetPath.empty())
+            {
+                const std::filesystem::path dir = std::filesystem::path(presetPath).parent_path();
+                paths.push_back(dir.empty() ? std::filesystem::path(".") : dir);
+                for (const char* sub : {"reshade-shaders/Shaders", "Shaders"})
+                {
+                    std::error_code error;
+                    if (std::filesystem::is_directory(dir / sub, error))
+                    {
+                        auto found = expandSearchPaths((dir / sub).string() + "/**");
+                        paths.insert(paths.end(), found.begin(), found.end());
+                    }
+                }
+            }
+            auto downloaded = downloadedShaderPaths("Shaders");
+            paths.insert(paths.end(), downloaded.begin(), downloaded.end());
+            return paths;
+        }
+
+        // a shader file given by the user: an existing path as it is, else searched for by its name
+        std::string findShaderFile(Config* config, const std::string& file, const std::string& presetPath, const std::string& effectName)
+        {
+            std::error_code error;
+            if (std::filesystem::is_regular_file(file, error))
+            {
+                return file;
+            }
+            if (std::filesystem::path(file).is_absolute())
+            {
+                throw std::runtime_error("shader file " + file + " of effect " + effectName + " doesn't exist");
+            }
+            for (const auto& dir : shaderSearchPaths(config, presetPath))
+            {
+                if (std::filesystem::is_regular_file(dir / file, error))
+                {
+                    return (dir / file).string();
+                }
+            }
+            throw std::runtime_error("shader file " + file + " of effect " + effectName
+                                     + " not found; set reshadeIncludePath to its folder, give its full path, or get shaders with `vkpost shaders install`");
+        }
+
+        // a ReShade 3 preset names techniques without their file: the file of the preset's sections (or <name>.fx) that
+        // has "technique <name>"
+        std::string findTechniqueFile(Config* config, const ReshadePreset& preset, const std::string& technique)
+        {
+            std::vector<std::string> candidates;
+            for (const auto& [section, values] : preset.settings)
+                candidates.push_back(section);
+            for (const auto& [section, values] : preset.fileDefinitions)
+                candidates.push_back(section);
+            candidates.push_back(technique + ".fx");
+            for (const auto& candidate : candidates)
+            {
+                std::string path;
+                try
+                {
+                    path = findShaderFile(config, candidate, preset.path, technique);
+                }
+                catch (const std::exception&)
+                {
+                    continue;
+                }
+                std::ifstream     stream(path);
+                std::stringstream text;
+                text << stream.rdbuf();
+                const std::string content = text.str();
+                for (size_t at = content.find("technique"); at != std::string::npos; at = content.find("technique", at + 1))
+                {
+                    size_t name = content.find_first_not_of(" \t\r\n", at + 9);
+                    if (name != std::string::npos && name > at + 9 && content.compare(name, technique.size(), technique) == 0)
+                    {
+                        const size_t end = name + technique.size();
+                        if (end == content.size() || !(std::isalnum(static_cast<unsigned char>(content[end])) || content[end] == '_'))
+                            return candidate;
+                    }
+                }
+            }
+            return {};
+        }
+
+        // "Technique@File.fx" -> (Technique, File.fx); a plain path -> ("", path). A path with a / before the @ is a path.
+        std::pair<std::string, std::string> splitTechnique(const std::string& value)
+        {
+            const size_t at = value.find('@');
+            if (at == std::string::npos || value.find('/') < at)
+                return {std::string(), value};
+            return {value.substr(0, at), value.substr(at + 1)};
+        }
+
         // the shader's folder and the folders above it, so that e.g. Shaders/SweetFX/SMAA.fx finds Shaders/ReShade.fxh
         std::vector<std::filesystem::path> shaderAncestors(const std::filesystem::path& shaderFile, int levels)
         {
@@ -114,20 +238,122 @@ namespace vkPost
         }
     } // namespace
 
-    std::string reshadeShaderFile(Config* config, const std::string& effectName)
+    ReshadeEffectSource resolveReshadeEffect(Config* config, const std::string& effectName)
     {
-        const std::string shaderFile = config->getOption<std::string>(effectName);
-        if (shaderFile.empty())
+        ReshadeEffectSource source;
+        // one technique of a preset: <preset effect>/<Technique>@<File.fx>
+        const size_t slash = effectName.find('/');
+        if (slash != std::string::npos)
+        {
+            const std::string presetName = effectName.substr(0, slash);
+            const std::string presetPath = config->getOption<std::string>(presetName);
+            if (!isReshadePresetFile(presetPath))
+            {
+                throw std::runtime_error("unknown effect \"" + effectName + "\": " + presetName + " isn't set to a ReShade preset (.ini)");
+            }
+            source.preset           = loadReshadePreset(presetPath);
+            auto [technique, file]  = splitTechnique(effectName.substr(slash + 1));
+            if (file.empty() || technique.empty())
+            {
+                // ReShade 3: the technique alone
+                technique = effectName.substr(slash + 1);
+                file      = findTechniqueFile(config, *source.preset, technique);
+                if (file.empty())
+                {
+                    throw std::runtime_error("no shader file of the preset " + presetPath + " has the technique " + technique);
+                }
+            }
+            source.technique  = technique;
+            source.presetFile = file;
+            source.shaderFile = findShaderFile(config, file, presetPath, effectName);
+            return source;
+        }
+
+        const std::string value = config->getOption<std::string>(effectName);
+        if (value.empty())
         {
             throw std::runtime_error("unknown effect \"" + effectName + "\": it is not a built-in effect and no shader file is set for it (add "
                                      + effectName + " = /path/to/Shader.fx to the config)");
         }
-        return shaderFile;
+        if (isReshadePresetFile(value))
+        {
+            // the preset itself: expandReshadePresets replaces it with its techniques, unless it couldn't be read
+            (void) loadReshadePreset(value);
+            throw std::runtime_error("the ReShade preset " + value + " has no techniques that are on");
+        }
+        auto [technique, file] = splitTechnique(value);
+        source.technique       = technique;
+        source.shaderFile      = findShaderFile(config, file, {}, effectName);
+        return source;
+    }
+
+    std::vector<std::string> expandReshadePresets(Config* config, const std::vector<std::string>& effects)
+    {
+        std::vector<std::string> result;
+        for (const auto& name : effects)
+        {
+            const std::string value = name.find('/') == std::string::npos ? config->getOption<std::string>(name) : std::string();
+            if (!isReshadePresetFile(value))
+            {
+                result.push_back(name);
+                continue;
+            }
+            config->watchFile(value);
+            std::shared_ptr<const ReshadePreset> preset;
+            try
+            {
+                preset = loadReshadePreset(value);
+            }
+            catch (const std::exception&)
+            {
+                result.push_back(name); // loading the effect reports the error
+                continue;
+            }
+            if (preset->techniques.empty())
+            {
+                result.push_back(name);
+                continue;
+            }
+            for (const auto& technique : preset->techniques)
+            {
+                result.push_back(name + "/" + technique.name + (technique.file.empty() ? "" : "@" + technique.file));
+            }
+        }
+        return result;
+    }
+
+    std::string reshadeShaderFile(Config* config, const std::string& effectName)
+    {
+        return resolveReshadeEffect(config, effectName).shaderFile;
+    }
+
+    size_t reshadeTechniqueIndex(const reshadefx::effect::effect_module& module, Config* config, const std::string& effectName)
+    {
+        const ReshadeEffectSource source = resolveReshadeEffect(config, effectName);
+        std::string               names;
+        for (const auto& technique : module.techniques)
+            names += (names.empty() ? "" : ", ") + technique.name;
+        if (source.technique.empty())
+        {
+            if (module.techniques.size() > 1)
+            {
+                Logger::info(source.shaderFile + " has the techniques " + names + "; running " + module.techniques[0].name
+                             + ", choose another with " + effectName + " = <Technique>@" + std::filesystem::path(source.shaderFile).filename().string());
+            }
+            return 0;
+        }
+        for (size_t i = 0; i < module.techniques.size(); i++)
+        {
+            if (module.techniques[i].name == source.technique)
+                return i;
+        }
+        throw std::runtime_error("technique " + source.technique + " not found in " + source.shaderFile + " (it has " + names + ")");
     }
 
     void preprocessReshadeShader(reshadefx::preprocessor& preprocessor, Config* config, const std::string& effectName, const ReshadeTarget& target)
     {
-        const std::string shaderFile = reshadeShaderFile(config, effectName);
+        const ReshadeEffectSource source     = resolveReshadeEffect(config, effectName);
+        const std::string&        shaderFile = source.shaderFile;
 
         preprocessor.add_macro_definition("__RESHADE__", std::to_string(INT_MAX));
         preprocessor.add_macro_definition("__RESHADE_PERFORMANCE_MODE__", "1");
@@ -157,13 +383,30 @@ namespace vkPost
                                    "#define tex2Dgather1 tex2DgatherG\n"
                                    "#define tex2Dgather2 tex2DgatherB\n"
                                    "#define tex2Dgather3 tex2DgatherA\n");
+        // preprocessor definitions like ReShade's: of the config (reshadeDefines = NAME=VALUE,...), of the preset and of
+        // the preset's section of this effect file; shaders define their defaults with #ifndef
+        auto definitions = parseReshadeDefinitions(config->getOption<std::string>("reshadeDefines"));
+        if (source.preset)
+        {
+            auto presetDefinitions = source.preset->definitionsFor(source.presetFile);
+            definitions.insert(definitions.end(), presetDefinitions.begin(), presetDefinitions.end());
+        }
+        for (const auto& [name, value] : definitions)
+        {
+            preprocessor.add_macro_definition(name, value);
+        }
+
         // includes are searched in reshadeIncludePath (several paths separated by :, ** for subfolders),
-        // then next to the shader and in the folders above it, where ReShade.fxh usually is
+        // then next to the shader and in the folders above it, where ReShade.fxh usually is, then in the downloaded shaders
         for (const auto& dir : expandSearchPaths(config->getOption<std::string>("reshadeIncludePath")))
         {
             preprocessor.add_include_path(dir);
         }
         for (const auto& dir : shaderAncestors(shaderFile, 3))
+        {
+            preprocessor.add_include_path(dir);
+        }
+        for (const auto& dir : downloadedShaderPaths("Shaders"))
         {
             preprocessor.add_include_path(dir);
         }
@@ -186,17 +429,23 @@ namespace vkPost
         // reshadeTexturePath (several paths separated by :, ending with ** searches the subfolders too),
         // else the usual reshade-shaders layout (a Textures folder next to the Shaders folder), else next to the shader
         std::vector<std::filesystem::path> searchPaths = expandSearchPaths(config->getOption<std::string>("reshadeTexturePath"));
-        const std::filesystem::path        shaderFile  = config->getOption<std::string>(effectName);
+        const ReshadeEffectSource          source      = resolveReshadeEffect(config, effectName);
+        const std::filesystem::path        shaderFile  = source.shaderFile;
+        std::error_code                    error;
         for (const auto& dir : shaderAncestors(shaderFile, 3))
         {
-            auto textures = expandSearchPaths((dir.parent_path() / "Textures").string() + "/**");
-            searchPaths.insert(searchPaths.end(), textures.begin(), textures.end());
+            if (std::filesystem::is_directory(dir.parent_path() / "Textures", error))
+            {
+                auto textures = expandSearchPaths((dir.parent_path() / "Textures").string() + "/**");
+                searchPaths.insert(searchPaths.end(), textures.begin(), textures.end());
+            }
         }
         searchPaths.push_back(shaderFile.parent_path());
+        auto downloaded = downloadedShaderPaths("Textures");
+        searchPaths.insert(searchPaths.end(), downloaded.begin(), downloaded.end());
 
         for (const auto& dir : searchPaths)
         {
-            std::error_code error;
             if (std::filesystem::is_regular_file(dir / name, error))
             {
                 return (dir / name).string();
@@ -217,16 +466,24 @@ namespace vkPost
         }
     }
 
-    std::vector<std::pair<uint32_t, uint32_t>> reshadeSpecConstants(const reshadefx::effect::effect_module& module, Config* config)
+    std::vector<std::pair<uint32_t, uint32_t>> reshadeSpecConstants(const reshadefx::effect::effect_module& module, Config* config, const std::string& effectName)
     {
+        const ReshadeEffectSource                  source = resolveReshadeEffect(config, effectName);
         std::vector<std::pair<uint32_t, uint32_t>> constants;
         uint32_t                                   specId = 0;
         for (auto& opt : module.spec_constants)
         {
+            // the preset's value for this effect file, else the config's
+            std::string setting;
+            if (!opt.name.empty())
+            {
+                const std::string* presetValue = source.preset ? source.preset->setting(source.presetFile, opt.name) : nullptr;
+                setting                        = presetValue ? *presetValue : config->getOption<std::string>(opt.name);
+            }
             const uint32_t components = opt.type.components();
             for (uint32_t component = 0; component < components; component++, specId++)
             {
-                const std::optional<std::string> value = opt.name.empty() ? std::nullopt : specConstantComponent(config, opt.name, component);
+                const std::optional<std::string> value = setting.empty() ? std::nullopt : specConstantComponent(setting, component);
                 if (!value)
                 {
                     continue;
@@ -260,7 +517,82 @@ namespace vkPost
         return constants;
     }
 
+    namespace
+    {
+        // Decoded texture images, kept while the game runs: big ones (like the LUT atlases of some shader collections)
+        // take a few hundred milliseconds to decode, and reloads, preset switches and resizes load them again.
+        // Least recently used first out, at most 192 MiB.
+        class TextureImageCache
+        {
+        public:
+            std::optional<std::vector<uint8_t>> find(const std::string& key)
+            {
+                std::lock_guard lock(mutex);
+                auto            entry = std::find_if(entries.begin(), entries.end(), [&](const auto& e) { return e.first == key; });
+                if (entry == entries.end())
+                    return std::nullopt;
+                entries.splice(entries.begin(), entries, entry);
+                return entries.front().second;
+            }
+
+            void add(const std::string& key, const std::vector<uint8_t>& data)
+            {
+                constexpr size_t maxSize = 192u << 20;
+                if (data.size() > maxSize / 2)
+                    return;
+                std::lock_guard lock(mutex);
+                entries.emplace_front(key, data);
+                size += data.size();
+                while (size > maxSize && !entries.empty())
+                {
+                    size -= entries.back().second.size();
+                    entries.pop_back();
+                }
+            }
+
+        private:
+            std::mutex                                                mutex;
+            std::list<std::pair<std::string, std::vector<uint8_t>>> entries;
+            size_t                                                    size = 0;
+        };
+
+        TextureImageCache textureImageCache;
+
+        // the file and the size asked for: a changed file is loaded again
+        std::string textureCacheKey(const std::string& path, uint32_t width, uint32_t height, int channels)
+        {
+            std::error_code error;
+            const auto      time = std::filesystem::last_write_time(path, error);
+            if (error)
+                return {};
+            const auto size = std::filesystem::file_size(path, error);
+            if (error)
+                return {};
+            return path + "|" + std::to_string(time.time_since_epoch().count()) + "|" + std::to_string(size) + "|" + std::to_string(width) + "x"
+                   + std::to_string(height) + "x" + std::to_string(channels);
+        }
+    } // namespace
+
     std::vector<uint8_t> loadReshadeTextureImage(const std::string& path, const std::string& name, uint32_t width, uint32_t height, int channels)
+    {
+        const std::string key = path.empty() ? std::string() : textureCacheKey(path, width, height, channels);
+        if (!key.empty())
+        {
+            if (auto cached = textureImageCache.find(key))
+            {
+                Logger::debug("texture " + name + " from the cache");
+                return std::move(*cached);
+            }
+        }
+        std::vector<uint8_t> image = decodeReshadeTextureImage(path, name, width, height, channels);
+        if (!key.empty() && !image.empty())
+        {
+            textureImageCache.add(key, image);
+        }
+        return image;
+    }
+
+    std::vector<uint8_t> decodeReshadeTextureImage(const std::string& path, const std::string& name, uint32_t width, uint32_t height, int channels)
     {
         // RG textures are loaded as RGBA and packed afterwards
         const int loadChannels = channels == 2 ? 4 : channels;

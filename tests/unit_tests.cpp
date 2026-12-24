@@ -3,12 +3,16 @@
 
 #include "app_info.hpp"
 #include "config.hpp"
+#include "disk_cache.hpp"
 #include "keyboard_input.hpp"
 #include "logger.hpp"
 #include "lut_cube.hpp"
 #include "pixels.hpp"
+#include "reshade_common.hpp"
+#include "reshade_preset.hpp"
 #include "screenshot.hpp"
 
+#include <chrono>
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
@@ -583,6 +587,160 @@ namespace
     }
 } // namespace
 
+extern "C" int stbi_write_png(char const* filename, int w, int h, int comp, const void* data, int stride_in_bytes);
+
+namespace
+{
+    void testDiskCache()
+    {
+        Sandbox sandbox;
+        setenv("XDG_CACHE_HOME", (sandbox.dir / "cache").c_str(), 1);
+
+        // the hash is stable (cache files of an earlier run must be found again) and different for different data
+        CHECK(hashHex("") == hashHex("") && hashHex("").size() == 32);
+        CHECK(hashHex("abc") != hashHex("abd") && hashHex("a") != hashHex(std::string("a\0", 2)));
+        CHECK(hashHex("vkPost") == "55d83d823edac988bc48a689bb28c7f9"); // computed independently: FNV-1a and the variant
+
+        const std::string dir = cacheDirectory("test");
+        CHECK(dir == (sandbox.dir / "cache/vkPost/test").string() && fs::is_directory(dir));
+        CHECK(!readCacheFile(dir + "/missing.bin"));
+        const std::string data = "compiled shader";
+        CHECK(writeCacheFile(dir + "/a.bin", data.data(), data.size()));
+        auto read = readCacheFile(dir + "/a.bin");
+        CHECK(read && std::string(read->begin(), read->end()) == data);
+        CHECK(!readCacheFile(dir + "/a.bin", 4)); // bigger than allowed
+
+        // the oldest files go when the folder gets too big
+        const std::string big(1000, 'x');
+        for (int i = 0; i < 5; i++)
+        {
+            CHECK(writeCacheFile(dir + "/big" + std::to_string(i) + ".bin", big.data(), big.size(), 3500));
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        CHECK(fs::exists(dir + "/big4.bin") && !fs::exists(dir + "/big0.bin"));
+        uintmax_t total = 0;
+        for (const auto& entry : fs::directory_iterator(dir))
+            total += entry.file_size();
+        CHECK(total <= 3500);
+
+        // shaderCache = off turns the caches off
+        sandbox.write("vkPost.conf", "shaderCache = off\n");
+        Config off;
+        CHECK(!shaderCacheEnabled(&off));
+        sandbox.write("vkPost.conf", "effects = cas\n");
+        Config on;
+        CHECK(shaderCacheEnabled(&on));
+
+        // decoded texture images are kept, a changed file is decoded again
+        const uint8_t red[4 * 4] = {255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255};
+        const uint8_t blue[4 * 4] = {0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255};
+        const std::string png = (sandbox.dir / "texture.png").string();
+        CHECK(stbi_write_png(png.c_str(), 2, 2, 4, red, 8));
+        auto first = loadReshadeTextureImage(png, "texture", 2, 2, 4);
+        CHECK(first.size() == 16 && first[0] == 255 && first[2] == 0);
+        auto again = loadReshadeTextureImage(png, "texture", 2, 2, 4);
+        CHECK(again == first);
+        CHECK(loadReshadeTextureImage(png, "texture", 1, 1, 4).size() == 4); // another size is another entry
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(stbi_write_png(png.c_str(), 2, 2, 4, blue, 8));
+        auto changed = loadReshadeTextureImage(png, "texture", 2, 2, 4);
+        CHECK(changed.size() == 16 && changed[0] == 0 && changed[2] == 255);
+        unsetenv("XDG_CACHE_HOME");
+    }
+
+    void testReshadePresets()
+    {
+        // the preset format: BOM, comments, Windows line endings, the global keys and the sections
+        const ReshadePreset preset = parseReshadePreset("\xEF\xBB\xBF"
+                                                        "; written by ReShade\r\n"
+                                                        "KeyLumaSharpen=46,0,0,0\r\n"
+                                                        "PreprocessorDefinitions=RESHADE_DEPTH_INPUT_IS_REVERSED=0,FLAG\r\n"
+                                                        "Techniques=Vibrance@Vibrance.fx,LumaSharpen@LumaSharpen.fx,SMAA@SMAA.fx\r\n"
+                                                        "TechniqueSorting=SMAA@SMAA.fx,Off@Off.fx,LumaSharpen@LumaSharpen.fx,Vibrance@Vibrance.fx\r\n"
+                                                        "\r\n"
+                                                        "[LumaSharpen.fx]\r\n"
+                                                        "sharp_strength=0.650000\r\n"
+                                                        "pattern=1\r\n"
+                                                        "\r\n"
+                                                        "[Vibrance.fx]\r\n"
+                                                        "VibranceRGBBalance=1.000000,0.800000,0.600000\r\n"
+                                                        "PreprocessorDefinitions=VIBRANCE_MODE=2\r\n",
+                                                        "/presets/test.ini");
+        CHECK(preset.techniques.size() == 3);
+        // TechniqueSorting's order, for those in Techniques (Off isn't on)
+        CHECK(preset.techniques.size() == 3 && preset.techniques[0].name == "SMAA" && preset.techniques[0].file == "SMAA.fx");
+        CHECK(preset.techniques.size() == 3 && preset.techniques[1].name == "LumaSharpen" && preset.techniques[2].name == "Vibrance");
+        CHECK(preset.setting("LumaSharpen.fx", "sharp_strength") && *preset.setting("LumaSharpen.fx", "sharp_strength") == "0.650000");
+        CHECK(preset.setting("lumasharpen.FX", "pattern") && *preset.setting("lumasharpen.FX", "pattern") == "1"); // any case
+        CHECK(!preset.setting("LumaSharpen.fx", "missing"));
+        CHECK(!preset.setting("Vibrance.fx", "sharp_strength")); // only the file's own section
+        CHECK(preset.setting("Vibrance.fx", "VibranceRGBBalance") && *preset.setting("Vibrance.fx", "VibranceRGBBalance") == "1.000000,0.800000,0.600000");
+        auto definitions = preset.definitionsFor("Vibrance.fx");
+        CHECK(definitions.size() == 3);
+        CHECK(definitions.size() == 3 && definitions[0].first == "RESHADE_DEPTH_INPUT_IS_REVERSED" && definitions[0].second == "0");
+        CHECK(definitions.size() == 3 && definitions[1].first == "FLAG" && definitions[1].second == "1");
+        CHECK(definitions.size() == 3 && definitions[2].first == "VIBRANCE_MODE" && definitions[2].second == "2");
+        CHECK(preset.definitionsFor("SMAA.fx").size() == 2);
+
+        // without TechniqueSorting the order of Techniques; ReShade 3 names without files
+        const ReshadePreset old = parseReshadePreset("Techniques=B,A\n[A.fx]\nx=1\n");
+        CHECK(old.techniques.size() == 2 && old.techniques[0].name == "B" && old.techniques[0].file.empty() && old.techniques[1].name == "A");
+        CHECK(parseReshadePreset("").techniques.empty());
+        CHECK(parseReshadePreset("garbage\n[\n=\n]\nTechniques=\n").techniques.empty());
+
+        CHECK(isReshadePresetFile("/a/ReShadePreset.INI") && !isReshadePresetFile("/a/shader.fx") && !isReshadePresetFile(".ini"));
+
+        // effects set to a preset become its techniques; shader files are searched for; Technique@File picks a technique
+        Sandbox sandbox;
+        sandbox.write("presets/Shaders/Two.fx", "technique First { }\ntechnique Second { }\n");
+        sandbox.write("presets/Shaders/Old.fx", "technique  OldStyle\n{ }\n");
+        sandbox.write("presets/game.ini",
+                      "Techniques=Second@Two.fx,First@Two.fx,OldStyle\nTechniqueSorting=First@Two.fx,Second@Two.fx,OldStyle\n"
+                      "[Two.fx]\nStrength=0.25\n[Old.fx]\nStrength=0.5\n");
+        sandbox.write("shaders/Two.fx", "technique First { }\ntechnique Second { }\n");
+        sandbox.write("vkPost.conf",
+                      "effects = cas:game:pick:plain\n"
+                      "game = " + (sandbox.dir / "presets/game.ini").string() + "\n"
+                      "pick = Second@Two.fx\n"
+                      "plain = " + (sandbox.dir / "shaders/Two.fx").string() + "\n"
+                      "reshadeIncludePath = " + (sandbox.dir / "shaders").string() + "\n"
+                      "Strength = 0.9\n");
+        Config config;
+        auto   effects = expandReshadePresets(&config, config.getOption<std::vector<std::string>>("effects"));
+        CHECK(effects.size() == 6);
+        CHECK(effects.size() == 6 && effects[0] == "cas" && effects[1] == "game/First@Two.fx" && effects[2] == "game/Second@Two.fx");
+        CHECK(effects.size() == 6 && effects[3] == "game/OldStyle" && effects[4] == "pick" && effects[5] == "plain");
+
+        auto first = resolveReshadeEffect(&config, "game/First@Two.fx");
+        CHECK(first.shaderFile == (sandbox.dir / "shaders/Two.fx").string()); // reshadeIncludePath comes first
+        CHECK(first.technique == "First" && first.preset && first.presetFile == "Two.fx");
+        auto old3 = resolveReshadeEffect(&config, "game/OldStyle");
+        CHECK(old3.shaderFile == (sandbox.dir / "presets/Shaders/Old.fx").string()); // next to the preset, in Shaders
+        CHECK(old3.technique == "OldStyle" && old3.presetFile == "Old.fx");
+        auto pick = resolveReshadeEffect(&config, "pick");
+        CHECK(pick.technique == "Second" && !pick.preset && pick.shaderFile == (sandbox.dir / "shaders/Two.fx").string());
+        CHECK(resolveReshadeEffect(&config, "plain").technique.empty());
+        CHECK(throws([&] { resolveReshadeEffect(&config, "unknown"); }));
+        CHECK(throws([&] { resolveReshadeEffect(&config, "cas/First@Two.fx"); })); // cas isn't a preset
+
+        // a changed preset is a config change
+        CHECK(!config.fileChanged());
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        sandbox.write("presets/game.ini", "Techniques=First@Two.fx\n");
+        CHECK(config.fileChanged());
+        config.reload();
+        effects = expandReshadePresets(&config, config.getOption<std::vector<std::string>>("effects"));
+        CHECK(effects.size() == 4 && effects[1] == "game/First@Two.fx");
+
+        // a preset that can't be read stays one effect, which reports the error when it is loaded
+        sandbox.write("vkPost.conf", "effects = missing\nmissing = /no/such/preset.ini\n");
+        config.reload();
+        effects = expandReshadePresets(&config, config.getOption<std::vector<std::string>>("effects"));
+        CHECK(effects.size() == 1 && effects[0] == "missing");
+        CHECK(throws([&] { resolveReshadeEffect(&config, "missing"); }));
+    }
+} // namespace
+
 int main()
 {
     testConfigParsing();
@@ -600,6 +758,8 @@ int main()
     testTextLayout();
     testPixelFormats();
     testScreenshotFiles();
+    testReshadePresets();
+    testDiskCache();
 
     std::cout << checks - failures << "/" << checks << " checks passed" << std::endl;
     return failures == 0 ? 0 : 1;

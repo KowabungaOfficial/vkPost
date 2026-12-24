@@ -99,6 +99,9 @@ LUT_CUBE="$WORK/sepia.cube"
 
 BROKEN_FX="$WORK/Broken.fx"
 printf 'float4 PS(float4 p : SV_Position) : SV_Target { return oops; }\ntechnique T { pass { PixelShader = PS; } }\n' >"$BROKEN_FX"
+TECH_FX="$WORK/Tech.fx"
+printf '%s\n' 'void VS(uint id : SV_VertexID, out float4 position : SV_Position) { position = float4(id == 2 ? 3.0 : -1.0, id == 1 ? 3.0 : -1.0, 0.0, 1.0); }' \
+    'float4 PS(float4 p : SV_Position) : SV_Target { return 1.0; }' 'technique Only { pass { VertexShader = VS; PixelShader = PS; } }' >"$TECH_FX"
 
 echo "== effects"
 run_cube cas "effects=cas"
@@ -113,6 +116,8 @@ run_cube color "effects=color;colorSaturation=0.5;colorVibrance=0.3;colorGamma=1
 run_cube lut-cube "effects=lut;lutFile=$LUT_CUBE"
 run_cube chain "effects=smaa:cas:color:fxaa:dls:deband"
 run_cube no-effects "effects=none"
+run_cube reshade-missing-technique "effects=fx;fx=Nope@$TECH_FX" "technique Nope not found"
+run_cube reshade-preset-missing "effects=p;p=$WORK/none.ini" "can't read the ReShade preset"
 run_cube toggled-off "effects=cas;enableOnLaunch=false"
 
 echo "== copy path without VK_KHR_swapchain_mutable_format"
@@ -331,6 +336,70 @@ FX
                 echo "FAIL  uniform-$label: expected $expected, got '$color'"
                 FAILED=$((FAILED + 1))
                 FAILED_NAMES+=("uniform-$label") ;;
+        esac
+    done
+
+    echo "== ReShade presets and techniques"
+    # fills with one color per technique; the last technique that runs decides the color. Defines.fx shows its
+    # preprocessor definitions, Uniform.fx (above) its uniforms
+    cat >"$WORK/Fill.fx" <<'FX'
+void VS(uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
+{
+    texcoord = float2((id == 2) ? 2.0 : 0.0, (id == 1) ? 2.0 : 0.0);
+    position = float4(texcoord * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+float4 RedPS(float4 position : SV_Position, float2 texcoord : TEXCOORD) : SV_Target { return float4(1.0, 0.0, 0.0, 1.0); }
+float4 GreenPS(float4 position : SV_Position, float2 texcoord : TEXCOORD) : SV_Target { return float4(0.0, 1.0, 0.0, 1.0); }
+technique Red { pass { VertexShader = VS; PixelShader = RedPS; } }
+technique Green { pass { VertexShader = VS; PixelShader = GreenPS; } }
+FX
+    cat >"$WORK/Defines.fx" <<'FX'
+#ifndef TEST_RED
+#define TEST_RED 0.0
+#endif
+#ifndef TEST_GREEN
+#define TEST_GREEN 0.0
+#endif
+void VS(uint id : SV_VertexID, out float4 position : SV_Position, out float2 texcoord : TEXCOORD)
+{
+    texcoord = float2((id == 2) ? 2.0 : 0.0, (id == 1) ? 2.0 : 0.0);
+    position = float4(texcoord * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+float4 PS(float4 position : SV_Position, float2 texcoord : TEXCOORD) : SV_Target { return float4(TEST_RED, TEST_GREEN, 0.0, 1.0); }
+technique Defines { pass { VertexShader = VS; PixelShader = PS; } }
+FX
+    printf 'Techniques=Green@Fill.fx,Red@Fill.fx\r\nTechniqueSorting=Red@Fill.fx,Green@Fill.fx\r\n' >"$WORK/sorted.ini"
+    printf 'Techniques=Green@Fill.fx,Red@Fill.fx\n' >"$WORK/unsorted.ini"
+    printf 'Techniques=Uniform@Uniform.fx\n[Uniform.fx]\nTestEnable=1\nTestColor=1.000000,0.000000,0.000000\n' >"$WORK/uniform.ini"
+    printf 'Techniques=Defines@Defines.fx\nPreprocessorDefinitions=TEST_GREEN=1.0\n[Defines.fx]\nPreprocessorDefinitions=TEST_RED=1.0\n' >"$WORK/defines.ini"
+    for variant in "first-technique|fx=$WORK/Fill.fx|red" "chosen-technique|fx=Green@$WORK/Fill.fx|green" \
+        "shader-by-name|fx=Green@Fill.fx;reshadeIncludePath=$WORK|green" \
+        "preset-sorted|fx=$WORK/sorted.ini;reshadeIncludePath=$WORK|green" \
+        "preset-unsorted|fx=$WORK/unsorted.ini;reshadeIncludePath=$WORK|red" \
+        "preset-uniforms|fx=$WORK/uniform.ini;reshadeIncludePath=$WORK;TestEnable=false;TestColor=0,0,1|red" \
+        "preset-defines|fx=$WORK/defines.ini;reshadeIncludePath=$WORK|yellow" \
+        "config-defines|fx=$WORK/Defines.fx;reshadeDefines=TEST_GREEN=1.0|green"; do
+        IFS='|' read -r label settings expected <<<"$variant"
+        log="$WORK/reshade-$label.log"
+        VKPOST_CONFIG="effects=fx;$settings" VKPOST_CONFIG_FILE="" \
+            timeout 60 vkcube --width 160 --height 120 >"$log" 2>&1 &
+        CUBE_PID=$!
+        sleep 4
+        WID="$(cube_window)"
+        color=""
+        if [ -n "$WID" ]; then
+            timeout 20 import -window "$WID" "$WORK/reshade.png" &&
+                color=$(convert "$WORK/reshade.png" -colorspace sRGB -format '%[fx:int(255*mean.r)],%[fx:int(255*mean.g)],%[fx:int(255*mean.b)]' info:)
+        fi
+        kill "$CUBE_PID" 2>/dev/null
+        wait "$CUBE_PID" 2>/dev/null
+        case "$expected:$color" in
+            red:25[0-5],0,0 | green:0,25[0-5],0 | yellow:25[0-5],25[0-5],0)
+                check_log "reshade-$label" 0 "$log" ;;
+            *)
+                echo "FAIL  reshade-$label: expected $expected, got '$color'"
+                FAILED=$((FAILED + 1))
+                FAILED_NAMES+=("reshade-$label") ;;
         esac
     done
 

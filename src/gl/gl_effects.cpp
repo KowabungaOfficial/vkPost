@@ -1,10 +1,13 @@
 // The built-in effects for OpenGL, from the same shaders (src/gl/embed_shaders.py) and the same config options
 // (effect_params.cpp) as the Vulkan layer
 
+#include <cstring>
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
 
+#include "disk_cache.hpp"
+#include "config_paths.hpp"
 #include "gl_common.hpp"
 #include "gl_shader_sources.hpp"
 
@@ -90,11 +93,72 @@ namespace vkPost::gl
         }
     } // namespace
 
+    namespace
+    {
+        constexpr uint32_t programCacheMagic = 0x4750'4B56; // "VKPG"
+
+        // a program from the cache, 0 if it isn't there or the driver doesn't take it (e.g. after a driver update)
+        GLuint loadCachedProgram(Device& device, const std::string& path)
+        {
+            auto data = readCacheFile(path, 64u << 20);
+            if (!data || data->size() <= 8)
+                return 0;
+            uint32_t magic  = 0;
+            GLint    format = 0;
+            std::memcpy(&magic, data->data(), 4);
+            std::memcpy(&format, data->data() + 4, 4);
+            // a format the driver doesn't have would be a GL error
+            if (magic != programCacheMagic || std::find(device.binaryFormats.begin(), device.binaryFormats.end(), format) == device.binaryFormats.end())
+                return 0;
+            Functions& gl      = *device;
+            GLuint     program = gl.CreateProgram();
+            gl.ProgramBinary(program, static_cast<GLenum>(format), data->data() + 8, static_cast<GLsizei>(data->size() - 8));
+            GLint status = 0;
+            gl.GetProgramiv(program, GL_LINK_STATUS, &status);
+            if (!status)
+            {
+                gl.DeleteProgram(program);
+                return 0;
+            }
+            return program;
+        }
+
+        void saveProgram(Device& device, GLuint program, const std::string& path)
+        {
+            Functions& gl     = *device;
+            GLint      length = 0;
+            gl.GetProgramiv(program, GL_PROGRAM_BINARY_LENGTH, &length);
+            if (length <= 0)
+                return;
+            std::vector<uint8_t> data(8 + static_cast<size_t>(length));
+            GLsizei              written = 0;
+            GLenum               format  = 0;
+            gl.GetProgramBinary(program, length, &written, &format, data.data() + 8);
+            if (written <= 0)
+                return;
+            std::memcpy(data.data(), &programCacheMagic, 4);
+            std::memcpy(data.data() + 4, &format, 4);
+            writeCacheFile(path, data.data(), 8 + static_cast<size_t>(written));
+        }
+    } // namespace
+
     GLuint createProgram(
         Device& device, const std::string& vertexSource, const std::string& fragmentSource, const std::string& defines, const std::string& name)
     {
-        Functions& gl             = *device;
-        GLuint     vertexShader   = compileShader(gl, GL_VERTEX_SHADER, vertexSource, defines, name);
+        Functions& gl = *device;
+        // compiled programs are kept per driver: the key is everything that goes into them
+        std::string cachePath;
+        if (!device.programCacheDir.empty())
+        {
+            cachePath = device.programCacheDir + "/"
+                        + hashHex(device.vendor + "\n" + device.renderer + "\n" + device.version + "\n" VKPOST_VERSION "\n" + defines + "\n\x01"
+                                  + vertexSource + "\n\x02" + fragmentSource)
+                        + ".bin";
+            if (GLuint program = loadCachedProgram(device, cachePath))
+                return program;
+        }
+
+        GLuint vertexShader = compileShader(gl, GL_VERTEX_SHADER, vertexSource, defines, name);
         GLuint     fragmentShader = 0;
         try
         {
@@ -107,6 +171,8 @@ namespace vkPost::gl
         }
 
         GLuint program = gl.CreateProgram();
+        if (!cachePath.empty())
+            gl.ProgramParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
         gl.AttachShader(program, vertexShader);
         gl.AttachShader(program, fragmentShader);
         gl.LinkProgram(program);
@@ -126,6 +192,8 @@ namespace vkPost::gl
             gl.DeleteProgram(program);
             throw std::runtime_error(name + ": the shaders failed to link:\n" + log.c_str());
         }
+        if (!cachePath.empty())
+            saveProgram(device, program, cachePath);
         return program;
     }
 

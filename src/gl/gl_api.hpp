@@ -138,6 +138,10 @@ namespace vkPost::gl
     constexpr GLenum GL_FRAGMENT_SHADER = 0x8B30;
     constexpr GLenum GL_COMPILE_STATUS = 0x8B81;
     constexpr GLenum GL_LINK_STATUS = 0x8B82;
+    constexpr GLenum GL_PROGRAM_BINARY_RETRIEVABLE_HINT = 0x8257;
+    constexpr GLenum GL_PROGRAM_BINARY_LENGTH = 0x8741;
+    constexpr GLenum GL_NUM_PROGRAM_BINARY_FORMATS = 0x87FE;
+    constexpr GLenum GL_PROGRAM_BINARY_FORMATS = 0x87FF;
     constexpr GLenum GL_INFO_LOG_LENGTH = 0x8B84;
     constexpr GLenum GL_CURRENT_PROGRAM = 0x8B8D;
     constexpr GLenum GL_ARRAY_BUFFER = 0x8892;
@@ -307,6 +311,9 @@ namespace vkPost::gl
     // X(return type, name, parameters) for every function of the table
 #define VKPOST_GL_FUNCTIONS(X) \
     X(GLenum, GetError, ()) \
+    X(void, GetProgramBinary, (GLuint program, GLsizei bufSize, GLsizei* length, GLenum* binaryFormat, void* binary)) \
+    X(void, ProgramBinary, (GLuint program, GLenum binaryFormat, const void* binary, GLsizei length)) \
+    X(void, ProgramParameteri, (GLuint program, GLenum pname, GLint value)) \
     X(void, GetIntegerv, (GLenum pname, GLint* data)) \
     X(void, GetIntegeri_v, (GLenum target, GLuint index, GLint* data)) \
     X(void, GetInteger64i_v, (GLenum target, GLuint index, GLint64* data)) \

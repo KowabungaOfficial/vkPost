@@ -42,6 +42,7 @@ vkPost is a continuation of where vkBasalt left off.
 | ReShade compiler | ReShade 4.x | **ReShade 6.9.1** (latest), tested in CI with SweetFX, prod80, qUINT, FXShaders and AstrayFX, and fuzzed |
 | Several shader collections | One include and texture path | `:`-separated paths, `**` searches subfolders |
 | ReShade shader settings in the config | Single values | Single values, vectors (`Tint = 1.0,0.8,0.6`) and on/off switches |
+| ReShade presets | | **`ReShadePreset.ini` files used as they are**, with their order, settings and preprocessor definitions, and `Technique@File.fx` for files with several techniques |
 | Config after installing from the AUR | Copy the example yourself | Ready to use in `/etc/vkPost.conf`, set up for reshade-shaders-git |
 | Steam Deck / distros without a package | Build it yourself | [`install.sh`](#-steam-deck-and-other-distros), no root needed |
 | Existing `vkBasalt.conf` (e.g. from GOverlay) | | Used automatically if you have no `vkPost.conf` of your own |
@@ -301,6 +302,9 @@ vignette = /opt/reshade/shaders/Vignette.fx
 
 These are drawn with copies, without shaders, in formats `B8G8R8A8`, `R8G8B8A8`, `A2B10G10R10`, `A2R10G10B10` and `R16G16B16A16_SFLOAT` (the formats games use), with the brightness adjusted for HDR.
 
+### Shader Cache
+Compiled shaders are kept in `~/.cache/vkPost` (or `$XDG_CACHE_HOME/vkPost`): the Vulkan layer's pipelines per GPU and driver, and the OpenGL version's compiled programs. Games with many ReShade shaders start faster the second time, also with drivers that don't cache compiled shaders themselves or have their cache turned off. Decoded textures (some shader collections have LUT images that take a few hundred milliseconds to decode) are kept while a game runs, so reloads, preset switches and window resizes are faster. The cache is kept below a few hundred megabytes, and `shaderCache = off` turns all of it off. Deleting the folder is always safe.
+
 ### Excluding Games
 
 With `ENABLE_VKPOST=1` set for everything (e.g. in `~/.config/environment.d`), `bypassApps = steamwebhelper:obs:SomeGame` in the main config or `bypass = on` in a per-game config keeps vkPost out of the way completely for those programs: no effects, no keys, no extra copies, no changes to their Vulkan device. Names are the same as for per-game configs, upper and lower case don't matter.
@@ -366,6 +370,28 @@ reshadeIncludePath = /home/user/reshade-shaders/Shaders
 ```
 
 `reshadeIncludePath` and `reshadeTexturePath` are optional when the `Shaders` and `Textures` folders are next to each other, like in the reshade-shaders repo. Textures in subfolders of `Textures` are found too. With the AUR package and [reshade-shaders-git](https://aur.archlinux.org/packages/reshade-shaders-git), `/etc/vkPost.conf` already sets both to `/opt/reshade/shaders` and `/opt/reshade/textures`.
+
+A shader can also be given by its file name alone, e.g. `colorfulness = Colourfulness.fx`: vkPost looks for it in `reshadeIncludePath` and in the shaders downloaded with `vkpost shaders install`.
+
+A shader file can have several techniques. vkPost runs the first one (and says which others there are in its log), `Technique@File.fx` picks another one, like ReShade writes it:
+```ini
+effects = maskbottom
+maskbottom = UIMask_Bottom@/home/user/reshade-shaders/Shaders/UIMask.fx
+```
+
+##### ReShade Presets
+A ReShade preset (`ReShadePreset.ini` or any other preset ReShade saved) can be used as it is: set an effect to the `.ini` file, and it runs the preset's techniques that are on, in the preset's order, with the preset's settings and preprocessor definitions:
+```ini
+effects = mypreset
+mypreset = /home/user/Games/MyGame/ReShadePreset.ini
+```
+Presets of ReShade 3 (techniques without their file) work too. The shader files are searched for in `reshadeIncludePath`, next to the preset (also in the `reshade-shaders/Shaders` and `Shaders` folders a ReShade installation has in a game folder), and in the downloaded shaders. A preset can be combined with other effects, e.g. `effects = smaa:mypreset:cas`, and saving it reloads it like the config. The preset's settings of a shader come before the same settings in the config, so the config can set what the preset doesn't.
+
+##### Preprocessor Definitions
+`reshadeDefines` sets preprocessor definitions for every ReShade shader, like the ones in ReShade's UI, e.g. for games whose depth buffer is reversed or upside down:
+```ini
+reshadeDefines = RESHADE_DEPTH_INPUT_IS_REVERSED=0,RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN=1
+```
 
 To use several shader collections at once, separate the paths with `:`. A path ending in `**` also searches its subfolders, like ReShade does:
 

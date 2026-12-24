@@ -8,6 +8,7 @@
 #include "config.hpp"
 #include "config_paths.hpp"
 #include "logger.hpp"
+#include "reshade_common.hpp"
 #include "screenshot.hpp"
 
 namespace vkPost
@@ -30,7 +31,8 @@ namespace vkPost
         {
             effectStrings.clear();
         }
-        return effectStrings;
+        // effects set to a ReShade preset become the preset's techniques
+        return expandReshadePresets(config, effectStrings);
     }
 
     std::string effectList(const std::vector<std::string>& names)

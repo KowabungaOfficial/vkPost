@@ -16,6 +16,11 @@
 
 namespace vkPost
 {
+    // $XDG_DATA_HOME, else ~/.local/share (empty if there is no home folder)
+    std::string userDataDirectory();
+    // $XDG_CACHE_HOME, else ~/.cache (empty if there is no home folder)
+    std::string userCacheDirectory();
+
     class Config
     {
     public:
@@ -67,6 +72,10 @@ namespace vkPost
         // none existed at launch. Only the file is watched, VKPOST_CONFIG can't change at runtime.
         bool fileChanged();
 
+        // Watches another file the settings come from, e.g. a ReShade preset: fileChanged() is true when it changes
+        // too. Forgotten on reload(), whoever reads the file watches it again.
+        void watchFile(const std::string& path);
+
         const std::string& getConfigFilePath() const
         {
             return configFilePath;
@@ -101,6 +110,8 @@ namespace vkPost
         std::string   appName;
         std::string   appConfigFilePath;
         FileSignature appConfigFileSignature;
+
+        std::unordered_map<std::string, FileSignature> watchedFiles;
 
         void load();
 

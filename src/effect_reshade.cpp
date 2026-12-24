@@ -326,7 +326,7 @@ namespace vkPost
             allocateAndWriteImageSamplerDescriptorSets(pLogicalDevice, descriptorPool, imageSamplerDescriptorSetLayout, samplers, imageViewVector, inputImages.size());
 
         // count the back buffer writes
-        for (auto& pass : module.techniques[0].passes)
+        for (auto& pass : module.techniques[technique].passes)
         {
             if (pass.render_target_names[0] == "")
             {
@@ -367,7 +367,7 @@ namespace vkPost
 
         bool firstTimeStencilAccess = true; // Used to clear the sttencil attachment on the first time
 
-        for (bool outputToBackBuffer = outputWrites % 2 == 0; auto& pass : module.techniques[0].passes)
+        for (bool outputToBackBuffer = outputWrites % 2 == 0; auto& pass : module.techniques[technique].passes)
         {
             std::vector<VkAttachmentReference>               attachmentReferences;
             std::vector<VkAttachmentDescription>             attachmentDescriptions;
@@ -577,7 +577,7 @@ namespace vkPost
             std::vector<VkSpecializationMapEntry> specMapEntrys;
             std::vector<char>                     specData;
 
-            for (const auto& [specId, bits] : reshadeSpecConstants(module, pConfig))
+            for (const auto& [specId, bits] : reshadeSpecConstants(module, pConfig, effectName))
             {
                 const uint32_t offset = static_cast<uint32_t>(specData.size());
                 specData.resize(offset + sizeof(uint32_t));
@@ -739,7 +739,7 @@ namespace vkPost
             pipelineCreateInfo.basePipelineIndex   = -1;
 
             VkPipeline pipeline;
-            result = pLogicalDevice->vkd.CreateGraphicsPipelines(pLogicalDevice->device, VK_NULL_HANDLE, 1, &pipelineCreateInfo, nullptr, &pipeline);
+            result = pLogicalDevice->vkd.CreateGraphicsPipelines(pLogicalDevice->device, pLogicalDevice->pipelineCache, 1, &pipelineCreateInfo, nullptr, &pipeline);
             ASSERT_VULKAN(result);
 
             graphicsPipelines.push_back(pipeline);
@@ -928,7 +928,7 @@ namespace vkPost
             pLogicalDevice->vkd.CmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, graphicsPipelines[i]);
             Logger::debug("after bind pipeliene");
 
-            pLogicalDevice->vkd.CmdDraw(commandBuffer, module.techniques[0].passes[i].num_vertices, 1, 0, 0);
+            pLogicalDevice->vkd.CmdDraw(commandBuffer, module.techniques[technique].passes[i].num_vertices, 1, 0, 0);
             Logger::debug("after draw");
 
             pLogicalDevice->vkd.CmdEndRenderPass(commandBuffer);
@@ -950,7 +950,7 @@ namespace vkPost
             }
 
             // passes can opt out of mipmap generation with GenerateMipMaps = false (ReShade 5+)
-            for (auto& renderTarget : module.techniques[0].passes[i].generate_mipmaps ? renderTargets[i] : std::vector<std::string>())
+            for (auto& renderTarget : module.techniques[technique].passes[i].generate_mipmaps ? renderTargets[i] : std::vector<std::string>())
             {
                 generateMipMaps(
                     pLogicalDevice, commandBuffer, textureImages[renderTarget][0], textureExtents[renderTarget], textureMipLevels[renderTarget]);
@@ -1214,9 +1214,10 @@ namespace vkPost
         {
             throw std::runtime_error("shader " + shaderFile + " for effect " + effectName + " does not contain a technique");
         }
+        technique = reshadeTechniqueIndex(module, pConfig, effectName);
 
         // features of newer ReShade versions that vkPost doesn't implement yet; better skip the effect than render garbage
-        for (const auto& pass : module.techniques[0].passes)
+        for (const auto& pass : module.techniques[technique].passes)
         {
             if (!pass.cs_entry_point.empty())
             {
