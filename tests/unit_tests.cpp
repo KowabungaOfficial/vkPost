@@ -602,28 +602,41 @@ namespace
         // and its own folder goes with it
         CHECK(!folder.empty() && !fs::exists(folder));
 
-        // folders being made: kept while locked or new, removed when their lock is free or after a minute without one
+        // folders being made: kept for a minute (the lock file is there before it's locked), then removed when their
+        // lock is free or missing
         const std::string root = RemoteControl::controlRoot();
+        const auto        old  = fs::file_time_type::clock::now() - std::chrono::minutes(2);
         fs::create_directories(root + "/.new-1-vulkan-000001");
         std::ofstream(root + "/.new-1-vulkan-000001/lock");
         fs::create_directories(root + "/.new-2-vulkan-000002");
         fs::create_directories(root + "/.new-3-vulkan-000003");
-        fs::last_write_time(root + "/.new-3-vulkan-000003", fs::file_time_type::clock::now() - std::chrono::minutes(2));
+        fs::last_write_time(root + "/.new-3-vulkan-000003", old);
+        fs::create_directories(root + "/.new-4-vulkan-000004");
+        std::ofstream(root + "/.new-4-vulkan-000004/lock");
+        fs::last_write_time(root + "/.new-4-vulkan-000004", old);
+        fs::create_directories(root + "/.new-5-vulkan-000005");
+        const int held = open((root + "/.new-5-vulkan-000005/lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        CHECK(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0);
+        fs::last_write_time(root + "/.new-5-vulkan-000005", old);
         RemoteControl::removeStale(root);
-        CHECK(!fs::exists(root + "/.new-1-vulkan-000001"));
-        CHECK(fs::exists(root + "/.new-2-vulkan-000002"));
-        CHECK(!fs::exists(root + "/.new-3-vulkan-000003"));
-        fs::remove_all(root + "/.new-2-vulkan-000002");
+        CHECK(fs::exists(root + "/.new-1-vulkan-000001")); // new, lock not taken yet
+        CHECK(fs::exists(root + "/.new-2-vulkan-000002")); // new, no lock yet
+        CHECK(!fs::exists(root + "/.new-3-vulkan-000003")); // old, no lock
+        CHECK(!fs::exists(root + "/.new-4-vulkan-000004")); // old, lock free
+        CHECK(fs::exists(root + "/.new-5-vulkan-000005")); // old, locked
+        close(held);
+        for (const char* name : {"/.new-1-vulkan-000001", "/.new-2-vulkan-000002", "/.new-5-vulkan-000005"})
+            fs::remove_all(root + name);
 
         // games starting at the same moment: each keeps its folder (another one's look for stale folders used to take
         // a folder that didn't have its lock yet)
         int lost = 0;
-        for (int round = 0; round < 8; round++)
+        for (int round = 0; round < 12; round++)
         {
             int go[2];
             CHECK(pipe(go) == 0);
             std::vector<pid_t> children;
-            for (int i = 0; i < 12; i++)
+            for (int i = 0; i < 16; i++)
             {
                 const pid_t child = fork();
                 if (child == 0)

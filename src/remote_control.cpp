@@ -81,15 +81,12 @@ namespace vkPost
             bool stale = false;
             if (name.rfind(".new-", 0) == 0)
             {
-                // a folder being made: stale once its lock is free, or after a minute without one (the process ended
-                // before it made it)
-                if (std::filesystem::exists(entry.path() / "lock", error))
-                    stale = lockFree(entry.path() / "lock");
-                else
-                {
-                    const auto age = std::filesystem::file_time_type::clock::now() - std::filesystem::last_write_time(entry.path(), error);
-                    stale = !error && age > std::chrono::minutes(1);
-                }
+                // a folder being made takes a moment, and its lock file is there before it's locked: stale only after a
+                // minute, when its lock is free or missing (the process ended while making it)
+                std::error_code ageError;
+                const auto      age = std::filesystem::file_time_type::clock::now() - std::filesystem::last_write_time(entry.path(), ageError);
+                stale = !ageError && age > std::chrono::minutes(1) &&
+                        (!std::filesystem::exists(entry.path() / "lock", error) || lockFree(entry.path() / "lock"));
             }
             else if (name.front() != '.')
             {
