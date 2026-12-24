@@ -6,13 +6,21 @@
 - ReShade presets: an effect set to a `ReShadePreset.ini` (or any preset ReShade saved, also from ReShade 3) runs the preset's techniques that are on, in its order, with its settings and preprocessor definitions; saving the preset reloads it
 - `Technique@File.fx` picks a technique of a shader file that has several (the first one runs otherwise, and the log names the others); shader files can be given by name alone and are searched for in `reshadeIncludePath`, next to a preset and in the downloaded shaders
 - `reshadeDefines` sets preprocessor definitions for every ReShade shader, e.g. `RESHADE_DEPTH_INPUT_IS_REVERSED=0`
+- ReShade compute shaders, in Vulkan and OpenGL games: compute passes with storage textures (`storage2D` and friends, also at a mip level and on textures loaded from an image), group shared memory, barriers and atomics, reading the screen and other textures, and mipmaps of what they wrote. Marty's iMMERSE (SMAA, MXAO, film grain) and Lilium's HDR analysis now run
+- ReShade 1D and 3D textures (`texture1D`, `texture3D`, `sampler3D`, `storage3D`)
+- Hidden techniques that a shader file turns on by default (`hidden = true; enabled = true;`) run along with the chosen technique, as in ReShade; those with a `timeout` run once, before the first frame (they fill lookup textures or start values). Without `Technique@`, the first technique that isn't hidden runs
 - Shader cache: the Vulkan layer keeps its pipelines (per GPU and driver) and the OpenGL version its compiled programs in `~/.cache/vkPost`, and decoded textures are kept while a game runs, so games start faster the second time and reloads, preset switches and resizes are faster; `shaderCache = off` turns it off
+
+### Fixed
+- ReShade passes that write the screen but leave some pixels as they are (they `discard` pixels, blend with the screen, use the stencil buffer or draw points or lines) showed garbage or older frames there in Vulkan games, e.g. Marty's SMAA; they now see the screen as it is, like in ReShade
+- Shaders made on Windows that include files with backslashes (`#include ".\MartysMods\mmx_global.fxh"`) or in other letter case than the file names failed to load
 
 ### Releases and CI
 - Every release gets a `SHA256SUMS` file and a signed build provenance attestation from GitHub for each of its files, checked with `sha256sum -c SHA256SUMS --ignore-missing` or `gh attestation verify <file> --repo KowabungaOfficial/vkPost`
 - CI builds the Arch packages from every commit and installs them in a clean Arch container (64 and 32-bit); the release's AUR packages are only published when that passes
 - CI runs real Direct3D 9, 11 and 12 programs under Wine with DXVK and VKD3D-Proton, like Proton runs Windows games, with the layer and the launcher, a screenshot and the toggle key: `tests/run-dx-tests.sh`
 - CI runs the `vkpost` launcher in Steam's container runtime (Steam Linux Runtime 3.0 'sniper', which native Steam games and Proton use): `tests/run-steam-runtime-tests.sh`
+- The test shaders in `tests/shaders` check compute shaders, 1D and 3D textures, techniques that run once, passes that keep pixels and Windows include paths in the Vulkan and OpenGL tests, and CI also runs every shader of iMMERSE and Lilium's HDR shaders
 - Dependabot keeps the GitHub Actions up to date, and a weekly check (`.github/scripts/check-updates.sh`) keeps an issue open while ReShade, stb, the SPIR-V or Vulkan headers or the tested shader collections have newer versions upstream
 
 ### Updated

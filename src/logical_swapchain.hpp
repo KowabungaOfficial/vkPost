@@ -40,6 +40,7 @@ namespace vkPost
         std::shared_ptr<Effect>              defaultTransfer;
         std::vector<VkCommandBuffer>         commandBuffersEffect;
         std::vector<VkCommandBuffer>         commandBuffersNoEffect;
+        VkCommandBuffer                      setupCommandBuffer = VK_NULL_HANDLE; // the last one-time work of new effects
         std::vector<VkSemaphore>             semaphores;
         std::vector<VkFence>                 fences; // signaled when the last submission for that image index finished
         std::vector<bool>                    fenceSubmitted;

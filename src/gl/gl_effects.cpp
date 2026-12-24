@@ -25,24 +25,38 @@ namespace vkPost::gl
 
     Image createImage(Device& device, GLenum format, uint32_t width, uint32_t height, uint32_t levels)
     {
+        return createImage(device, GL_TEXTURE_2D, format, width, height, 1, levels);
+    }
+
+    Image createImage(Device& device, GLenum target, GLenum format, uint32_t width, uint32_t height, uint32_t depth, uint32_t levels)
+    {
         Functions& gl = *device;
         Image      image;
         image.format = format;
         image.width  = width;
-        image.height = height;
+        image.height = target == GL_TEXTURE_1D ? 1 : height;
+        image.depth  = target == GL_TEXTURE_3D ? depth : 1;
         image.levels = std::max<uint32_t>(levels, 1);
+        image.target = target;
 
+        GLint previous = 0;
+        gl.GetIntegerv(target == GL_TEXTURE_1D ? GL_TEXTURE_BINDING_1D : target == GL_TEXTURE_3D ? GL_TEXTURE_BINDING_3D : GL_TEXTURE_BINDING_2D, &previous);
         gl.GenTextures(1, &image.texture);
-        gl.BindTexture(GL_TEXTURE_2D, image.texture);
-        gl.TexStorage2D(GL_TEXTURE_2D, image.levels, format, width, height);
+        gl.BindTexture(target, image.texture);
+        if (target == GL_TEXTURE_1D)
+            gl.TexStorage1D(target, image.levels, format, width);
+        else if (target == GL_TEXTURE_3D)
+            gl.TexStorage3D(target, image.levels, format, width, height, image.depth);
+        else
+            gl.TexStorage2D(target, image.levels, format, width, height);
 
         image.srgbView = image.texture;
         if (format == GL_RGBA8)
         {
             gl.GenTextures(1, &image.srgbView);
-            gl.TextureView(image.srgbView, GL_TEXTURE_2D, image.texture, GL_SRGB8_ALPHA8, 0, image.levels, 0, 1);
+            gl.TextureView(image.srgbView, target, image.texture, GL_SRGB8_ALPHA8, 0, image.levels, 0, 1);
         }
-        gl.BindTexture(GL_TEXTURE_2D, 0);
+        gl.BindTexture(target, previous);
         return image;
     }
 
@@ -86,8 +100,11 @@ namespace vkPost::gl
                 std::string log(std::max(length, 1), '\0');
                 gl.GetShaderInfoLog(shader, length, nullptr, log.data());
                 gl.DeleteShader(shader);
-                throw std::runtime_error(name + ": the " + (type == GL_VERTEX_SHADER ? "vertex" : "fragment") + " shader failed to compile:\n"
-                                         + log.c_str());
+                throw std::runtime_error(name + ": the "
+                                         + (type == GL_VERTEX_SHADER     ? "vertex"
+                                            : type == GL_COMPUTE_SHADER ? "compute"
+                                                                        : "fragment")
+                                         + " shader failed to compile:\n" + log.c_str());
             }
             return shader;
         }
@@ -191,6 +208,43 @@ namespace vkPost::gl
             gl.GetProgramInfoLog(program, length, nullptr, log.data());
             gl.DeleteProgram(program);
             throw std::runtime_error(name + ": the shaders failed to link:\n" + log.c_str());
+        }
+        if (!cachePath.empty())
+            saveProgram(device, program, cachePath);
+        return program;
+    }
+
+    GLuint createComputeProgram(Device& device, const std::string& computeSource, const std::string& defines, const std::string& name)
+    {
+        Functions&  gl = *device;
+        std::string cachePath;
+        if (!device.programCacheDir.empty())
+        {
+            cachePath = device.programCacheDir + "/"
+                        + hashHex(device.vendor + "\n" + device.renderer + "\n" + device.version + "\n" VKPOST_VERSION "\n" + defines + "\n\x03"
+                                  + computeSource)
+                        + ".bin";
+            if (GLuint program = loadCachedProgram(device, cachePath))
+                return program;
+        }
+        GLuint shader  = compileShader(gl, GL_COMPUTE_SHADER, computeSource, defines, name);
+        GLuint program = gl.CreateProgram();
+        if (!cachePath.empty())
+            gl.ProgramParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+        gl.AttachShader(program, shader);
+        gl.LinkProgram(program);
+        gl.DetachShader(program, shader);
+        gl.DeleteShader(shader);
+        GLint status = 0;
+        gl.GetProgramiv(program, GL_LINK_STATUS, &status);
+        if (!status)
+        {
+            GLint length = 0;
+            gl.GetProgramiv(program, GL_INFO_LOG_LENGTH, &length);
+            std::string log(std::max(length, 1), '\0');
+            gl.GetProgramInfoLog(program, length, nullptr, log.data());
+            gl.DeleteProgram(program);
+            throw std::runtime_error(name + ": the compute shader failed to link:\n" + log.c_str());
         }
         if (!cachePath.empty())
             saveProgram(device, program, cachePath);

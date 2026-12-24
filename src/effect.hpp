@@ -18,6 +18,10 @@ namespace vkPost
         // called once per frame before the command buffer of imageIndex is submitted, after its previous submission finished
         void virtual updateEffect(uint32_t /*imageIndex*/){};
         void virtual useDepthImage(VkImageView depthImageView){};
+        // work that runs once, before the first frame with the effect (ReShade techniques that only fill textures):
+        // recordSetup records it in a command buffer that is submitted before the effect's own one
+        bool virtual needsSetup() { return false; }
+        void virtual recordSetup(uint32_t /*imageIndex*/, VkCommandBuffer /*commandBuffer*/){};
         virtual ~Effect(){};
 
     private:

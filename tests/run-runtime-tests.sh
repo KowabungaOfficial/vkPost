@@ -403,6 +403,41 @@ FX
         esac
     done
 
+    echo "== ReShade compute shaders, 1D and 3D textures, techniques that run once, passes that keep pixels"
+    # each technique of the shaders in tests/shaders shows one color if its feature works; "half" is green left, red right
+    SHADERS="$SRC_DIR/tests/shaders"
+    for variant in "store|Store@$SHADERS/Compute.fx|blue" "render-compute-sample|Invert@$SHADERS/Compute.fx|cyan" \
+        "3d-texture|Volume@$SHADERS/Compute.fx|green" "group-shared-atomics|Shared@$SHADERS/Compute.fx|yellow" \
+        "storage-mip-level|Level@$SHADERS/Compute.fx|magenta" "reads-back-buffer|Back@$SHADERS/Compute.fx|cyan" \
+        "uniforms|Uniform@$SHADERS/Compute.fx;FillColor=0,0,1|blue" "generated-mipmaps|Mips@$SHADERS/Compute.fx|green" \
+        "runs-once|$SHADERS/Once.fx|green" "keep-discarded|Discard@$SHADERS/Keep.fx|half" \
+        "keep-blended|Blend@$SHADERS/Keep.fx|yellow" "keep-three-writes|Three@$SHADERS/Keep.fx|half" \
+        "storage-r8|Narrow@$SHADERS/Compute.fx|red" "windows-include-paths|$SHADERS/WindowsPaths.fx|blue"; do
+        IFS='|' read -r label settings expected <<<"$variant"
+        log="$WORK/compute-$label.log"
+        VKPOST_CONFIG="effects=fx;fx=$settings" VKPOST_CONFIG_FILE="" \
+            timeout 60 vkcube --width 160 --height 120 >"$log" 2>&1 &
+        CUBE_PID=$!
+        sleep 5
+        WID="$(cube_window)"
+        color=""
+        if [ -n "$WID" ]; then
+            timeout 20 import -window "$WID" "$WORK/compute.png" &&
+                color=$(convert "$WORK/compute.png" -colorspace sRGB -format '%[fx:int(255*mean.r)],%[fx:int(255*mean.g)],%[fx:int(255*mean.b)]' info:)
+        fi
+        kill "$CUBE_PID" 2>/dev/null
+        wait "$CUBE_PID" 2>/dev/null
+        case "$expected:$color" in
+            blue:0,0,25[0-5] | cyan:0,25[0-5],25[0-5] | green:0,25[0-5],0 | yellow:25[0-5],25[0-5],0 | magenta:25[0-5],0,25[0-5] | \
+                red:25[0-5],0,0 | half:12[5-9],12[5-9],0)
+                check_log "compute-$label" 0 "$log" ;;
+            *)
+                echo "FAIL  compute-$label: expected $expected, got '$color'"
+                FAILED=$((FAILED + 1))
+                FAILED_NAMES+=("compute-$label") ;;
+        esac
+    done
+
     echo "== interactive: presets, before/after view, screenshots, messages, hold to toggle, per-app config, bypass"
 
     press() { xdotool keydown "$1"; sleep 0.3; xdotool keyup "$1"; sleep "${2:-2}"; }

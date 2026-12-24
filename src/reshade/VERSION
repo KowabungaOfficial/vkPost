@@ -29,3 +29,7 @@ Local change: effect_preprocessor.cpp, expand_macro() stops at a replacement seq
 the shader (e.g. ending an unterminated string in a macro body) looks like its start and made it read past the end of the
 replacement list (in 6.8 too). create_macro_replacement_list() doesn't collapse or trim the ' ' byte that is the index of
 the 33rd parameter as whitespace, which made that parameter expand to the first argument (in 6.8 too).
+
+Local change: effect_preprocessor.cpp, #include: backslashes in the file name are folder separators, and when the exact
+name doesn't exist (next to the including file or in an include path) each part of it is looked up without regard to
+letter case. Shaders written on Windows (e.g. Marty's iMMERSE: #include ".\MartysMods\mmx_global.fxh") rely on both.

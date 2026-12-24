@@ -27,11 +27,13 @@
     FORVKFUNC(CmdCopyBufferToImage) \
     FORVKFUNC(CmdCopyImage) \
     FORVKFUNC(CmdCopyImageToBuffer) \
+    FORVKFUNC(CmdDispatch) \
     FORVKFUNC(CmdDraw) \
     FORVKFUNC(CmdEndRenderPass) \
     FORVKFUNC(CmdPipelineBarrier) \
     FORVKFUNC(CreateBuffer) \
     FORVKFUNC(CreateCommandPool) \
+    FORVKFUNC(CreateComputePipelines) \
     FORVKFUNC(CreateDescriptorPool) \
     FORVKFUNC(CreateDescriptorSetLayout) \
     FORVKFUNC(CreateFence) \

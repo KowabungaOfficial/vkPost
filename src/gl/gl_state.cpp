@@ -50,7 +50,7 @@ namespace vkPost::gl
         constexpr int pixelStoreTotal = sizeof(pixelStores) / sizeof(pixelStores[0]);
     } // namespace
 
-    void StateBlock::capture(const Functions& gl, bool compatibilityProfile, int textureUnits)
+    void StateBlock::capture(const Functions& gl, bool compatibilityProfile, int textureUnits, int imageUnitCount)
     {
         static_assert(capabilityTotal <= capabilityCount);
         static_assert(pixelStoreTotal == pixelStoreCount);
@@ -64,9 +64,21 @@ namespace vkPost::gl
             gl.ActiveTexture(GL_TEXTURE0 + i);
             gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &textures2d[i]);
             gl.GetIntegerv(GL_TEXTURE_BINDING_3D, &textures3d[i]);
+            gl.GetIntegerv(GL_TEXTURE_BINDING_1D, &textures1d[i]);
             gl.GetIntegerv(GL_SAMPLER_BINDING, &samplers[i]);
         }
         gl.ActiveTexture(activeTexture);
+
+        images = std::clamp(imageUnitCount, 0, maxImageUnits);
+        for (int i = 0; i < images; i++)
+        {
+            gl.GetIntegeri_v(GL_IMAGE_BINDING_NAME, i, &imageUnits[i].name);
+            gl.GetIntegeri_v(GL_IMAGE_BINDING_LEVEL, i, &imageUnits[i].level);
+            gl.GetIntegeri_v(GL_IMAGE_BINDING_LAYERED, i, &imageUnits[i].layered);
+            gl.GetIntegeri_v(GL_IMAGE_BINDING_LAYER, i, &imageUnits[i].layer);
+            gl.GetIntegeri_v(GL_IMAGE_BINDING_ACCESS, i, &imageUnits[i].access);
+            gl.GetIntegeri_v(GL_IMAGE_BINDING_FORMAT, i, &imageUnits[i].format);
+        }
 
         gl.GetIntegerv(GL_CURRENT_PROGRAM, &program);
         gl.GetIntegerv(GL_VERTEX_ARRAY_BINDING, &vertexArray);
@@ -175,9 +187,22 @@ namespace vkPost::gl
             gl.ActiveTexture(GL_TEXTURE0 + i);
             gl.BindTexture(GL_TEXTURE_2D, textures2d[i]);
             gl.BindTexture(GL_TEXTURE_3D, textures3d[i]);
+            gl.BindTexture(GL_TEXTURE_1D, textures1d[i]);
             gl.BindSampler(i, samplers[i]);
         }
         gl.ActiveTexture(activeTexture);
+        for (int i = 0; i < images; i++)
+        {
+            const ImageUnit& unit = imageUnits[i];
+            // the format of an unused unit is GL_R8 (the initial value); a texture that is gone can't be bound again
+            gl.BindImageTexture(i,
+                                unit.name,
+                                unit.level,
+                                unit.layered ? GL_TRUE : GL_FALSE,
+                                unit.layer,
+                                unit.access ? unit.access : GL_READ_ONLY,
+                                unit.format ? unit.format : GL_R8);
+        }
 
         if (uniformBuffer0Start == 0 && uniformBuffer0Size == 0)
             gl.BindBufferBase(GL_UNIFORM_BUFFER, 0, uniformBuffer0);

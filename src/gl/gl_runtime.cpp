@@ -427,7 +427,12 @@ void main()
         void render(ContextState& state, uint32_t width, uint32_t height)
         {
             Functions& gl = *state.device;
-            state.state.capture(gl, state.device.compatibility, textureUnits);
+            int imageUnits = 0;
+            for (const auto& named : state.effects)
+            {
+                imageUnits = std::max(imageUnits, named.effect ? named.effect->imageUnits() : 0);
+            }
+            state.state.capture(gl, state.device.compatibility, textureUnits, imageUnits);
             state.state.setDefaults(gl);
             try
             {

@@ -13,7 +13,8 @@ namespace vkPost
                                       VkImageUsageFlags     usage,
                                       VkMemoryPropertyFlags properties,
                                       VkDeviceMemory&       imageMemory,
-                                      uint32_t              mipLevels)
+                                      uint32_t              mipLevels,
+                                      VkImageType           imageType)
     {
         std::vector<VkImage> images(count);
 
@@ -32,13 +33,22 @@ namespace vkPost
         imageCreateInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         imageCreateInfo.pNext = (unormFormat == srgbFormat) ? nullptr : &imageFormatListCreateInfo;
         imageCreateInfo.flags = (unormFormat == srgbFormat) ? 0 : VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-        if (extent.depth == 1)
+        if (imageType != VK_IMAGE_TYPE_MAX_ENUM)
+        {
+            imageCreateInfo.imageType = imageType;
+        }
+        else if (extent.depth == 1)
         {
             imageCreateInfo.imageType = VK_IMAGE_TYPE_2D;
         }
         else
         {
             imageCreateInfo.imageType = VK_IMAGE_TYPE_3D;
+        }
+        // compute shaders write their storage images as UNORM, the sRGB view of the same image is for sampling only
+        if ((usage & VK_IMAGE_USAGE_STORAGE_BIT) && imageCreateInfo.flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT)
+        {
+            imageCreateInfo.flags |= VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
         }
         imageCreateInfo.format                = format;
         imageCreateInfo.extent                = extent;
@@ -235,7 +245,8 @@ namespace vkPost
         pLogicalDevice->vkd.FreeCommandBuffers(pLogicalDevice->device, pLogicalDevice->commandPool, 1, &commandBuffer);
     }
 
-    void generateMipMaps(LogicalDevice* pLogicalDevice, VkCommandBuffer commandBuffer, VkImage image, VkExtent3D extent, uint32_t mipLevels)
+    void generateMipMaps(
+        LogicalDevice* pLogicalDevice, VkCommandBuffer commandBuffer, VkImage image, VkExtent3D extent, uint32_t mipLevels, VkPipelineStageFlags extraStages)
     {
         if (mipLevels < 2)
         {
@@ -289,12 +300,12 @@ namespace vkPost
             // the source level was just written by a render pass, an upload or the previous blit
             memoryBarrier.oldLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             memoryBarrier.newLayout     = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-            memoryBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+            memoryBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | (extraStages ? VK_ACCESS_SHADER_WRITE_BIT : 0);
             memoryBarrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 
             pLogicalDevice->vkd.CmdPipelineBarrier(commandBuffer,
                                                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
-                                                       | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+                                                       | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | extraStages,
                                                    VK_PIPELINE_STAGE_TRANSFER_BIT,
                                                    0,
                                                    0,
@@ -314,7 +325,7 @@ namespace vkPost
 
             pLogicalDevice->vkd.CmdPipelineBarrier(commandBuffer,
                                                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
-                                                       | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                                       | VK_PIPELINE_STAGE_TRANSFER_BIT | extraStages,
                                                    VK_PIPELINE_STAGE_TRANSFER_BIT,
                                                    0,
                                                    0,

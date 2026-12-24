@@ -18,6 +18,7 @@ namespace vkPost
         InstanceDispatch         vki;
         VkDevice                 device;
         VkPhysicalDevice         physicalDevice;
+        bool                     storageImageExtendedFormats = false; // shaderStorageImageExtendedFormats is enabled
         VkInstance               instance;
         VkQueue                  queue;            // a graphics queue of the device, used if nothing better is known
         uint32_t                 queueFamilyIndex; // family of queue and commandPool

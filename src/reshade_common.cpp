@@ -1,6 +1,8 @@
 #include "reshade_common.hpp"
 
 #include <algorithm>
+#include <set>
+#include <map>
 #include <cctype>
 #include <climits>
 #include <cstdio>
@@ -335,12 +337,23 @@ namespace vkPost
             names += (names.empty() ? "" : ", ") + technique.name;
         if (source.technique.empty())
         {
-            if (module.techniques.size() > 1)
+            // the first technique the user could turn on in ReShade: hidden ones only prepare data for the others
+            size_t first   = 0;
+            size_t visible = 0;
+            for (size_t i = module.techniques.size(); i-- > 0;)
             {
-                Logger::info(source.shaderFile + " has the techniques " + names + "; running " + module.techniques[0].name
+                if (!reshadeAnnotationTrue(module.techniques[i].annotations, "hidden"))
+                {
+                    first = i;
+                    visible++;
+                }
+            }
+            if (visible > 1)
+            {
+                Logger::info(source.shaderFile + " has the techniques " + names + "; running " + module.techniques[first].name
                              + ", choose another with " + effectName + " = <Technique>@" + std::filesystem::path(source.shaderFile).filename().string());
             }
-            return 0;
+            return first;
         }
         for (size_t i = 0; i < module.techniques.size(); i++)
         {
@@ -348,6 +361,102 @@ namespace vkPost
                 return i;
         }
         throw std::runtime_error("technique " + source.technique + " not found in " + source.shaderFile + " (it has " + names + ")");
+    }
+
+    bool reshadeAnnotationTrue(const std::vector<reshadefx::effect::annotation>& annotations, const std::string& name)
+    {
+        for (const auto& annotation : annotations)
+        {
+            if (annotation.name != name)
+                continue;
+            if (annotation.type.is_floating_point())
+                return annotation.value.as_float[0] != 0.0f;
+            return annotation.value.as_uint[0] != 0;
+        }
+        return false;
+    }
+
+    bool spirvEntryPointDiscards(const std::vector<uint32_t>& code, const std::string& entryPoint)
+    {
+        std::map<uint32_t, std::vector<uint32_t>> calls;     // function -> functions it calls
+        std::map<uint32_t, bool>                  discards;  // function -> contains a discard
+        uint32_t                                  entry   = 0;
+        uint32_t                                  current = 0;
+        for (size_t i = 5; i < code.size();)
+        {
+            const uint32_t opcode    = code[i] & 0xFFFF;
+            const uint32_t wordCount = code[i] >> 16;
+            if (wordCount == 0 || i + wordCount > code.size())
+                break;
+            switch (opcode)
+            {
+                case 15: // OpEntryPoint: execution model, function, name
+                    if (wordCount > 3)
+                    {
+                        const char*  name   = reinterpret_cast<const char*>(&code[i + 3]);
+                        const size_t length = strnlen(name, (wordCount - 3) * sizeof(uint32_t));
+                        if (std::string(name, length) == entryPoint)
+                            entry = code[i + 2];
+                    }
+                    break;
+                case 54: // OpFunction: result type, result
+                    current = wordCount > 2 ? code[i + 2] : 0;
+                    break;
+                case 56: // OpFunctionEnd
+                    current = 0;
+                    break;
+                case 57: // OpFunctionCall: result type, result, function
+                    if (current && wordCount > 3)
+                        calls[current].push_back(code[i + 3]);
+                    break;
+                case 252:  // OpKill
+                case 4416: // OpTerminateInvocation
+                case 5380: // OpDemoteToHelperInvocation
+                    if (current)
+                        discards[current] = true;
+                    break;
+                default: break;
+            }
+            i += wordCount;
+        }
+        std::vector<uint32_t> todo = {entry};
+        std::set<uint32_t>    seen;
+        while (entry && !todo.empty())
+        {
+            const uint32_t function = todo.back();
+            todo.pop_back();
+            if (!seen.insert(function).second)
+                continue;
+            if (discards[function])
+                return true;
+            for (uint32_t callee : calls[function])
+                todo.push_back(callee);
+        }
+        return false;
+    }
+
+    ReshadePassList reshadePassList(const reshadefx::effect::effect_module& module, size_t technique)
+    {
+        ReshadePassList                             list;
+        std::vector<const reshadefx::effect::pass*> setup;
+        for (size_t t = 0; t < module.techniques.size(); t++)
+        {
+            const auto& current = module.techniques[t];
+            const bool  chosen  = t == technique;
+            if (!chosen && !(reshadeAnnotationTrue(current.annotations, "hidden") && reshadeAnnotationTrue(current.annotations, "enabled")))
+                continue;
+            bool writesBackBuffer = false;
+            for (const auto& pass : current.passes)
+                writesBackBuffer |= pass.cs_entry_point.empty() && pass.render_target_names[0].empty();
+            const bool once = !chosen && !writesBackBuffer
+                              && std::any_of(current.annotations.begin(), current.annotations.end(), [](const auto& a) { return a.name == "timeout"; });
+            for (const auto& pass : current.passes)
+                (once ? setup : list.passes).push_back(&pass);
+            list.techniques.push_back(current.name + (once ? " (once)" : ""));
+        }
+        list.setupCount = setup.size();
+        list.passes.insert(list.passes.begin(), setup.begin(), setup.end());
+        return list;
     }
 
     void preprocessReshadeShader(reshadefx::preprocessor& preprocessor, Config* config, const std::string& effectName, const ReshadeTarget& target)

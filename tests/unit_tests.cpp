@@ -10,6 +10,9 @@
 #include "pixels.hpp"
 #include "reshade_common.hpp"
 #include "reshade_preset.hpp"
+#include "reshade/effect_codegen.hpp"
+#include "reshade/effect_parser.hpp"
+#include "reshade/effect_preprocessor.hpp"
 #include "screenshot.hpp"
 
 #include <chrono>
@@ -591,6 +594,95 @@ extern "C" int stbi_write_png(char const* filename, int w, int h, int comp, cons
 
 namespace
 {
+    // compiles ReShade FX source to SPIR-V like the layer
+    reshadefx::effect::effect_module compileReshade(const std::string& source, std::vector<uint32_t>* spirv = nullptr)
+    {
+        reshadefx::preprocessor preprocessor;
+        preprocessor.add_macro_definition("__RESHADE__", "60000");
+        const bool appended = preprocessor.append_string(source + "\n", "test.fx");
+        if (!appended)
+            std::cerr << preprocessor.errors() << std::endl;
+        CHECK(appended);
+        reshadefx::parser parser;
+        parser.set_codegen_spirv(true, false, true, false, true);
+        const bool parsed = parser.parse(preprocessor.output());
+        if (!parsed)
+            std::cerr << parser.errors() << std::endl;
+        CHECK(parsed && parser.output());
+        if (spirv)
+        {
+            const std::string code = parser.output()->finalize_code();
+            spirv->resize(code.size() / sizeof(uint32_t));
+            std::memcpy(spirv->data(), code.data(), spirv->size() * sizeof(uint32_t));
+        }
+        return parser.output()->module();
+    }
+
+    void testReshadeTechniques()
+    {
+        const std::string source = R"(
+            texture2D Tex { Width = 4; Height = 4; };
+            storage2D stTex { Texture = Tex; };
+            void VS(uint id : SV_VertexID, out float4 p : SV_Position) { p = float4(id == 1 ? 3.0 : -1.0, id == 2 ? 3.0 : -1.0, 0.0, 1.0); }
+            void FillCS(uint3 id : SV_DispatchThreadID) { tex2Dstore(stTex, id.xy, 1.0); }
+            void maybeDiscard(float x) { if (x < 0.5) discard; }
+            float4 DiscardPS(float4 p : SV_Position) : SV_Target { maybeDiscard(p.x); return 1.0; }
+            float4 PlainPS(float4 p : SV_Position) : SV_Target { return 1.0; }
+            technique Setup < hidden = true; enabled = true; timeout = 1; > { pass { ComputeShader = FillCS<4, 4>; DispatchSizeX = 1; DispatchSizeY = 1; } }
+            technique Main { pass A { VertexShader = VS; PixelShader = DiscardPS; } }
+            technique Overlay < hidden = true; enabled = true; timeout = 1; > { pass B { VertexShader = VS; PixelShader = PlainPS; } }
+            technique Other { pass { VertexShader = VS; PixelShader = PlainPS; } }
+            technique HiddenOff < hidden = true; > { pass { VertexShader = VS; PixelShader = PlainPS; } }
+        )";
+        std::vector<uint32_t> spirv;
+        const auto            module = compileReshade(source, &spirv);
+        CHECK(module.techniques.size() == 5);
+
+        // the hidden technique that runs once comes first; one that writes the back buffer runs every frame, in file order;
+        // techniques that are not hidden and on by default don't run along
+        const ReshadePassList list = reshadePassList(module, 1);
+        CHECK(list.setupCount == 1);
+        CHECK(list.passes.size() == 3);
+        CHECK(list.passes[0] == &module.techniques[0].passes[0]);
+        CHECK(list.passes[1] == &module.techniques[1].passes[0]);
+        CHECK(list.passes[2] == &module.techniques[2].passes[0]);
+        CHECK((list.techniques == std::vector<std::string>{"Setup (once)", "Main", "Overlay"}));
+        CHECK(reshadePassList(module, 3).passes.size() == 3); // Other with Setup and Overlay
+        CHECK(reshadeAnnotationTrue(module.techniques[0].annotations, "hidden"));
+        CHECK(!reshadeAnnotationTrue(module.techniques[1].annotations, "hidden"));
+        CHECK(!reshadeAnnotationTrue(module.techniques[4].annotations, "enabled"));
+
+        // a discard in a function the entry point calls counts, other entry points and unknown names don't
+        const std::string discardPS = module.techniques[1].passes[0].ps_entry_point;
+        CHECK(spirvEntryPointDiscards(spirv, discardPS));
+        CHECK(!spirvEntryPointDiscards(spirv, module.techniques[2].passes[0].ps_entry_point));
+        CHECK(!spirvEntryPointDiscards(spirv, module.techniques[0].passes[0].cs_entry_point));
+        CHECK(!spirvEntryPointDiscards(spirv, "NoSuchEntryPoint"));
+        CHECK(!spirvEntryPointDiscards({}, discardPS));
+    }
+
+    void testReshadeWindowsIncludes()
+    {
+        Sandbox sandbox;
+        fs::create_directories(sandbox.dir / "shaders" / "MartysMods");
+        fs::create_directories(sandbox.dir / "includes");
+        std::ofstream(sandbox.dir / "shaders" / "MartysMods" / "mmx_global.fxh") << "#define FROM_SUBFOLDER 1\n";
+        std::ofstream(sandbox.dir / "includes" / "ReShade.fxh") << "#define FROM_INCLUDE_PATH 1\n";
+        std::ofstream(sandbox.dir / "shaders" / "main.fx") << "#include \".\\MARTYSMODS\\MMX_Global.fxh\"\n#include \"reshade.FXH\"\nFROM_SUBFOLDER FROM_INCLUDE_PATH\n";
+
+        // backslashes are folder separators, letter case doesn't matter, next to the shader and in the include paths
+        reshadefx::preprocessor preprocessor;
+        preprocessor.add_include_path(sandbox.dir / "includes");
+        CHECK(preprocessor.append_file(sandbox.dir / "shaders" / "main.fx"));
+        CHECK(preprocessor.errors().empty());
+        CHECK(preprocessor.output().find("1 1") != std::string::npos);
+
+        // a file that doesn't exist in any case still fails
+        std::ofstream(sandbox.dir / "shaders" / "missing.fx") << "#include \"Nope\\nothing.fxh\"\n";
+        reshadefx::preprocessor missing;
+        CHECK(!missing.append_file(sandbox.dir / "shaders" / "missing.fx"));
+    }
+
     void testDiskCache()
     {
         Sandbox sandbox;
@@ -760,6 +852,8 @@ int main()
     testScreenshotFiles();
     testReshadePresets();
     testDiskCache();
+    testReshadeTechniques();
+    testReshadeWindowsIncludes();
 
     std::cout << checks - failures << "/" << checks << " checks passed" << std::endl;
     return failures == 0 ? 0 : 1;

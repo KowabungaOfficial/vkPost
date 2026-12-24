@@ -39,7 +39,9 @@ vkPost is a continuation of where vkBasalt left off.
 | Screenshots | | **PNG with the effects**, optionally also without, from a key (also HDR and 10-bit swapchains) |
 | Feedback in game | None, check the terminal | **On-screen messages**: on/off, presets, reloads, screenshots and effects that failed to load |
 | Excluding games when enabled globally | | `bypassApps = steamwebhelper:obs` or `bypass = on` per game |
-| ReShade compiler | ReShade 4.x | **ReShade 6.9.1** (latest), tested in CI with SweetFX, prod80, qUINT, FXShaders and AstrayFX, and fuzzed |
+| ReShade compiler | ReShade 4.x | **ReShade 6.9.1** (latest), tested in CI with SweetFX, prod80, qUINT, FXShaders, AstrayFX, iMMERSE and Lilium's HDR shaders, and fuzzed |
+| ReShade compute shaders, 1D and 3D textures | No | **Yes**, in Vulkan and OpenGL games |
+| ReShade passes that discard pixels or blend with the screen | Show old frames there | Work as in ReShade |
 | Several shader collections | One include and texture path | `:`-separated paths, `**` searches subfolders |
 | ReShade shader settings in the config | Single values | Single values, vectors (`Tint = 1.0,0.8,0.6`) and on/off switches |
 | ReShade presets | | **`ReShadePreset.ini` files used as they are**, with their order, settings and preprocessor definitions, and `Technique@File.fx` for files with several techniques |
@@ -400,7 +402,9 @@ reshadeIncludePath = /home/user/reshade-shaders/Shaders:/home/user/SweetFX/Shade
 reshadeTexturePath = /home/user/reshade-shaders/Textures:/home/user/SweetFX/Textures/**
 ```
 
-The built in compiler is ReShade 6.9.1, so shaders written for current ReShade work, including ones that use `BUFFER_COLOR_BIT_DEPTH`, `tex2Dgather`, `tex2Doffset` and render targets with their own blend states. The settings of a shader (the sliders and checkboxes in the ReShade UI) can be set in the config with the name of the uniform in the `.fx` file, e.g. `Strength = 0.5`, `Tint = 1.0,0.8,0.6` or `UseDepth = true`. Settings you don't set keep the shader's default. A few things are not supported and the shader is skipped with an error message instead: compute shaders, 3D textures and shaders with errors that ReShade also rejects.
+The built in compiler is ReShade 6.9.1, so shaders written for current ReShade work, including ones that use `BUFFER_COLOR_BIT_DEPTH`, `tex2Dgather`, `tex2Doffset`, render targets with their own blend states, **compute shaders** (storage textures, group shared memory, atomics), 1D and 3D textures, and passes that blend with, discard or leave parts of the screen as it is. Shaders made on Windows that include files with `\` or in other letter case than the files have (such as Marty's iMMERSE) work too. The settings of a shader (the sliders and checkboxes in the ReShade UI) can be set in the config with the name of the uniform in the `.fx` file, e.g. `Strength = 0.5`, `Tint = 1.0,0.8,0.6` or `UseDepth = true`. Settings you don't set keep the shader's default. Shaders with errors that ReShade also rejects are skipped with an error message.
+
+Like ReShade, vkPost also runs a file's hidden techniques that are on by default (`hidden = true; enabled = true;`) along with the technique you chose: shaders use them to prepare data, and ones with a `timeout` (such as the lookup texture of iMMERSE SMAA or the start values of Lilium's HDR analysis) run only once. Without `Technique@` the first technique that isn't hidden runs.
 
 #### In-Game Input
 
@@ -540,4 +544,4 @@ Yes. Effects and key bindings work in native Wayland games and in XWayland games
 #### Will there be a GUI in the future?
 Not for this project, but if anyone wants to make one they are free to. Since the config reloads live, any text editor works as a GUI, and tools that write a `vkBasalt.conf` such as GOverlay work too. In game, presets, the before/after view and on-screen messages cover what a menu is mostly used for.
 #### Do ReShade shaders work?
-Yes, see [Reshade Fx Shaders](#reshade-fx-shaders). The built in compiler is ReShade 6.9.1. Compute shaders are the biggest missing piece, contributions are welcome.
+Yes, see [Reshade Fx Shaders](#reshade-fx-shaders). The built in compiler is ReShade 6.9.1, and compute shaders work too. What vkPost can't give shaders yet is the game's depth buffer in OpenGL games (it's black there, as in ReShade without depth).

@@ -797,15 +797,61 @@ void reshadefx::preprocessor::parse_include()
 		return;
 	}
 
-	std::filesystem::path file_name = std::filesystem::u8path(_token.literal_as_string);
+	// vkPost: shaders written on Windows include files with backslashes (".\\MartysMods\\mmx_global.fxh") and in another letter
+	// case than the files have, which Windows doesn't mind. Use slashes, and look for the file without regard to case when the
+	// exact name doesn't exist.
+	std::string file_name_string = _token.literal_as_string;
+	std::replace(file_name_string.begin(), file_name_string.end(), '\\', '/');
+	std::filesystem::path file_name = std::filesystem::u8path(file_name_string);
 	std::filesystem::path file_path = std::filesystem::u8path(_output_location.source);
 	file_path.replace_filename(file_name);
 
 	std::error_code ec;
 	if (!std::filesystem::exists(file_path, ec))
-		for (const std::filesystem::path &include_path : _include_paths)
-			if (std::filesystem::exists(file_path = include_path / file_name, ec))
-				break;
+	{
+		std::vector<std::filesystem::path> bases = { std::filesystem::u8path(_output_location.source).parent_path() };
+		bases.insert(bases.end(), _include_paths.begin(), _include_paths.end());
+		bool found = false;
+		for (size_t i = 1; i < bases.size() && !found; i++)
+			found = std::filesystem::exists(file_path = bases[i] / file_name, ec);
+		for (size_t i = 0; i < bases.size() && !found; i++)
+		{
+			// each part of the name in turn, by comparing it with the directory's entries without regard to case
+			std::filesystem::path candidate = bases[i];
+			found = true;
+			for (const std::filesystem::path &part : file_name.lexically_normal())
+			{
+				if (part.empty() || part == ".")
+					continue;
+				if (part == ".." || std::filesystem::exists(candidate / part, ec))
+				{
+					candidate /= part;
+					continue;
+				}
+				const auto lower = [](std::string text) {
+					for (char &c : text)
+						c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+					return text;
+				};
+				const std::string wanted = lower(part.u8string());
+				std::filesystem::path match;
+				for (std::filesystem::directory_iterator it(candidate, ec), end; !ec && it != end; it.increment(ec))
+					if (lower(it->path().filename().u8string()) == wanted)
+					{
+						match = it->path();
+						break;
+					}
+				if (match.empty())
+				{
+					found = false;
+					break;
+				}
+				candidate = match;
+			}
+			if (found)
+				file_path = candidate;
+		}
+	}
 
 	// Normalize path, so that the same file is identified by the same name regardless of how it was found (e.g. for "#pragma once" and the recursion check below)
 	file_path = file_path.lexically_normal();

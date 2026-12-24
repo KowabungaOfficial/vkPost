@@ -18,7 +18,9 @@ namespace vkPost
                                               std::vector<VkImage> images,
                                               VkImageViewType      viewType   = VK_IMAGE_VIEW_TYPE_2D,
                                               VkImageAspectFlags   aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                                              uint32_t             mipLevels  = 1);
+                                              uint32_t             mipLevels  = 1,
+                                              uint32_t             baseLevel  = 0,
+                                              VkImageUsageFlags    usage      = 0); // 0: the image's usage
 }
 
 #endif // IMAGE_VIEW_HPP_INCLUDED

@@ -110,6 +110,12 @@ run_app() {
     if [ -n "$bottom" ] && ! color_near "${gotBottom:-x}" "$bottom"; then
         problems+="bottom is ${gotBottom:-unknown}, expected $bottom; "
     fi
+    # EXPECT_CORNER: the expected color of the top left corner too
+    local gotCorner
+    gotCorner="$(awk '/^pixel corner/ { print $3 }' "$log")"
+    if [ -n "${EXPECT_CORNER:-}" ] && ! color_near "${gotCorner:-x}" "$EXPECT_CORNER"; then
+        problems+="corner is ${gotCorner:-unknown}, expected $EXPECT_CORNER; "
+    fi
     if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
 }
 
@@ -237,6 +243,24 @@ printf 'Techniques=Uniform@Uniform.fx\n[Uniform.fx]\nTestEnable=1\nTestColor=1.0
 run_app reshade-identity "effects=fx;fx=$FX/Identity.fx" "$RED" "$BLUE"
 run_app reshade-first-technique "effects=fx;fx=$FX/Math.fx" "102,26,26" "26,26,102"
 run_app reshade-chosen-technique "effects=fx;fx=Add@$FX/Math.fx" "255,115,115" "115,115,255"
+
+echo "== ReShade compute shaders, 1D and 3D textures, techniques that run once, passes that keep pixels"
+# the shaders of tests/shaders: each technique shows one color if its feature works (Discard and Three: green left, red right)
+SHADERS="$SRC_DIR/tests/shaders"
+run_app compute-store "effects=fx;fx=Store@$SHADERS/Compute.fx" "0,0,255" "0,0,255"
+run_app compute-render-compute-sample "effects=fx;fx=Invert@$SHADERS/Compute.fx" "0,255,255" "0,255,255"
+run_app compute-3d-texture "effects=fx;fx=Volume@$SHADERS/Compute.fx" "0,255,0" "0,255,0"
+run_app compute-group-shared-atomics "effects=fx;fx=Shared@$SHADERS/Compute.fx" "255,255,0" "255,255,0"
+run_app compute-storage-mip-level "effects=fx;fx=Level@$SHADERS/Compute.fx" "255,0,255" "255,0,255"
+run_app compute-reads-back-buffer "effects=fx;fx=Back@$SHADERS/Compute.fx" "0,255,255" "0,255,255"
+run_app compute-uniforms "effects=fx;fx=Uniform@$SHADERS/Compute.fx;FillColor=0,0,1" "0,0,255" "0,0,255"
+run_app compute-generated-mipmaps "effects=fx;fx=Mips@$SHADERS/Compute.fx" "0,255,0" "0,255,0"
+run_app compute-runs-once "effects=fx;fx=$SHADERS/Once.fx" "0,255,0" "0,255,0" "runs the techniques Setup (once), Count" -- --frames 14
+EXPECT_CORNER="0,255,0" run_app keep-discarded "effects=fx;fx=Discard@$SHADERS/Keep.fx" "255,0,0" "255,0,0"
+run_app keep-blended "effects=fx;fx=Blend@$SHADERS/Keep.fx" "255,255,0" "255,255,0"
+EXPECT_CORNER="0,255,0" run_app keep-three-writes "effects=fx;fx=Three@$SHADERS/Keep.fx" "255,0,0" "255,0,0"
+run_app compute-storage-r8 "effects=fx;fx=Narrow@$SHADERS/Compute.fx" "255,0,0" "255,0,0"
+run_app windows-include-paths "effects=fx;fx=$SHADERS/WindowsPaths.fx" "0,0,255" "0,0,255"
 run_app reshade-shader-by-name "effects=fx;fx=Add@Math.fx;reshadeIncludePath=$FX" "255,115,115" "115,115,255"
 run_app reshade-missing-technique "effects=fx;fx=Nope@$FX/Math.fx" "$RED" "$BLUE" 'technique Nope not found'
 run_app reshade-defines "effects=fx;fx=$FX/Defines.fx;reshadeDefines=TEST_RED=1.0,TEST_GREEN" "255,255,0" "255,255,0"

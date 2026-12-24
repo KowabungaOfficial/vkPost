@@ -44,6 +44,18 @@ namespace vkPost::gl
     constexpr GLenum GL_CONTEXT_CORE_PROFILE_BIT = 0x00000001;
     constexpr GLenum GL_TEXTURE_2D = 0x0DE1;
     constexpr GLenum GL_TEXTURE_3D = 0x806F;
+    constexpr GLenum GL_TEXTURE_1D = 0x0DE0;
+    constexpr GLenum GL_COMPUTE_SHADER       = 0x91B9;
+    constexpr GLenum GL_READ_ONLY            = 0x88B8;
+    constexpr GLenum GL_IMAGE_BINDING_NAME    = 0x8F3A;
+    constexpr GLenum GL_IMAGE_BINDING_LEVEL   = 0x8F3B;
+    constexpr GLenum GL_IMAGE_BINDING_LAYERED = 0x8F3C;
+    constexpr GLenum GL_IMAGE_BINDING_LAYER   = 0x8F3D;
+    constexpr GLenum GL_IMAGE_BINDING_ACCESS  = 0x8F3E;
+    constexpr GLenum GL_IMAGE_BINDING_FORMAT  = 0x906E;
+    constexpr GLenum GL_READ_WRITE           = 0x88BA;
+    constexpr GLbitfield GL_ALL_BARRIER_BITS = 0xFFFFFFFF;
+    constexpr GLenum GL_TEXTURE_BINDING_1D   = 0x8068;
     constexpr GLenum GL_TEXTURE0 = 0x84C0;
     constexpr GLenum GL_ACTIVE_TEXTURE = 0x84E0;
     constexpr GLenum GL_TEXTURE_BINDING_2D = 0x8069;
@@ -333,6 +345,7 @@ namespace vkPost::gl
     X(void, BindTexture, (GLenum target, GLuint texture)) \
     X(void, GenTextures, (GLsizei n, GLuint* textures)) \
     X(void, DeleteTextures, (GLsizei n, const GLuint* textures)) \
+    X(void, TexStorage1D, (GLenum target, GLsizei levels, GLenum internalformat, GLsizei width)) \
     X(void, TexStorage2D, (GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height)) \
     X(void, TexStorage3D, (GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth)) \
     X(void, TexSubImage2D, (GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLenum type, const void* pixels)) \
@@ -386,6 +399,9 @@ namespace vkPost::gl
     X(void, BufferSubData, (GLenum target, GLintptr offset, GLsizeiptr size, const void* data)) \
     X(void, BindBufferBase, (GLenum target, GLuint index, GLuint buffer)) \
     X(void, BindBufferRange, (GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size)) \
+    X(void, DispatchCompute, (GLuint x, GLuint y, GLuint z)) \
+    X(void, BindImageTexture, (GLuint unit, GLuint texture, GLint level, GLboolean layered, GLint layer, GLenum access, GLenum format)) \
+    X(void, MemoryBarrier, (GLbitfield barriers)) \
     X(void, DrawArrays, (GLenum mode, GLint first, GLsizei count)) \
     X(void, Viewport, (GLint x, GLint y, GLsizei width, GLsizei height)) \
     X(void, Scissor, (GLint x, GLint y, GLsizei width, GLsizei height)) \
