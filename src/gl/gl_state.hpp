@@ -13,6 +13,12 @@ namespace vkPost::gl
         // textureUnits: how many texture units vkPost may use (their 2D and 3D textures and samplers are restored)
         // imageUnits: how many image units vkPost may bind (compute shaders of ReShade effects)
         void capture(const Functions& gl, bool compatibility, int textureUnits, int imageUnits = 0);
+        // OpenGL ES (3.2): without the desktop-only state; srgbControl: GL_EXT_sRGB_write_control
+        void setEs(bool isEs, bool hasSrgbControl)
+        {
+            es          = isEs;
+            srgbControl = hasSrgbControl;
+        }
         void setDefaults(const Functions& gl) const;
         void restore(const Functions& gl) const;
 
@@ -21,6 +27,9 @@ namespace vkPost::gl
         static constexpr int maxDrawBuffers = 8;
 
         bool compatibility = false;
+        bool es            = false;
+        bool srgbControl   = false;
+        GLboolean srgbWrites = GL_TRUE; // OpenGL ES with srgbControl
         int  units         = 0;
 
         GLint activeTexture        = 0;

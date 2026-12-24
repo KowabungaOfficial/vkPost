@@ -34,6 +34,9 @@ namespace vkPost
 
 namespace vkPost::gl
 {
+    // the framebuffer objects the application drew into since the last call, on this thread (see framebufferBound)
+    std::vector<uint32_t> takeRecentFramebuffers();
+
     namespace
     {
         constexpr const char* presentVertexShader = R"glsl(
@@ -88,6 +91,16 @@ void main()
 
             // GPU times: timestamps before the effects and after each, for the last frames (a ring, read when a slot is
             // used again, so that reading never waits for the GPU)
+            // depth capture: a copy of the depth buffer of the frame, of its format
+            bool        depthCapture     = false;
+            Image       depth;
+            GLenum      depthFormat      = GL_NONE;
+            Image       depthResolve;               // multisampled depth buffers are resolved into this first
+            GLenum      depthResolveFormat = GL_NONE;
+            GLuint      depthFramebuffer = 0;
+            GLuint      depthReadFramebuffer = 0;   // reads the resolved copy
+            std::string depthSource;                // where the depth came from, logged when it changes
+
             static constexpr int     timestampFrames = 4;
             std::vector<GLuint>      timestampQueries;
             size_t                   timestampsPerFrame = 0;
@@ -121,6 +134,32 @@ void main()
             });
         }
 
+        // VKPOST_GL_HIDE_EXTENSIONS=GL_A,GL_B: vkPost acts as if the context didn't have them (tests the paths for drivers
+        // without them)
+        bool hiddenExtension(const char* name)
+        {
+            static const std::string hidden = [] {
+                const char* value = std::getenv("VKPOST_GL_HIDE_EXTENSIONS");
+                return value ? "," + std::string(value) + "," : std::string();
+            }();
+            return !hidden.empty() && hidden.find("," + std::string(name) + ",") != std::string::npos;
+        }
+
+        bool hasExtension(Functions& gl, const char* name)
+        {
+            if (hiddenExtension(name))
+                return false;
+            GLint count = 0;
+            gl.GetIntegerv(GL_NUM_EXTENSIONS, &count);
+            for (GLint i = 0; i < count; i++)
+            {
+                const char* extension = reinterpret_cast<const char*>(gl.GetStringi(GL_EXTENSIONS, i));
+                if (extension && std::strcmp(extension, name) == 0)
+                    return true;
+            }
+            return false;
+        }
+
         // the context's functions and version; false (with a reason) if vkPost can't work with it
         bool initContext(ContextState& state, Functions::GetProcAddress getProcAddress)
         {
@@ -134,37 +173,70 @@ void main()
                 state.unusableReason = "no OpenGL version";
                 return false;
             }
-            if (std::strstr(version, "OpenGL ES"))
-            {
-                state.unusableReason = std::string("OpenGL ES isn't supported (") + version + ")";
-                return false;
-            }
-            if (!gl.load(getProcAddress, &missing))
+            const bool es = std::strstr(version, "OpenGL ES") != nullptr;
+            if (!gl.load(getProcAddress, &missing, es))
             {
                 state.unusableReason = std::string("the OpenGL function ") + missing + " is missing";
                 return false;
             }
             gl.GetIntegerv(GL_MAJOR_VERSION, &state.device.major);
             gl.GetIntegerv(GL_MINOR_VERSION, &state.device.minor);
-            if (state.device.major < 4 || (state.device.major == 4 && state.device.minor < 3))
+            state.device.es = es;
+            if (es)
             {
-                state.unusableReason = std::string("vkPost needs OpenGL 4.3, the context has ") + version;
-                return false;
+                // OpenGL ES 3.2 has what vkPost uses of OpenGL 4.3, partly as extensions (the addresses can exist without
+                // them, so only what the context lists is used)
+                if (state.device.major < 3 || (state.device.major == 3 && state.device.minor < 2))
+                {
+                    state.unusableReason = std::string("vkPost needs OpenGL ES 3.2, the context has ") + version;
+                    return false;
+                }
+                // the functions of the extensions, by the names of the extension the context has: Mesa hands out a stub
+                // that does nothing for every name, so the address alone says nothing
+                auto lookup = [&](const char* name) { return getProcAddress(name); };
+                gl.TextureView = reinterpret_cast<decltype(gl.TextureView)>(
+                    hasExtension(gl, "GL_OES_texture_view")   ? lookup("glTextureViewOES")
+                    : hasExtension(gl, "GL_EXT_texture_view") ? lookup("glTextureViewEXT")
+                                                              : nullptr);
+                gl.ClipControl = reinterpret_cast<decltype(gl.ClipControl)>(
+                    hasExtension(gl, "GL_EXT_clip_control") ? lookup("glClipControlEXT") : nullptr);
+                const bool timerQueries = hasExtension(gl, "GL_EXT_disjoint_timer_query");
+                gl.QueryCounter =
+                    reinterpret_cast<decltype(gl.QueryCounter)>(timerQueries ? lookup("glQueryCounterEXT") : nullptr);
+                gl.GetQueryObjectui64v =
+                    reinterpret_cast<decltype(gl.GetQueryObjectui64v)>(timerQueries ? lookup("glGetQueryObjectui64vEXT") : nullptr);
+                if (!gl.QueryCounter || !gl.GetQueryObjectui64v)
+                    gl.QueryCounter = nullptr;
+                gl.GetTextureLevelParameteriv = nullptr;
+                state.device.srgbControl      = hasExtension(gl, "GL_EXT_sRGB_write_control");
+                state.device.norm16           = hasExtension(gl, "GL_EXT_texture_norm16");
+                state.device.imageFormats     = hasExtension(gl, "GL_NV_image_formats");
+                state.device.compatibility    = false;
             }
-            if (state.device.major == 4 && state.device.minor < 5)
+            else
             {
-                gl.ClipControl = nullptr; // only from OpenGL 4.5 on (the address can exist without the function)
+                if (state.device.major < 4 || (state.device.major == 4 && state.device.minor < 3))
+                {
+                    state.unusableReason = std::string("vkPost needs OpenGL 4.3, the context has ") + version;
+                    return false;
+                }
+                if (state.device.major == 4 && state.device.minor < 5)
+                {
+                    gl.ClipControl = nullptr; // only from OpenGL 4.5 on (the address can exist without the function)
+                }
+                GLint profile = 0;
+                gl.GetIntegerv(GL_CONTEXT_PROFILE_MASK, &profile);
+                state.device.compatibility = (profile & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) || !(profile & GL_CONTEXT_CORE_PROFILE_BIT);
             }
-            GLint profile = 0;
-            gl.GetIntegerv(GL_CONTEXT_PROFILE_MASK, &profile);
-            state.device.compatibility = (profile & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) || !(profile & GL_CONTEXT_CORE_PROFILE_BIT);
+            state.state.setEs(es, state.device.srgbControl);
             const char* vendor         = reinterpret_cast<const char*>(gl.GetString(GL_VENDOR));
             const char* renderer       = reinterpret_cast<const char*>(gl.GetString(GL_RENDERER));
             state.device.vendor        = vendor ? vendor : "";
             state.device.renderer      = renderer ? renderer : "";
             state.device.version       = version;
-            Logger::info(std::string("OpenGL ") + version + " (" + state.device.renderer + ", "
-                         + (state.device.compatibility ? "compatibility" : "core") + " profile)");
+            Logger::info(std::string(es ? "" : "OpenGL ") + version + " (" + state.device.renderer + ", "
+                         + (es ? "OpenGL ES" : state.device.compatibility ? "compatibility profile" : "core profile")
+                         + (es && !gl.TextureView ? ", no texture views: sRGB reads and writes are linear" : "") + ")");
             if (zinkHandledByVulkanLayer() && state.device.renderer.find("zink") != std::string::npos)
             {
                 state.skipReason = "this OpenGL context runs on Vulkan (Zink), vkPost's Vulkan layer applies the effects";
@@ -214,10 +286,18 @@ void main()
             }
             for (bool& issued : state.timestampIssued)
                 issued = false;
-            for (Image* image : {&state.images[0], &state.images[1], &state.original, &state.multisampleResolve, &state.text})
+            for (Image* image : {&state.images[0], &state.images[1], &state.original, &state.multisampleResolve, &state.text, &state.depth,
+                                 &state.depthResolve})
             {
                 destroyImage(state.device, *image);
             }
+            for (GLuint* framebuffer : {&state.depthFramebuffer, &state.depthReadFramebuffer})
+            {
+                if (*framebuffer)
+                    state.device->DeleteFramebuffers(1, framebuffer);
+                *framebuffer = 0;
+            }
+            state.device.depthTexture = 0;
             state.built = false;
         }
 
@@ -225,9 +305,12 @@ void main()
         void buildChain(ContextState& state, uint32_t width, uint32_t height, GLenum format)
         {
             destroyChain(state);
-            state.width  = width;
-            state.height = height;
-            state.format = format;
+            state.width        = width;
+            state.height       = height;
+            state.format       = format;
+            state.depthCapture = config->getOption<bool>("depthCapture", false);
+            state.depthFormat  = GL_NONE;
+            state.depthResolveFormat = GL_NONE;
             for (Image& image : state.images)
             {
                 image = createImage(state.device, format, width, height);
@@ -273,6 +356,20 @@ void main()
             if (redBits == 10)
                 return GL_RGB10_A2;
             return GL_RGBA8;
+        }
+
+        // the format of a copy that a multisampled default framebuffer resolves into: OpenGL ES only resolves into the same
+        // format, and a window without alpha is RGB8 there (desktop OpenGL converts)
+        GLenum resolveFormat(Functions& gl, bool es, GLenum colorBuffer, GLenum chainFormat)
+        {
+            if (!es || chainFormat != GL_RGBA8)
+                return chainFormat;
+            GLint redBits = 8, alphaBits = 8;
+            gl.GetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, colorBuffer, GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE, &redBits);
+            gl.GetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, colorBuffer, GL_FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE, &alphaBits);
+            if (alphaBits == 0)
+                return redBits == 5 ? GL_RGB565 : GL_RGB8;
+            return chainFormat;
         }
 
         void blitImage(ContextState& state, const Image& source, const Image& destination, int32_t x, int32_t y)
@@ -473,6 +570,188 @@ void main()
             state.state.restore(gl);
         }
 
+        // a depth texture of a size and format, with the framebuffer that writes it
+        void ensureDepthImage(ContextState& state, Image& image, GLenum& imageFormat, GLenum format, uint32_t width, uint32_t height)
+        {
+            Functions& gl = *state.device;
+            if (imageFormat == format && image.width == width && image.height == height && image.texture)
+                return;
+            destroyImage(state.device, image);
+            image.format = format;
+            image.width  = width;
+            image.height = height;
+            image.levels = 1;
+            gl.GenTextures(1, &image.texture);
+            gl.ActiveTexture(GL_TEXTURE0);
+            gl.BindTexture(GL_TEXTURE_2D, image.texture);
+            gl.TexStorage2D(GL_TEXTURE_2D, 1, format, width, height);
+            gl.BindTexture(GL_TEXTURE_2D, 0);
+            image.srgbView = image.texture;
+            imageFormat    = format;
+        }
+
+        // the sized format of a depth attachment of the read framebuffer, GL_NONE if it has none (or one vkPost can't copy)
+        GLenum depthAttachmentFormat(Functions& gl, GLenum attachment)
+        {
+            GLint depthBits = 0, stencilBits = 0, type = 0;
+            gl.GetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, attachment, GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE, &depthBits);
+            // the window's depth and stencil are named apart (GL_DEPTH, GL_STENCIL) but usually one packed buffer, whose
+            // multisampled copy needs the packed format (OpenGL ES checks that resolves don't change the format)
+            gl.GetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, attachment == GL_DEPTH ? GL_STENCIL : attachment,
+                                                   GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE, &stencilBits);
+            gl.GetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, attachment, GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE, &type);
+            const bool isFloat = static_cast<GLenum>(type) == GL_FLOAT;
+            if (depthBits == 16 && stencilBits == 0)
+                return GL_DEPTH_COMPONENT16;
+            if (depthBits == 24)
+                return stencilBits == 8 ? GL_DEPTH24_STENCIL8 : (stencilBits == 0 ? GL_DEPTH_COMPONENT24 : GL_NONE);
+            if (depthBits == 32 && isFloat)
+                return stencilBits == 8 ? GL_DEPTH32F_STENCIL8 : (stencilBits == 0 ? GL_DEPTH_COMPONENT32F : GL_NONE);
+            if (depthBits == 32 && stencilBits == 0)
+                return GL_DEPTH_COMPONENT32;
+            return GL_NONE;
+        }
+
+        struct DepthSource
+        {
+            GLuint      framebuffer = 0;
+            uint32_t    width = 0, height = 0;
+            GLint       samples = 0;
+            GLenum      format  = GL_NONE;
+            std::string name;
+        };
+
+        // where the frame's depth buffer is: the depth attachment of a framebuffer object the application drew into last
+        // that has the window's aspect ratio (games render into those and copy the picture into the window), else the
+        // window's own depth buffer
+        bool findDepthSource(ContextState& state, uint32_t width, uint32_t height, GLint windowSamples, DepthSource& source)
+        {
+            Functions&            gl         = *state.device;
+            std::vector<uint32_t> candidates = takeRecentFramebuffers();
+            for (uint32_t framebuffer : candidates)
+            {
+                if (!gl.IsFramebuffer(framebuffer))
+                    continue;
+                gl.BindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+                if (gl.CheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+                    continue;
+                GLint type = 0, name = 0, level = 0;
+                gl.GetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
+                if (type != GLint(GL_TEXTURE) && type != GLint(GL_RENDERBUFFER))
+                    continue;
+                gl.GetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
+                GLint w = 0, h = 0, samples = 0;
+                if (type == GLint(GL_TEXTURE))
+                {
+                    // the size of a texture of any kind needs direct state access, binding it needs its target
+                    if (!gl.GetTextureLevelParameteriv)
+                        continue;
+                    gl.GetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL, &level);
+                    gl.GetTextureLevelParameteriv(name, level, GL_TEXTURE_WIDTH, &w);
+                    gl.GetTextureLevelParameteriv(name, level, GL_TEXTURE_HEIGHT, &h);
+                    gl.GetTextureLevelParameteriv(name, level, GL_TEXTURE_SAMPLES, &samples);
+                }
+                else
+                {
+                    gl.BindRenderbuffer(GL_RENDERBUFFER, name);
+                    gl.GetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &w);
+                    gl.GetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &h);
+                    gl.GetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_SAMPLES, &samples);
+                }
+                // shadow maps and other depth buffers aren't the picture's: the window's aspect ratio, at least half its size
+                const bool aspect = w > 0 && h > 0 && std::abs(double(w) / h - double(width) / height) < 0.02 * double(width) / height;
+                if (!aspect || uint32_t(w) * 2 < width)
+                    continue;
+                const GLenum format = depthAttachmentFormat(gl, GL_DEPTH_ATTACHMENT);
+                if (format == GL_NONE)
+                    continue;
+                source = {framebuffer, uint32_t(w), uint32_t(h), samples, format,
+                          "framebuffer object " + std::to_string(framebuffer) + " (" + std::to_string(w) + "x" + std::to_string(h) + ")"};
+                return true;
+            }
+            // the window's depth buffer
+            gl.BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            GLint type = 0;
+            gl.GetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_DEPTH, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
+            if (type == GLint(GL_NONE))
+                return false;
+            const GLenum format = depthAttachmentFormat(gl, GL_DEPTH);
+            if (format == GL_NONE)
+                return false;
+            source = {0, width, height, windowSamples, format, "the window"};
+            return true;
+        }
+
+        // copies the frame's depth buffer into state.depth, flipped top down like the images of the chain
+        void captureDepth(ContextState& state, uint32_t width, uint32_t height, GLint windowSamples)
+        {
+            Device&    device   = state.device;
+            Functions& gl       = *device;
+            device.depthTexture = 0;
+            DepthSource source;
+            if (!findDepthSource(state, width, height, windowSamples, source))
+            {
+                if (state.depthSource != "none")
+                {
+                    Logger::info("depth capture: no depth buffer found, depth is black");
+                    state.depthSource = "none";
+                }
+                return;
+            }
+            if (state.depthSource != source.name)
+            {
+                Logger::info("depth capture: the depth buffer of " + source.name);
+                state.depthSource = source.name;
+            }
+            if (!state.depthFramebuffer)
+                gl.GenFramebuffers(1, &state.depthFramebuffer);
+            const bool   withStencil = source.format == GL_DEPTH24_STENCIL8 || source.format == GL_DEPTH32F_STENCIL8;
+            const GLenum attachment  = withStencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
+            gl.DepthMask(GL_TRUE); // the application's mask is restored afterwards
+
+            GLuint   readFramebuffer = source.framebuffer;
+            uint32_t readWidth = source.width, readHeight = source.height;
+            if (source.samples > 0)
+            {
+                // a multisampled blit can't scale or flip: resolve at the size first
+                ensureDepthImage(state, state.depthResolve, state.depthResolveFormat, source.format, source.width, source.height);
+                gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, state.depthFramebuffer);
+                for (GLuint i = 0; i < 8; i++)
+                    gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, 0, 0);
+                gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, withStencil ? GL_DEPTH_ATTACHMENT : GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+                gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_2D, state.depthResolve.texture, 0);
+                drawBuffer(gl, GL_NONE);
+                gl.BindFramebuffer(GL_READ_FRAMEBUFFER, source.framebuffer);
+                gl.BlitFramebuffer(0, 0, readWidth, readHeight, 0, 0, readWidth, readHeight, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+                // read it back through a framebuffer of vkPost's own: the resolved copy
+                if (!state.depthReadFramebuffer)
+                    gl.GenFramebuffers(1, &state.depthReadFramebuffer);
+                readFramebuffer = state.depthReadFramebuffer;
+                gl.BindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer);
+                for (GLuint i = 0; i < 8; i++)
+                    gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, 0, 0);
+                gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, withStencil ? GL_DEPTH_ATTACHMENT : GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+                gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, GL_TEXTURE_2D, state.depthResolve.texture, 0);
+                gl.ReadBuffer(GL_NONE);
+            }
+
+            ensureDepthImage(state, state.depth, state.depthFormat, source.format, width, height);
+            gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, state.depthFramebuffer);
+            for (GLuint i = 0; i < 8; i++)
+                gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, 0, 0);
+            gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, withStencil ? GL_DEPTH_ATTACHMENT : GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+            gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_2D, state.depth.texture, 0);
+            drawBuffer(gl, GL_NONE);
+            gl.BindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer);
+            gl.BlitFramebuffer(0, 0, readWidth, readHeight, 0, height, width, 0, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+            if (readFramebuffer != 0 && readFramebuffer == state.depthReadFramebuffer)
+            {
+                gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, GL_TEXTURE_2D, 0, 0);
+            }
+            gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_2D, 0, 0);
+            device.depthTexture = state.depth.texture;
+        }
+
         // the timestamps of this frame's slot; first the times of the frame that used the slot before, if they are there
         GLuint* beginTimestamps(ContextState& state)
         {
@@ -493,8 +772,8 @@ void main()
             GLuint*   stamps = &state.timestampQueries[slot * count];
             if (state.timestampIssued[slot])
             {
-                GLint available = 0;
-                gl.GetQueryObjectiv(stamps[count - 1], GL_QUERY_RESULT_AVAILABLE, &available);
+                GLuint available = 0;
+                gl.GetQueryObjectuiv(stamps[count - 1], GL_QUERY_RESULT_AVAILABLE, &available);
                 if (available)
                 {
                     std::vector<GLuint64> times(count);
@@ -521,9 +800,10 @@ void main()
 
             gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
             GLboolean doubleBuffered = GL_TRUE;
-            gl.GetBooleanv(GL_DOUBLEBUFFER, &doubleBuffered);
+            if (!device.es)
+                gl.GetBooleanv(GL_DOUBLEBUFFER, &doubleBuffered);
             const GLenum colorBuffer = doubleBuffered ? GL_BACK : GL_FRONT;
-            const GLenum format      = defaultFramebufferFormat(gl, doubleBuffered ? GL_BACK_LEFT : GL_FRONT_LEFT);
+            const GLenum format      = defaultFramebufferFormat(gl, device.es ? GL_BACK : doubleBuffered ? GL_BACK_LEFT : GL_FRONT_LEFT);
             GLint        samples     = 0;
             gl.GetIntegerv(GL_SAMPLE_BUFFERS, &samples);
 
@@ -550,10 +830,12 @@ void main()
             gl.ReadBuffer(colorBuffer);
             if (samples > 0)
             {
-                if (state.multisampleResolve.width != width || state.multisampleResolve.height != height)
+                const GLenum copyFormat = resolveFormat(gl, device.es, device.es ? GL_BACK : colorBuffer, format);
+                if (state.multisampleResolve.width != width || state.multisampleResolve.height != height
+                    || state.multisampleResolve.format != copyFormat)
                 {
                     destroyImage(device, state.multisampleResolve);
-                    state.multisampleResolve = createImage(device, format, width, height);
+                    state.multisampleResolve = createImage(device, copyFormat, width, height);
                 }
                 gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, device.framebuffer);
                 gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, state.multisampleResolve.texture, 0);
@@ -585,10 +867,21 @@ void main()
                     state.images[0].texture, GL_TEXTURE_2D, 0, 0, 0, 0, state.original.texture, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
             }
 
+            if (effectsActive && state.depthCapture)
+            {
+                captureDepth(state, width, height, samples);
+            }
+            else
+            {
+                device.depthTexture = 0;
+            }
+
             int current = 0;
             if (effectsActive)
             {
-                const bool timing = control.showTimings && !state.effects.empty();
+                const bool timing = control.showTimings && !state.effects.empty() && gl.QueryCounter;
+                if (control.showTimings && !gl.QueryCounter)
+                    control.timingsUnavailable = "GPU time: this OpenGL ES driver can't measure it (no GL_EXT_disjoint_timer_query)";
                 GLuint*    stamps = nullptr;
                 if (timing)
                 {
@@ -638,7 +931,7 @@ void main()
 
             // into the back buffer, flipped back
             gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-            gl.DrawBuffer(colorBuffer);
+            vkPost::gl::drawBuffer(gl, colorBuffer);
             gl.Viewport(0, 0, width, height);
             gl.UseProgram(state.presentProgram);
             gl.ActiveTexture(GL_TEXTURE0);
@@ -725,6 +1018,35 @@ void main()
             return;
         }
         render(*slot, width, height);
+    }
+
+    namespace
+    {
+        // the framebuffer objects bound for drawing since the last swap of this thread, the last one first
+        thread_local uint32_t recentFramebuffers[4] = {};
+        thread_local int      recentFramebufferCount = 0;
+    } // namespace
+
+    void framebufferBound(uint32_t framebuffer)
+    {
+        if (recentFramebufferCount > 0 && recentFramebuffers[0] == framebuffer)
+            return;
+        int found = recentFramebufferCount;
+        for (int i = 0; i < recentFramebufferCount; i++)
+            if (recentFramebuffers[i] == framebuffer)
+                found = i;
+        if (found == recentFramebufferCount && recentFramebufferCount < 4)
+            recentFramebufferCount++;
+        for (int i = std::min(found, 3); i > 0; i--)
+            recentFramebuffers[i] = recentFramebuffers[i - 1];
+        recentFramebuffers[0] = framebuffer;
+    }
+
+    std::vector<uint32_t> takeRecentFramebuffers()
+    {
+        std::vector<uint32_t> list(recentFramebuffers, recentFramebuffers + recentFramebufferCount);
+        recentFramebufferCount = 0;
+        return list;
     }
 
     void contextDestroyed(void* context)

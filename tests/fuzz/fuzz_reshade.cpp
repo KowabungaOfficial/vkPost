@@ -34,21 +34,25 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
         (void) parser.output()->finalize_code();
     }
 
-    // the OpenGL version: one piece of code per entry point of each pass
-    reshadefx::parser glslParser;
-    glslParser.set_codegen_glsl(false, false, true, false, true);
-    if (glslParser.parse(preprocessor.output()) && glslParser.output())
+    // the OpenGL version: one piece of code per entry point of each pass, for desktop OpenGL and for OpenGL ES (1D
+    // textures as 2D ones)
+    for (bool es : {false, true})
     {
-        const reshadefx::codegen* codegen = glslParser.output();
-        for (const auto& technique : codegen->module().techniques)
+        reshadefx::parser glslParser;
+        glslParser.set_codegen_glsl(false, false, true, false, true, es);
+        if (glslParser.parse(preprocessor.output()) && glslParser.output())
         {
-            for (const auto& pass : technique.passes)
+            const reshadefx::codegen* codegen = glslParser.output();
+            for (const auto& technique : codegen->module().techniques)
             {
-                std::string code, assembly, errors;
-                for (const std::string* entryPoint : {&pass.vs_entry_point, &pass.ps_entry_point, &pass.cs_entry_point})
+                for (const auto& pass : technique.passes)
                 {
-                    if (!entryPoint->empty())
-                        (void) codegen->assemble_code_for_entry_point(*entryPoint, code, assembly, errors);
+                    std::string code, assembly, errors;
+                    for (const std::string* entryPoint : {&pass.vs_entry_point, &pass.ps_entry_point, &pass.cs_entry_point})
+                    {
+                        if (!entryPoint->empty())
+                            (void) codegen->assemble_code_for_entry_point(*entryPoint, code, assembly, errors);
+                    }
                 }
             }
         }

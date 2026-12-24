@@ -102,7 +102,7 @@ void main()
     const int drandom = 436;//TODO very random 
 
     // Initialize the PRNG by hashing the position + a random uniform
-    float h = permute(permute(permute(texcoord.x) + texcoord.y) + drandom / 32767.0);
+    float h = permute(permute(permute(texcoord.x) + texcoord.y) + float(drandom) / 32767.0);
 
     vec3 ref_avg; // Average of 4 reference pixels
     vec3 ref_avg_diff; // The difference between the average of 4 reference pixels and the original pixel
@@ -120,7 +120,7 @@ void main()
 
     for (int i = 1; i <= iterations; ++i) {
         // Compute a random distance
-        float dist = rand(h) * range * i;
+        float dist = rand(h) * range * float(i);
         vec2 pt = dist * vec2(reverseScreenWidth, reverseScreenHeight);
 
         analyze_pixels(ori, img, texcoord, pt, o,
@@ -130,16 +130,16 @@ void main()
                        ref_mid_diff1,
                        ref_mid_diff2);
 
-        vec3 ref_avg_diff_threshold = vec3(avgdiff * i);
-        vec3 ref_max_diff_threshold = vec3(maxdiff * i);
-        vec3 ref_mid_diff_threshold = vec3(middiff * i);
+        vec3 ref_avg_diff_threshold = vec3(avgdiff * float(i));
+        vec3 ref_max_diff_threshold = vec3(maxdiff * float(i));
+        vec3 ref_mid_diff_threshold = vec3(middiff * float(i));
         
 
         // Fuzzy logic based pixel selection
-        vec3 factor = pow(clamp(3.0 * (1.0 - ref_avg_diff  / ref_avg_diff_threshold), 0, 1) *
-                          clamp(3.0 * (1.0 - ref_max_diff  / ref_max_diff_threshold), 0, 1) *
-                          clamp(3.0 * (1.0 - ref_mid_diff1 / ref_mid_diff_threshold), 0, 1) *
-                          clamp(3.0 * (1.0 - ref_mid_diff2 / ref_mid_diff_threshold), 0, 1), vec3(0.1));
+        vec3 factor = pow(clamp(3.0 * (1.0 - ref_avg_diff  / ref_avg_diff_threshold), 0.0, 1.0) *
+                          clamp(3.0 * (1.0 - ref_max_diff  / ref_max_diff_threshold), 0.0, 1.0) *
+                          clamp(3.0 * (1.0 - ref_mid_diff1 / ref_mid_diff_threshold), 0.0, 1.0) *
+                          clamp(3.0 * (1.0 - ref_mid_diff2 / ref_mid_diff_threshold), 0.0, 1.0), vec3(0.1));
 
         res = mix(ori, ref_avg, factor);
 
@@ -155,7 +155,7 @@ void main()
 	float grid_position = fract(dot(texcoord, (vec2(screenWidth, screenHeight) * vec2(1.0 / 16.0, 10.0 / 36.0)) + 0.25));
 
 	//Calculate how big the shift should be
-	float dither_shift = 0.25 * (1.0 / (pow(2, dither_bit) - 1.0));
+	float dither_shift = 0.25 * (1.0 / (pow(2.0, dither_bit) - 1.0));
 
 	//Shift the individual colors differently, thus making it even harder to see the dithering pattern
 	vec3 dither_shift_RGB = vec3(dither_shift, -dither_shift, dither_shift); //subpixel dithering

@@ -7,6 +7,9 @@
 //     --load linked|dlsym    call glXSwapBuffers/eglSwapBuffers directly, or look them up with dlopen + dlsym like SDL
 //     --frames N             frames to draw (default 30), --size WxH (default 320x240), --samples N (multisampling)
 //     --fbo                  leave a framebuffer object of the program bound at the swaps
+//     --depth window|fbo     depth 0.25 in the top half and 0.75 in the bottom half: in the window's depth buffer, or in a
+//                            framebuffer object with a depth buffer that the picture is drawn into and copied to the window
+//                            from, as games do
 //     --resize-at N          make the window larger at frame N
 //     --wait-ms N            wait after every frame (for screenshots and keys from outside)
 //     --debug                a debug context: OpenGL errors that vkPost causes are printed as "GL DEBUG ERROR: ..."
@@ -40,6 +43,7 @@ static int         width   = 320;
 static int         height  = 240;
 static int         samples = 0;
 static int         useFbo  = 0;
+static const char* depthMode = "";
 static int         resizeAt = -1;
 static int         waitMs  = 0;
 static int         debug   = 0;
@@ -113,6 +117,15 @@ static void* eglProc(const char* name)
 FUNCTIONS(DECLARE)
 #undef DECLARE
 
+// --depth: optional functions (glClearDepthf in OpenGL ES, glClearDepth in desktop OpenGL)
+static void (*p_glClearDepth)(GLdouble);
+static void (*p_glClearDepthf)(GLfloat);
+static void (*p_glDepthMask)(GLboolean);
+static void (*p_glGenRenderbuffers)(GLsizei, GLuint*);
+static void (*p_glBindRenderbuffer)(GLenum, GLuint);
+static void (*p_glRenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
+static void (*p_glFramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
+
 static void loadFunctions(void)
 {
 #define LOAD(ret, name, params)                                   \
@@ -124,11 +137,33 @@ static void loadFunctions(void)
     }
     FUNCTIONS(LOAD)
 #undef LOAD
+    p_glClearDepth               = (void (*)(GLdouble)) getProc("glClearDepth");
+    p_glClearDepthf              = (void (*)(GLfloat)) getProc("glClearDepthf");
+    p_glDepthMask                = (void (*)(GLboolean)) getProc("glDepthMask");
+    p_glGenRenderbuffers         = (void (*)(GLsizei, GLuint*)) getProc("glGenRenderbuffers");
+    p_glBindRenderbuffer         = (void (*)(GLenum, GLuint)) getProc("glBindRenderbuffer");
+    p_glRenderbufferStorage      = (void (*)(GLenum, GLenum, GLsizei, GLsizei)) getProc("glRenderbufferStorage");
+    p_glFramebufferRenderbuffer  = (void (*)(GLenum, GLenum, GLenum, GLuint)) getProc("glFramebufferRenderbuffer");
+    if (*depthMode && !((p_glClearDepth || p_glClearDepthf) && p_glDepthMask && p_glGenRenderbuffers && p_glBindRenderbuffer && p_glRenderbufferStorage
+                        && p_glFramebufferRenderbuffer))
+    {
+        fprintf(stderr, "--depth needs framebuffer objects\n");
+        exit(2);
+    }
 }
 
 static int isEs(void)
 {
     return strcmp(profile, "es") == 0;
+}
+
+// OpenGL ES has glClearDepthf only; Mesa hands out stubs for desktop names in ES contexts
+static void clearDepth(float depth)
+{
+    if (isEs() || !p_glClearDepth)
+        p_glClearDepthf(depth);
+    else
+        p_glClearDepth(depth);
 }
 
 static int modern(void)
@@ -138,11 +173,53 @@ static int modern(void)
 
 static GLuint fbo, fboTexture, program, vao, buffer, texture, sampler;
 
+static GLuint sceneFbo, sceneColor, sceneDepth;
+static int    sceneWidth, sceneHeight;
+
+// the framebuffer object the picture is drawn into with --depth fbo, of the window's size
+static void bindScene(int w, int h)
+{
+    if (!sceneFbo)
+    {
+        p_glGenFramebuffers(1, &sceneFbo);
+        p_glGenTextures(1, &sceneColor);
+        p_glGenRenderbuffers(1, &sceneDepth);
+    }
+    if (sceneWidth != w || sceneHeight != h)
+    {
+        p_glBindTexture(GL_TEXTURE_2D, sceneColor);
+        p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        p_glBindRenderbuffer(GL_RENDERBUFFER, sceneDepth);
+        p_glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
+        p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sceneColor, 0);
+        p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, sceneDepth);
+        sceneWidth  = w;
+        sceneHeight = h;
+    }
+    p_glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
+}
+
 static void drawPicture(int w, int h)
 {
-    p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    const int toScene = !strcmp(depthMode, "fbo");
+    if (toScene)
+        bindScene(w, h);
+    else
+        p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
     p_glViewport(0, 0, w, h);
     p_glEnable(GL_SCISSOR_TEST);
+    if (*depthMode)
+    {
+        // depth 0.25 at the top, 0.75 at the bottom
+        p_glDepthMask(GL_TRUE);
+        p_glScissor(0, h / 2, w, h - h / 2);
+        clearDepth(0.25);
+        p_glClear(GL_DEPTH_BUFFER_BIT);
+        p_glScissor(0, 0, w, h / 2);
+        clearDepth(0.75);
+        p_glClear(GL_DEPTH_BUFFER_BIT);
+    }
     p_glScissor(0, h / 2, w, h - h / 2);
     p_glClearColor(0.8f, 0.2f, 0.2f, 1.0f);
     p_glClear(GL_COLOR_BUFFER_BIT);
@@ -152,6 +229,14 @@ static void drawPicture(int w, int h)
     p_glScissor(0, h - 16, 16, 16);
     p_glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
     p_glClear(GL_COLOR_BUFFER_BIT);
+    if (toScene)
+    {
+        // into the window, like a game's last pass
+        p_glDisable(GL_SCISSOR_TEST);
+        p_glBindFramebuffer(GL_READ_FRAMEBUFFER, sceneFbo);
+        p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        p_glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
 }
 
 // state the program leaves set at every swap; vkPost must not change any of it
@@ -347,6 +432,8 @@ int main(int argc, char** argv)
             samples = atoi(next), i++;
         else if (!strcmp(argv[i], "--fbo"))
             useFbo = 1;
+        else if (!strcmp(argv[i], "--depth"))
+            depthMode = next, i++;
         else if (!strcmp(argv[i], "--resize-at"))
             resizeAt = atoi(next), i++;
         else if (!strcmp(argv[i], "--wait-ms"))
@@ -436,6 +523,7 @@ int main(int argc, char** argv)
             return 2;
         }
         EGLint attributes[] = {EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
+                               EGL_DEPTH_SIZE, 24, EGL_STENCIL_SIZE, 8,
                                EGL_RENDERABLE_TYPE, isEs() ? EGL_OPENGL_ES3_BIT : EGL_OPENGL_BIT, EGL_SAMPLES, samples, EGL_NONE};
         EGLConfig config;
         EGLint    count = 0;
@@ -476,13 +564,17 @@ int main(int argc, char** argv)
     }
 
     loadFunctions();
-    if (debug && !isEs())
+    if (debug)
     {
+        // OpenGL ES 3.2 has debug output too
         typedef void (*DebugMessageCallback)(GLDEBUGPROC, const void*);
         DebugMessageCallback callback = (DebugMessageCallback) getProc("glDebugMessageCallback");
-        p_glEnable(GL_DEBUG_OUTPUT);
-        p_glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
-        callback(debugCallback, NULL);
+        if (callback)
+        {
+            p_glEnable(GL_DEBUG_OUTPUT);
+            p_glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+            callback(debugCallback, NULL);
+        }
     }
     setupObjects();
     {

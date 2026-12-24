@@ -31,6 +31,11 @@ namespace vkPost::gl
     struct Device
     {
         Functions   functions;
+        GLuint      depthTexture = 0; // the frame's depth buffer (depthCapture), top down like the images; 0 for none
+        bool        es           = false; // an OpenGL ES 3.2 context
+        bool        srgbControl  = true;  // GL_FRAMEBUFFER_SRGB can be switched (always on desktop, GL_EXT_sRGB_write_control on ES)
+        bool        norm16       = true;  // 16-bit normalized textures (always on desktop, GL_EXT_texture_norm16 on ES)
+        bool        imageFormats = true;  // all storage formats (always on desktop, GL_NV_image_formats on ES)
         int         major         = 0;
         int         minor         = 0;
         bool        compatibility = false; // compatibility profile: some legacy state (alpha test) exists
@@ -85,6 +90,9 @@ namespace vkPost::gl
         // the number of image units the effect binds (compute shaders), whose bindings the runtime restores
         virtual int imageUnits() const { return 0; }
     };
+
+    // sRGB encoding of writes into sRGB images: switched on desktop OpenGL, always on in OpenGL ES (and kept on there)
+    void setSrgbWrites(Device& device, bool on);
 
     // the built-in effects and ReShade shaders by name, like the Vulkan layer; throws if one can't be created
     std::unique_ptr<Effect> createEffect(Device& device, Config* config, const std::string& name, uint32_t width, uint32_t height, GLenum format);

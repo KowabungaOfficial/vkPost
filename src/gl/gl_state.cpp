@@ -29,6 +29,36 @@ namespace vkPost::gl
         };
         constexpr int capabilityTotal = sizeof(capabilities) / sizeof(capabilities[0]);
 
+        // not in OpenGL ES 3.2 (asking for them is an error there); GL_FRAMEBUFFER_SRGB is handled on its own in ES
+        bool desktopOnly(GLenum capability)
+        {
+            switch (capability)
+            {
+                case GL_FRAMEBUFFER_SRGB:
+                case GL_COLOR_LOGIC_OP:
+                case GL_SAMPLE_ALPHA_TO_ONE:
+                case GL_PRIMITIVE_RESTART:
+                case GL_DEPTH_CLAMP:
+                case GL_ALPHA_TEST: return true;
+                default: return false;
+            }
+        }
+
+        // pixel storage that OpenGL ES 3.2 has
+        bool inEs(GLenum pixelStore)
+        {
+            switch (pixelStore)
+            {
+                case GL_UNPACK_SWAP_BYTES:
+                case GL_UNPACK_LSB_FIRST:
+                case GL_PACK_SWAP_BYTES:
+                case GL_PACK_LSB_FIRST:
+                case GL_PACK_IMAGE_HEIGHT:
+                case GL_PACK_SKIP_IMAGES: return false;
+                default: return true;
+            }
+        }
+
         constexpr GLenum pixelStores[] = {
             GL_UNPACK_ALIGNMENT,
             GL_UNPACK_ROW_LENGTH,
@@ -64,7 +94,8 @@ namespace vkPost::gl
             gl.ActiveTexture(GL_TEXTURE0 + i);
             gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &textures2d[i]);
             gl.GetIntegerv(GL_TEXTURE_BINDING_3D, &textures3d[i]);
-            gl.GetIntegerv(GL_TEXTURE_BINDING_1D, &textures1d[i]);
+            if (!es)
+                gl.GetIntegerv(GL_TEXTURE_BINDING_1D, &textures1d[i]);
             gl.GetIntegerv(GL_SAMPLER_BINDING, &samplers[i]);
         }
         gl.ActiveTexture(activeTexture);
@@ -97,7 +128,7 @@ namespace vkPost::gl
         gl.GetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer);
         // the draw and read buffers of the default framebuffer are its state: vkPost sets them to the back buffer
         gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
-        gl.GetIntegerv(GL_DRAW_BUFFER, &defaultDrawBuffer);
+        gl.GetIntegerv(es ? GL_DRAW_BUFFER0 : GL_DRAW_BUFFER, &defaultDrawBuffer);
         gl.GetIntegerv(GL_READ_BUFFER, &defaultReadBuffer);
 
         gl.GetIntegerv(GL_VIEWPORT, viewport);
@@ -105,16 +136,22 @@ namespace vkPost::gl
 
         for (int i = 0; i < pixelStoreTotal; i++)
         {
-            gl.GetIntegerv(pixelStores[i], &pixelStore[i]);
+            if (!es || inEs(pixelStores[i]))
+                gl.GetIntegerv(pixelStores[i], &pixelStore[i]);
         }
 
         for (int i = 0; i < capabilityTotal; i++)
         {
-            enabled[i] = (capabilities[i] != GL_ALPHA_TEST || compatibility) ? gl.IsEnabled(capabilities[i]) : GL_FALSE;
+            const bool exists = es ? !desktopOnly(capabilities[i]) : (capabilities[i] != GL_ALPHA_TEST || compatibility);
+            enabled[i]        = exists ? gl.IsEnabled(capabilities[i]) : GL_FALSE;
+        }
+        if (es && srgbControl)
+        {
+            srgbWrites = gl.IsEnabled(GL_FRAMEBUFFER_SRGB);
         }
         for (GLuint i = 0; i < 8; i++)
         {
-            clipDistance[i] = gl.IsEnabled(GL_CLIP_DISTANCE0 + i);
+            clipDistance[i] = es ? GL_FALSE : gl.IsEnabled(GL_CLIP_DISTANCE0 + i);
         }
         for (GLuint i = 0; i < maxDrawBuffers; i++)
         {
@@ -129,7 +166,8 @@ namespace vkPost::gl
         }
 
         polygonMode[0] = polygonMode[1] = GL_FILL;
-        gl.GetIntegerv(GL_POLYGON_MODE, polygonMode);
+        if (!es)
+            gl.GetIntegerv(GL_POLYGON_MODE, polygonMode);
         gl.GetIntegerv(GL_STENCIL_WRITEMASK, &stencilFrontWriteMask);
         gl.GetIntegerv(GL_STENCIL_BACK_WRITEMASK, &stencilBackWriteMask);
         gl.GetIntegerv(GL_STENCIL_FUNC, &stencilFrontFunc);
@@ -167,7 +205,11 @@ namespace vkPost::gl
         }
         gl.Disable(GL_BLEND);
         gl.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        gl.PolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        if (!es)
+            gl.PolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        // OpenGL ES encodes writes into sRGB images unless that is switched off (GL_EXT_sRGB_write_control)
+        if (es && srgbControl && !srgbWrites)
+            gl.Enable(GL_FRAMEBUFFER_SRGB);
         gl.StencilMaskSeparate(GL_FRONT_AND_BACK, 0xFF);
         if (gl.ClipControl)
         {
@@ -178,7 +220,7 @@ namespace vkPost::gl
         for (int i = 0; i < pixelStoreTotal; i++)
         {
             const GLint value = (pixelStores[i] == GL_UNPACK_ALIGNMENT || pixelStores[i] == GL_PACK_ALIGNMENT) ? 4 : 0;
-            if (pixelStore[i] != value)
+            if (pixelStore[i] != value && (!es || inEs(pixelStores[i])))
                 gl.PixelStorei(pixelStores[i], value);
         }
     }
@@ -190,7 +232,8 @@ namespace vkPost::gl
             gl.ActiveTexture(GL_TEXTURE0 + i);
             gl.BindTexture(GL_TEXTURE_2D, textures2d[i]);
             gl.BindTexture(GL_TEXTURE_3D, textures3d[i]);
-            gl.BindTexture(GL_TEXTURE_1D, textures1d[i]);
+            if (!es)
+                gl.BindTexture(GL_TEXTURE_1D, textures1d[i]);
             gl.BindSampler(i, samplers[i]);
         }
         gl.ActiveTexture(activeTexture);
@@ -224,7 +267,7 @@ namespace vkPost::gl
         gl.UseProgram(program);
 
         gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
-        gl.DrawBuffer(defaultDrawBuffer);
+        drawBuffer(gl, defaultDrawBuffer);
         gl.ReadBuffer(defaultReadBuffer);
         gl.BindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer);
         gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, drawFramebuffer);
@@ -234,8 +277,11 @@ namespace vkPost::gl
 
         for (int i = 0; i < pixelStoreTotal; i++)
         {
-            gl.PixelStorei(pixelStores[i], pixelStore[i]);
+            if (!es || inEs(pixelStores[i]))
+                gl.PixelStorei(pixelStores[i], pixelStore[i]);
         }
+        if (es && srgbControl && !srgbWrites)
+            gl.Disable(GL_FRAMEBUFFER_SRGB);
 
         for (int i = 0; i < capabilityTotal; i++)
         {
@@ -258,7 +304,11 @@ namespace vkPost::gl
             gl.ColorMaski(i, colorMask[i][0], colorMask[i][1], colorMask[i][2], colorMask[i][3]);
         }
 
-        if (compatibility)
+        if (es)
+        {
+            // no polygon modes
+        }
+        else if (compatibility)
         {
             gl.PolygonMode(GL_FRONT, polygonMode[0]);
             gl.PolygonMode(GL_BACK, polygonMode[1]);

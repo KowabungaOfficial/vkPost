@@ -9,6 +9,8 @@
 #include "disk_cache.hpp"
 #include "config_paths.hpp"
 #include "gl_common.hpp"
+#include <cstdio>
+#include <cmath>
 #include "gl_shader_sources.hpp"
 
 #include "config.hpp"
@@ -51,7 +53,8 @@ namespace vkPost::gl
             gl.TexStorage2D(target, image.levels, format, width, height);
 
         image.srgbView = image.texture;
-        if (format == GL_RGBA8)
+        // without texture views (some OpenGL ES drivers) sRGB reads and writes of the image are linear
+        if (format == GL_RGBA8 && gl.TextureView)
         {
             gl.GenTextures(1, &image.srgbView);
             gl.TextureView(image.srgbView, target, image.texture, GL_SRGB8_ALPHA8, 0, image.levels, 0, 1);
@@ -75,7 +78,65 @@ namespace vkPost::gl
 
     namespace
     {
-        GLuint compileShader(Functions& gl, GLenum type, const std::string& source, const std::string& defines, const std::string& name)
+        // OpenGL ES only reads and writes the same image in one shader for the formats r32f, r32i and r32ui: the other image
+        // variables need readonly or writeonly, which ReShade's GLSL code doesn't write on its declarations
+        // ("layout(binding = 0, rgba8) uniform image2D name;"). A pass that loads an image (imageLoad(name, ...)) and does
+        // nothing else with it reads it, one that never loads it writes it (directly or through a function, whose image
+        // parameters are writeonly).
+        std::string qualifyImagesForEs(const std::string& source, const std::string& name)
+        {
+            std::string result = source;
+            size_t      start  = 0;
+            while ((start = result.find("layout(binding = ", start)) != std::string::npos)
+            {
+                const size_t lineEnd = result.find('\n', start);
+                const std::string line = result.substr(start, lineEnd - start);
+                const size_t comma = line.find(", ");
+                const size_t close = line.find(") uniform ");
+                const size_t image = line.find("image", close == std::string::npos ? 0 : close);
+                if (comma == std::string::npos || close == std::string::npos || image == std::string::npos || line.back() != ';')
+                {
+                    start = lineEnd == std::string::npos ? result.size() : lineEnd;
+                    continue;
+                }
+                const std::string format   = line.substr(comma + 2, close - comma - 2);
+                const size_t      nameAt   = line.find(' ', image);
+                const std::string variable = line.substr(nameAt + 1, line.size() - nameAt - 2);
+                if (format == "r32f" || format == "r32i" || format == "r32ui" || variable.empty())
+                {
+                    start = lineEnd == std::string::npos ? result.size() : lineEnd;
+                    continue;
+                }
+                // count the uses of the variable as a whole word outside of its declaration
+                size_t uses = 0, loads = 0;
+                auto   isWordChar = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+                for (size_t at = 0; (at = result.find(variable, at)) != std::string::npos; at += variable.size())
+                {
+                    if (at >= start && at < lineEnd)
+                        continue;
+                    if ((at > 0 && isWordChar(result[at - 1])) || (at + variable.size() < result.size() && isWordChar(result[at + variable.size()])))
+                        continue;
+                    uses++;
+                    if (at >= 10 && result.compare(at - 10, 10, "imageLoad(") == 0)
+                        loads++;
+                    else if (at >= 10 && result.compare(at - 10, 10, "imageSize(") == 0)
+                        uses--; // imageSize goes with both
+                }
+                const char* qualifier = loads == 0 ? "writeonly " : loads == uses ? "readonly " : nullptr;
+                if (!qualifier)
+                {
+                    throw std::runtime_error(name + ": OpenGL ES can't read and write the " + format + " storage " + variable
+                                             + " in one pass (only r32f, r32i and r32ui storages)");
+                }
+                result.insert(start + close + 10, qualifier); // "layout(...) uniform writeonly image2D name;"
+                start = result.find('\n', start);
+                if (start == std::string::npos)
+                    break;
+            }
+            return result;
+        }
+
+        GLuint compileShader(Device& device, GLenum type, const std::string& source, const std::string& defines, const std::string& name)
         {
             // a source of ReShade's GLSL code generator starts with its own #version line, which has to come first
             std::string version = "#version 430\n";
@@ -86,10 +147,37 @@ namespace vkPost::gl
                 version          = body.substr(0, end + 1);
                 body             = body.substr(end + 1);
             }
-            const GLchar* sources[] = {version.c_str(), defines.c_str(), body.c_str()};
+            // OpenGL ES: GLSL ES 3.20 with precisions for everything that has no default, after the #extension lines (which
+            // must come before any code)
+            Functions&  gl = *device;
+            const bool  es = device.es;
+            std::string precision;
+            if (es)
+            {
+                version = "#version 320 es\n";
+                // storages in more formats (r16f, rg8 and so on; 16-bit normalized ones with GL_EXT_texture_norm16)
+                if (device.imageFormats)
+                    version += "#extension GL_NV_image_formats : enable\n";
+                size_t start = 0;
+                while (body.compare(start, 10, "#extension") == 0)
+                {
+                    const size_t end = body.find('\n', start);
+                    start            = end == std::string::npos ? body.size() : end + 1;
+                }
+                version += body.substr(0, start);
+                body = qualifyImagesForEs(body.substr(start), name);
+                precision = "precision highp float;\nprecision highp int;\n";
+                for (const char* sampler : {"sampler2D", "sampler3D", "samplerCube", "sampler2DArray", "sampler2DShadow", "isampler2D",
+                                            "usampler2D", "isampler3D", "usampler3D", "image2D", "image3D", "iimage2D", "uimage2D",
+                                            "iimage3D", "uimage3D"})
+                {
+                    precision += std::string("precision highp ") + sampler + ";\n";
+                }
+            }
+            const GLchar* sources[] = {version.c_str(), precision.c_str(), defines.c_str(), body.c_str()};
 
             GLuint shader = gl.CreateShader(type);
-            gl.ShaderSource(shader, 3, sources, nullptr);
+            gl.ShaderSource(shader, 4, sources, nullptr);
             gl.CompileShader(shader);
             GLint status = 0;
             gl.GetShaderiv(shader, GL_COMPILE_STATUS, &status);
@@ -100,6 +188,21 @@ namespace vkPost::gl
                 std::string log(std::max(length, 1), '\0');
                 gl.GetShaderInfoLog(shader, length, nullptr, log.data());
                 gl.DeleteShader(shader);
+                if (Logger::logLevel() <= LogLevel::Debug)
+                {
+                    // the lines of the log count from the first source string
+                    std::string numbered;
+                    int         line = 1;
+                    std::string all  = version + precision + defines + body;
+                    for (size_t start = 0; start < all.size();)
+                    {
+                        size_t end = all.find('\n', start);
+                        end        = end == std::string::npos ? all.size() : end;
+                        numbered += std::to_string(line++) + ": " + all.substr(start, end - start) + "\n";
+                        start = end + 1;
+                    }
+                    Logger::debug("source of " + name + ":\n" + numbered);
+                }
                 throw std::runtime_error(name + ": the "
                                          + (type == GL_VERTEX_SHADER     ? "vertex"
                                             : type == GL_COMPUTE_SHADER ? "compute"
@@ -175,11 +278,11 @@ namespace vkPost::gl
                 return program;
         }
 
-        GLuint vertexShader = compileShader(gl, GL_VERTEX_SHADER, vertexSource, defines, name);
+        GLuint vertexShader = compileShader(device, GL_VERTEX_SHADER, vertexSource, defines, name);
         GLuint     fragmentShader = 0;
         try
         {
-            fragmentShader = compileShader(gl, GL_FRAGMENT_SHADER, fragmentSource, defines, name);
+            fragmentShader = compileShader(device, GL_FRAGMENT_SHADER, fragmentSource, defines, name);
         }
         catch (...)
         {
@@ -227,7 +330,7 @@ namespace vkPost::gl
             if (GLuint program = loadCachedProgram(device, cachePath))
                 return program;
         }
-        GLuint shader  = compileShader(gl, GL_COMPUTE_SHADER, computeSource, defines, name);
+        GLuint shader  = compileShader(device, GL_COMPUTE_SHADER, computeSource, defines, name);
         GLuint program = gl.CreateProgram();
         if (!cachePath.empty())
             gl.ProgramParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
@@ -251,12 +354,31 @@ namespace vkPost::gl
         return program;
     }
 
+    void setSrgbWrites(Device& device, bool on)
+    {
+        if (device.es)
+            return;
+        if (on)
+            device->Enable(GL_FRAMEBUFFER_SRGB);
+        else
+            device->Disable(GL_FRAMEBUFFER_SRGB);
+    }
+
     std::string specDefines(const std::vector<uint32_t>& values)
     {
         std::string defines;
         for (size_t i = 0; i < values.size(); i++)
         {
             defines += "#define VKPOST_SPEC_" + std::to_string(i) + " " + std::to_string(values[i]) + "u\n";
+            // the same bits as a float literal (exact with 9 digits), for the float constants
+            float value;
+            std::memcpy(&value, &values[i], sizeof(value));
+            char literal[48];
+            if (std::isfinite(value))
+                std::snprintf(literal, sizeof(literal), "%.9e", value);
+            else
+                std::snprintf(literal, sizeof(literal), "uintBitsToFloat(%uu)", values[i]);
+            defines += "#define VKPOST_SPECF_" + std::to_string(i) + " " + literal + "\n";
         }
         return defines;
     }
@@ -308,10 +430,10 @@ namespace vkPost::gl
                 bindExtraTextures(device);
                 bindRenderTargets(device, {srgb ? output.srgbView : output.texture}, output.width, output.height);
                 if (srgb)
-                    gl.Enable(GL_FRAMEBUFFER_SRGB);
+                    setSrgbWrites(device, true);
                 drawFullScreenTriangle(device);
                 if (srgb)
-                    gl.Disable(GL_FRAMEBUFFER_SRGB);
+                    setSrgbWrites(device, false);
             }
 
             void destroy(Device& device) override
@@ -398,10 +520,13 @@ namespace vkPost::gl
         public:
             SmaaEffect(Device& device, Config* config, uint32_t width, uint32_t height, bool hdr)
             {
-                // depth isn't captured in OpenGL: depth edge detection falls back to luma
-                const SmaaSettings settings = smaaSettings(config, width, height, false, hdr);
+                // depth edge detection needs depthCapture = on, else it falls back to luma
+                const SmaaSettings settings = smaaSettings(config, width, height, config->getOption<bool>("depthCapture", false), hdr);
                 const std::string  defines  = specDefines(settings.constants.values);
-                const char*        edgeFrag = settings.edgeDetection == 1 ? shaders::smaa_edge_color_frag : shaders::smaa_edge_luma_frag;
+                depthEdges                  = settings.edgeDetection == 2;
+                const char*        edgeFrag = settings.edgeDetection == 1 ? shaders::smaa_edge_color_frag
+                                              : depthEdges                ? shaders::smaa_edge_depth_frag
+                                                                          : shaders::smaa_edge_luma_frag;
 
                 try
                 {
@@ -442,6 +567,11 @@ namespace vkPost::gl
                 // the bindings are those of the Vulkan shaders: 0 color, 1 edges, 2 area, 3 search, 4 weights
                 gl.UseProgram(edgeProgram);
                 bindTexture(gl, 0, GL_TEXTURE_2D, input.texture, device.linearSampler);
+                if (depthEdges)
+                {
+                    // the depth of the frame at binding 5; without one this frame (none found) the edges come from nothing
+                    bindTexture(gl, 5, GL_TEXTURE_2D, device.depthTexture, device.linearSampler);
+                }
                 bindRenderTargets(device, {edges.texture}, edges.width, edges.height);
                 gl.ClearBufferfv(GL_COLOR, 0, clearColor);
                 drawFullScreenTriangle(device);
@@ -481,6 +611,7 @@ namespace vkPost::gl
             }
 
         private:
+            bool   depthEdges      = false;
             GLuint edgeProgram     = 0;
             GLuint blendProgram    = 0;
             GLuint neighborProgram = 0;

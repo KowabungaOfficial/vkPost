@@ -67,7 +67,7 @@ void main()
     //  g  c  f
 
     vec4 x = textureLod0(img, textureCoord);
-    const vec4 original = x;
+    vec4 original = x;
 
     vec4 a = textureLod0Offset(img, textureCoord, ivec2(-1,  0));
     vec4 b = textureLod0Offset(img, textureCoord, ivec2( 1,  0));
@@ -104,8 +104,8 @@ void main()
     float lh = GetLuma(h);
 
     // cross min/max
-    const float ncmin = min(min(le, lf), min(lg, lh));
-    const float ncmax = max(max(le, lf), max(lg, lh));
+    float ncmin = min(min(le, lf), min(lg, lh));
+    float ncmax = max(max(le, lf), max(lg, lh));
 
     // plus min/max
     float npmin = min(min(min(la, lb), min(lc, ld)), lx);
@@ -128,10 +128,10 @@ void main()
     // where kernelDenoise is the value to be passed in to this shader (the amount of noise suppression is inversely proportional to this value),
     //       denoise is the value chosen by the user, in the range (0, 1)
 	const float kernelDenoise = 1.0 / (kDenoiseMin + (kDenoiseMax - kDenoiseMin) * denoise);
-    const float nw = Square((lmax - lmin) * kernelDenoise);
+    float nw = Square((lmax - lmin) * kernelDenoise);
 
     // pick conservative boost
-    const float boost = min(min(lw, hw), nw);
+    float boost = min(min(lw, hw), nw);
 
     // run variable-sigma 3x3 sharpening convolution
     // Note: Ensure that the sharpenFactor is in the range of (-1.0/14.0, -1.0/6.5f) on the CPU-side prior to launching this shader.
@@ -142,7 +142,7 @@ void main()
     // where kernelSharpness is the value to be passed in to this shader,
     //       sharpen is the value chosen by the user, in the range (0, 1)
     const float kernelSharpness = kSharpnessMin + (kSharpnessMax - kSharpnessMin) * sharpen;
-    const float k = boost * kernelSharpness;
+    float k = boost * kernelSharpness;
 
     float accum = lx;
     accum += la * k;
