@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### New
+- ARM64 (aarch64) builds: `vkPost-<version>-Linux-ARM64.tar.gz` in the release, with the Vulkan layer, the OpenGL library and the `vkpost` launcher for 64-bit ARM programs. The installer (`curl ... | bash`) picks it on ARM64 computers, writes the layer as `VK_LAYER_VKPOST_post_processing_aarch64` and installs no 32-bit libraries there. CI builds and runs the unit, stress, Vulkan and OpenGL tests on an ARM64 machine, and installs the tarball in a clean ARM64 container, where the Vulkan loader has to load the layer
+
+### Releases and CI
+- The release files have names that say what they're for: `vkPost-<version>-Arch-64bit.pkg.tar.zst` and `-Arch-32bit`, `-Debian-Ubuntu-64bit.deb` and `-32bit`, `-Fedora-openSUSE-64bit.rpm` and `-32bit`, `-Flatpak.flatpak`, `-SteamDeck-Linux.tar.gz` and `-Decky-Plugin.zip`, with `-Linux-ARM64.tar.gz` new. They install as before, and CI installs the packages under these names. The x86-64 tarball still ends in `-linux.tar.gz`, which GOverlay looks for when it installs vkPost, and the ARM64 one doesn't, so GOverlay doesn't take it for the x86-64 one. The installer downloads the new names and still finds older releases under their old ones (it asks for a file's first byte: GitHub's download links refuse a HEAD request also for files that are there)
+- The release has no separate source tarball and `vkPost.conf` any more: GitHub's own "Source code (tar.gz)" is the same tarball and the AUR packages build from it, and the config is in every package and in the installer's tarball
+- CI checks that the README's download links work, or, for the release being prepared, name a file it will have
+
 ## 0.9.0
 
 ### New
@@ -27,7 +37,6 @@
 - Shaders made on Windows that include files with backslashes (`#include ".\MartysMods\mmx_global.fxh"`) or in other letter case than the file names failed to load
 
 ### Releases and CI
-- The release files have names that say what they're for: `vkPost-<version>-Arch-64bit.pkg.tar.zst` and `-Arch-32bit`, `-Debian-Ubuntu-64bit.deb` and `-32bit`, `-Fedora-openSUSE-64bit.rpm` and `-32bit`, `-Flatpak.flatpak`, `-SteamDeck-OtherDistros.tar.gz` (the installer downloads it, and the older releases' `vkPost-v<version>-linux.tar.gz` for them) and `-Decky-Plugin.zip`. They install as before; CI installs the packages under these names. The release has no separate source tarball and `vkPost.conf` any more: GitHub's own "Source code (tar.gz)" is the same tarball and the AUR packages build from it, and the config is in every package and in the installer's tarball
 - Every release gets a `SHA256SUMS` file and a signed build provenance attestation from GitHub for each of its files, checked with `sha256sum -c SHA256SUMS --ignore-missing` or `gh attestation verify <file> --repo KowabungaOfficial/vkPost`
 - CI builds the Arch packages from every commit and installs them in a clean Arch container (64 and 32-bit); the release's AUR packages are only published when that passes
 - CI runs real Direct3D 9, 11 and 12 programs under Wine with DXVK and VKD3D-Proton, like Proton runs Windows games, with the layer and the launcher, a screenshot and the toggle key: `tests/run-dx-tests.sh`

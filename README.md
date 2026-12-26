@@ -91,50 +91,52 @@ The `vkpost` package installs the default config to `/etc/vkPost.conf`, with `re
 - Or copy it to `~/.config/vkPost/vkPost.conf` for settings of your own, that file is used instead and needs no root.
 
 #### Pacman from binary
+<!-- From 0.9.1 on the files are vkPost-<version>-Arch-64bit.pkg.tar.zst and vkPost-<version>-Arch-32bit.pkg.tar.zst.
+     tests/check-readme-links.sh (in CI) checks that these links exist, or that a release being prepared will have them. -->
 64bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.9.0/vkPost-0.9.0-Arch-64bit.pkg.tar.zst
-sudo pacman -U vkPost-0.9.0-Arch-64bit.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.9.0/vkpost-0.9.0-1-x86_64.pkg.tar.zst
+sudo pacman -U vkpost-0.9.0-1-x86_64.pkg.tar.zst
 ```
 
 32bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.9.0/vkPost-0.9.0-Arch-32bit.pkg.tar.zst
-sudo pacman -U vkPost-0.9.0-Arch-32bit.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v0.9.0/lib32-vkpost-0.9.0-1-x86_64.pkg.tar.zst
+sudo pacman -U lib32-vkpost-0.9.0-1-x86_64.pkg.tar.zst
 ```
 
 Like the AUR package, these install the default config to `/etc/vkPost.conf`.
 
 ### Fedora and openSUSE (.rpm)
-Download `vkPost-<version>-Fedora-openSUSE-64bit.rpm` and, for 32-bit games, `vkPost-<version>-Fedora-openSUSE-32bit.rpm` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) and install both (releases before 0.9.0 call them `vkpost-<version>-1.fc44.x86_64.rpm` and `vkpost-32bit-<version>-1.fc44.i686.rpm`).
+Download `vkPost-<version>-Fedora-openSUSE-64bit.rpm` and, for 32-bit games, `vkPost-<version>-Fedora-openSUSE-32bit.rpm` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) and install both (0.9.0 and earlier call them `vkpost-<version>-1.fc44.x86_64.rpm` and `vkpost-32bit-<version>-1.fc44.i686.rpm`).
 
 Fedora:
 ```sh
-sudo dnf install ./vkPost-*-Fedora-openSUSE-*.rpm
+sudo dnf install ./vkPost-*-Fedora-openSUSE-*.rpm  # 0.9.0 and earlier: ./vkpost-*.rpm
 ```
 openSUSE Tumbleweed:
 ```sh
-sudo zypper install --allow-unsigned-rpm ./vkPost-*-Fedora-openSUSE-*.rpm
+sudo zypper install --allow-unsigned-rpm ./vkPost-*-Fedora-openSUSE-*.rpm  # 0.9.0 and earlier: ./vkpost-*.rpm
 ```
 They are built on Fedora 44 and tested on Fedora 44, the newest Fedora and openSUSE Tumbleweed. The default config is `/etc/vkPost.conf`; your changes to it are kept when updating. To remove vkPost: `sudo dnf remove vkpost vkpost-32bit` or `sudo zypper remove vkpost vkpost-32bit`.
 
 ### Debian and Ubuntu (.deb)
-Download `vkPost-<version>-Debian-Ubuntu-64bit.deb` and, for 32-bit games, `vkPost-<version>-Debian-Ubuntu-32bit.deb` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) and install both (releases before 0.9.0 call them `vkpost_<version>-1_amd64.deb` and `vkpost_<version>-1_i386.deb`):
+Download `vkPost-<version>-Debian-Ubuntu-64bit.deb` and, for 32-bit games, `vkPost-<version>-Debian-Ubuntu-32bit.deb` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) and install both (0.9.0 and earlier call them `vkpost_<version>-1_amd64.deb` and `vkpost_<version>-1_i386.deb`):
 ```sh
 sudo dpkg --add-architecture i386
 sudo apt update
-sudo apt install ./vkPost-*-Debian-Ubuntu-64bit.deb ./vkPost-*-Debian-Ubuntu-32bit.deb
+sudo apt install ./vkPost-*-Debian-Ubuntu-64bit.deb ./vkPost-*-Debian-Ubuntu-32bit.deb  # 0.9.0 and earlier: ./vkpost_*_amd64.deb ./vkpost_*_i386.deb
 ```
 They are built on Debian 12 and tested on Debian 12 and 13 and Ubuntu 22.04 and 24.04. The default config is `/etc/vkPost.conf`; apt asks before replacing your changes to it. To remove vkPost: `sudo apt remove vkpost vkpost:i386`.
 
 ### <img style="width: 30px; height: 30px;" src="misc/SteamLogo.svg"> Steam Deck And Other Distros
-The installer puts vkPost into your home folder (`~/.local`), for both 32 and 64-bit games. It needs no root and survives SteamOS updates.
+The installer puts vkPost into your home folder (`~/.local`), for both 32 and 64-bit games. It needs no root and survives SteamOS updates. On ARM64 (aarch64) computers it installs the ARM64 build (from 0.9.1 on), there for 64-bit programs.
 
 On the Steam Deck switch to Desktop Mode, open Konsole and run:
 ```sh
 curl -fsSL https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/install.sh | bash
 ```
-Or download `vkPost-<version>-SteamDeck-OtherDistros.tar.gz` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) (`vkPost-v<version>-linux.tar.gz` before 0.9.0), extract it and run `./install.sh`.
+Or download `vkPost-<version>-SteamDeck-Linux.tar.gz` (on ARM64: `vkPost-<version>-Linux-ARM64.tar.gz`) from the [releases](https://github.com/KowabungaOfficial/vkPost/releases), extract it and run `./install.sh`. 0.9.0 and earlier call it `vkPost-v<version>-linux.tar.gz`.
 
 Then add the launcher to the launch options of a game, with the full path the installer shows, e.g. `/home/deck/.local/bin/vkpost %command%` (see [Steam](#-steam) below). The config is in `~/.config/vkPost/vkPost.conf`. Running the installer again updates vkPost and keeps your config.
 
@@ -143,7 +145,7 @@ To remove it again: `./install.sh --uninstall` (your config is kept).
 ### Flatpak (Flatpak Steam, Faugus Launcher and other Flatpak apps)
 Flatpak apps can't use a vkPost installed on the system, they need vkPost's Flatpak extension `org.freedesktop.Platform.VulkanLayer.vkPost`. It contains the 64 and the 32-bit layer and works with apps whose runtime is freedesktop 26.08 or based on it (like GNOME 51), such as Steam (`com.valvesoftware.Steam`) and Faugus Launcher (`io.github.Faugus.faugus-launcher`).
 
-Download `vkPost-<version>-Flatpak.flatpak` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) (`vkPost-<version>.flatpak` before 0.9.0) and install it:
+Download `vkPost-<version>-Flatpak.flatpak` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) (0.9.0 and earlier: `vkPost-<version>.flatpak`) and install it:
 ```sh
 flatpak install --user vkPost-<version>-Flatpak.flatpak
 ```
@@ -178,7 +180,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 ```
 or check the signature with the [GitHub CLI](https://cli.github.com/):
 ```ini
-gh attestation verify vkPost-0.9.0-SteamDeck-OtherDistros.tar.gz --repo KowabungaOfficial/vkPost
+gh attestation verify vkPost-v0.9.0-linux.tar.gz --repo KowabungaOfficial/vkPost
 ```
 
 ---------------------------------------------------------

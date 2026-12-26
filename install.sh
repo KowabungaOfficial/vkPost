@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs vkPost for the current user, without root and without a package manager.
-# Works on the Steam Deck (SteamOS) and on any other Linux distribution.
+# Works on the Steam Deck (SteamOS) and on any other Linux distribution, on x86-64 (with 32-bit) and on ARM64 (aarch64).
 #
 #   ./install.sh               install from the files next to this script (an extracted release),
 #                              or download the latest release if there are none
@@ -24,6 +24,13 @@ LAYER_DIR="$DATA_HOME/vulkan/implicit_layer.d"
 GL_DIR="$HOME/.local/lib/vkpost-gl"
 BIN_DIR="$HOME/.local/bin"
 CONFIG_DIR="$CONFIG_HOME/vkPost"
+
+# the architecture: x86-64 (with the 32-bit libraries) or ARM64
+case "$(uname -m)" in
+    x86_64 | amd64) ARCH="x86_64" TRIPLE="x86_64-linux-gnu" ELF_MACHINE="3e00" ;;
+    aarch64 | arm64) ARCH="aarch64" TRIPLE="aarch64-linux-gnu" ELF_MACHINE="b700" ;;
+    *) ARCH="" ;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)" # "." when piped into bash
 VERSION=""
@@ -49,7 +56,7 @@ while [ $# -gt 0 ]; do
 done
 
 uninstall() {
-    rm -f "$LAYER_DIR/vkPost.x86_64.json" "$LAYER_DIR/vkPost.x86.json"
+    rm -f "$LAYER_DIR/vkPost.x86_64.json" "$LAYER_DIR/vkPost.x86.json" "$LAYER_DIR/vkPost.aarch64.json"
     rm -rf "$LIB64_DIR" "$LIB32_DIR" "$GL_DIR"
     if grep -q 'ENABLE_VKPOST' "$BIN_DIR/vkpost" 2>/dev/null; then
         rm -f "$BIN_DIR/vkpost"
@@ -90,7 +97,7 @@ EOF
 lib_folder_64() {
     local probe candidate
     probe="$(mktemp -d)"
-    for candidate in lib lib64 lib/x86_64-linux-gnu; do
+    for candidate in lib lib64 "lib/$TRIPLE"; do
         mkdir -p "$probe/$candidate"
         ln -s "$1" "$probe/$candidate/libvkpost-gl.so"
     done
@@ -122,14 +129,14 @@ install_opengl() {
     fi
     # every name $LIB can have, on this system and in the Steam Runtime's containers (Debian's names):
     # "lib" is 64-bit where $LIB is lib for 64-bit programs (Arch, SteamOS), else 32-bit (Fedora, openSUSE)
-    local names64="lib64 lib/x86_64-linux-gnu" names32="lib32 lib/i386-linux-gnu"
+    local names64="lib64 lib/$TRIPLE" names32="lib32 lib/i386-linux-gnu"
     if [ "$lib64" = lib ]; then names64="$names64 lib"; else names32="$names32 lib"; fi
     rm -rf "$GL_DIR"
     for name in $names64; do
         mkdir -p "$GL_DIR/$name"
         ln -s "$LIB64_DIR/libvkpost-gl.so" "$GL_DIR/$name/libvkpost-gl.so"
     done
-    if [ -f "$SOURCE/lib32/libvkpost-gl.so" ]; then
+    if [ "$ARCH" = x86_64 ] && [ -f "$SOURCE/lib32/libvkpost-gl.so" ]; then
         mkdir -p "$LIB32_DIR"
         install -m 755 "$SOURCE/lib32/libvkpost-gl.so" "$LIB32_DIR/libvkpost-gl.so"
         for name in $names32; do
@@ -140,10 +147,17 @@ install_opengl() {
     write_launcher "$GL_DIR/\$LIB/libvkpost-gl.so"
 }
 
+# the machine a library is for, from its ELF header (e_machine): 3e00 x86-64, b700 ARM64
+elf_machine() {
+    od -An -tx1 -j18 -N2 "$1" 2>/dev/null | tr -d ' \n'
+}
+
 if [ "$ACTION" = "uninstall" ]; then
     uninstall
     exit 0
 fi
+
+[ -n "$ARCH" ] || { echo "vkPost is built for x86-64 and ARM64 (aarch64), not for $(uname -m)" >&2; exit 1; }
 
 SOURCE="$SCRIPT_DIR"
 if [ -n "$VERSION" ] || [ ! -f "$SOURCE/lib/libvkpost.so" ]; then
@@ -154,12 +168,21 @@ if [ -n "$VERSION" ] || [ ! -f "$SOURCE/lib/libvkpost.so" ]; then
         VERSION="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)"
         [ -n "$VERSION" ] || { echo "could not find the latest vkPost release" >&2; exit 1; }
     fi
-    # vkPost-0.9.0-SteamDeck-OtherDistros.tar.gz since 0.9.0, vkPost-v0.8.0-linux.tar.gz before
-    ARCHIVE="vkPost-${VERSION#v}-SteamDeck-OtherDistros.tar.gz"
-    curl -fsIL -o /dev/null "https://github.com/$REPO/releases/download/$VERSION/$ARCHIVE" || ARCHIVE="vkPost-$VERSION-linux.tar.gz"
+    if [ "$ARCH" = aarch64 ]; then
+        ARCHIVE="vkPost-${VERSION#v}-Linux-ARM64.tar.gz"
+    else
+        # vkPost-<version>-SteamDeck-Linux.tar.gz from 0.9.1 on, vkPost-v<version>-linux.tar.gz before. Asked for with
+        # the first byte: GitHub's download links refuse a HEAD request (curl -I) also for files that are there
+        ARCHIVE="vkPost-${VERSION#v}-SteamDeck-Linux.tar.gz"
+        curl -fsL -r 0-0 -o /dev/null "https://github.com/$REPO/releases/download/$VERSION/$ARCHIVE" || ARCHIVE="vkPost-$VERSION-linux.tar.gz"
+    fi
     echo "downloading vkPost $VERSION"
     curl -fL --progress-bar -o "$TMP/$ARCHIVE" "https://github.com/$REPO/releases/download/$VERSION/$ARCHIVE" || {
-        echo "this release has no vkPost-${VERSION#v}-SteamDeck-OtherDistros.tar.gz or vkPost-$VERSION-linux.tar.gz, releases since v0.5.0 have one" >&2
+        if [ "$ARCH" = aarch64 ]; then
+            echo "this release has no $ARCHIVE (ARM64 builds are there from 0.9.1 on)" >&2
+        else
+            echo "this release has no vkPost-${VERSION#v}-SteamDeck-Linux.tar.gz or vkPost-$VERSION-linux.tar.gz, releases since v0.5.0 have one" >&2
+        fi
         exit 1
     }
     tar -xzf "$TMP/$ARCHIVE" -C "$TMP"
@@ -168,6 +191,14 @@ if [ -n "$VERSION" ] || [ ! -f "$SOURCE/lib/libvkpost.so" ]; then
 fi
 
 [ -f "$SOURCE/lib/libvkpost.so" ] || { echo "lib/libvkpost.so not found in $SOURCE" >&2; exit 1; }
+if [ "$(elf_machine "$SOURCE/lib/libvkpost.so")" != "$ELF_MACHINE" ]; then
+    if [ "$ARCH" = aarch64 ]; then
+        echo "these files are for x86-64; on ARM64 use vkPost-<version>-Linux-ARM64.tar.gz" >&2
+    else
+        echo "these files are for another architecture; on x86-64 use vkPost-<version>-SteamDeck-Linux.tar.gz" >&2
+    fi
+    exit 1
+fi
 
 # a vkPost layer from a package would apply the effects a second time
 for dir in /usr/share/vulkan/implicit_layer.d /etc/vulkan/implicit_layer.d /usr/local/share/vulkan/implicit_layer.d; do
@@ -178,9 +209,9 @@ done
 
 mkdir -p "$LIB64_DIR" "$LAYER_DIR" "$CONFIG_DIR"
 install -m 755 "$SOURCE/lib/libvkpost.so" "$LIB64_DIR/libvkpost.so"
-write_manifest "$LAYER_DIR/vkPost.x86_64.json" x86_64 "$LIB64_DIR/libvkpost.so"
+write_manifest "$LAYER_DIR/vkPost.$ARCH.json" "$ARCH" "$LIB64_DIR/libvkpost.so"
 
-if [ -f "$SOURCE/lib32/libvkpost.so" ]; then
+if [ "$ARCH" = x86_64 ] && [ -f "$SOURCE/lib32/libvkpost.so" ]; then
     mkdir -p "$LIB32_DIR"
     install -m 755 "$SOURCE/lib32/libvkpost.so" "$LIB32_DIR/libvkpost.so"
     write_manifest "$LAYER_DIR/vkPost.x86.json" x86 "$LIB32_DIR/libvkpost.so"
