@@ -1,6 +1,7 @@
 #!/bin/sh
-# Checks the download links of the README files: a link to a published release has to work, and one to the release
-# being prepared (the version of meson.build, not published yet) has to name a file that its release workflow attaches.
+# Checks the download links of the README files: a link to an older release has to work, and one to the release of
+# this version (meson.build's) has to name a file that its release workflow attaches, published or not: its files are
+# attached during the half hour after it's published, while this check runs in the same workflow.
 # Needs curl and the network. Each file is asked for with its first byte: GitHub's download links refuse a HEAD request
 # (curl -I) also for files that are there.
 #
@@ -28,17 +29,22 @@ links="$(grep -ho "$repository/releases/download/v[0-9][^/ )\`\"]*/[^ )\`\"<>]*"
 for link in $links; do
     tag="$(echo "$link" | sed "s|$repository/releases/download/\([^/]*\)/.*|\1|")"
     file="${link##*/}"
-    if curl -fsL -r 0-0 -o /dev/null --retry 2 "$repository/releases/tag/$tag"; then
+    if [ "$tag" = "v$version" ]; then
+        if release_file "$file"; then
+            echo "ok (this version's release has it): $link"
+        else
+            echo "wrong: $link (the $tag release won't have $file)"
+            problems=$((problems + 1))
+        fi
+    elif curl -fsL -r 0-0 -o /dev/null --retry 2 "$repository/releases/tag/$tag"; then
         if curl -fsL -r 0-0 -o /dev/null --retry 2 "$link"; then
             echo "ok: $link"
         else
             echo "missing: $link ($tag has no $file)"
             problems=$((problems + 1))
         fi
-    elif [ "$tag" = "v$version" ] && release_file "$file"; then
-        echo "ok (not released yet): $link"
     else
-        echo "wrong: $link ($tag isn't released, and its release won't have $file)"
+        echo "wrong: $link ($tag isn't released, and isn't this version, $version)"
         problems=$((problems + 1))
     fi
 done

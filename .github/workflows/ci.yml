@@ -49,7 +49,9 @@ jobs:
           grep -q "$built" install.sh || { echo "install.sh doesn't have $built"; exit 1; }
 
       - name: The README's download links work
-        # links to a published release have to work, links to the one being prepared have to name a file it will have
+        # links to an older release have to work, links to this version's release have to name a file it will have.
+        # Not when a release is published: the other jobs depend on this one, and the release's files aren't there yet
+        if: github.event_name != 'release'
         run: tests/check-readme-links.sh
 
       - name: Build with the system stb
