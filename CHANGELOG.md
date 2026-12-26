@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.1
 
 ### New
 - ARM64 (aarch64) builds: `vkPost-<version>-Linux-ARM64.tar.gz` in the release, with the Vulkan layer, the OpenGL library and the `vkpost` launcher for 64-bit ARM programs. The installer (`curl ... | bash`) picks it on ARM64 computers, writes the layer as `VK_LAYER_VKPOST_post_processing_aarch64` and installs no 32-bit libraries there. CI builds and runs the unit, stress, Vulkan and OpenGL tests on an ARM64 machine, and installs the tarball in a clean ARM64 container, where the Vulkan loader has to load the layer

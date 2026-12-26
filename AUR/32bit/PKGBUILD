@@ -6,7 +6,7 @@
 # Contributor: rodrigo21
 
 pkgname='lib32-vkpost'
-pkgver=0.9.0
+pkgver=0.9.1
 pkgrel=1
 pkgdesc='A Vulkan and OpenGL Post Processing Layer For Linux (32-bit). Next Gen vkBasalt.'
 arch=('x86_64')
