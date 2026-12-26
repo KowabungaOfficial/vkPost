@@ -151,6 +151,23 @@ namespace
         CHECK(config.getOption<std::string>("missing", "default") == "default");
     }
 
+    void testBuiltinEffectNames()
+    {
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf", "effects = Vignette:CAS:grain:rcas:Vibrance\nVignette = /shaders/SweetFX/Vignette.fx\n"
+                                     "Vibrance = /shaders/Vibrance.fx\ngrainIntensity = 0.5\n");
+        Config config;
+        // a built-in name set to a shader in the config is that shader, as before 0.9.0 added the built-in vignette
+        CHECK(builtinEffectName(&config, "Vignette") == "");
+        // built-in names in any letter case, and those whose name is only a prefix of options
+        CHECK(builtinEffectName(&config, "CAS") == "cas");
+        CHECK(builtinEffectName(&config, "grain") == "grain");
+        CHECK(builtinEffectName(&config, "rcas") == "rcas");
+        CHECK(builtinEffectName(&config, "Vibrance") == "");
+        CHECK(builtinEffectName(&config, "SMAA") == "smaa");
+        CHECK(builtinEffectName(nullptr, "vignette") == "vignette");
+    }
+
     void testEnvOverrides()
     {
         Sandbox sandbox;
@@ -1177,6 +1194,7 @@ int main()
 {
     testConfigParsing();
     testEnvOverrides();
+    testBuiltinEffectNames();
     testFloatParsingIgnoresLocale();
     testSearchOrderAndVkBasaltFallback();
     testUserConfigsBeforeSystemConfigs();

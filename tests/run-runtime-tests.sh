@@ -134,6 +134,8 @@ run_cube unknown-effect "effects=cas:doesnotexist:fxaa" 'effect "doesnotexist" c
 run_cube missing-lut "effects=lut" 'effect "lut" could not be loaded'
 run_cube bad-lut "effects=lut;lutFile=$BROKEN_FX" 'effect "lut" could not be loaded'
 run_cube broken-shader "effects=cas:broken;broken=$BROKEN_FX" 'effect "broken" could not be loaded'
+# a built-in name set to a shader is the shader (SweetFX's Vignette.fx in configs from before the built-in vignette)
+run_cube reshade-named-like-builtin "effects=Vignette;Vignette=$BROKEN_FX" 'effect "Vignette" could not be loaded'
 run_cube missing-shader "effects=missing;missing=/does/not/exist.fx" 'effect "missing" could not be loaded'
 # shaders that crashed (null pointer write) and hung (endless loop, unbounded memory) ReShade's compiler, see src/reshade/VERSION
 GLOBAL_FX="$WORK/GlobalInitializer.fx"

@@ -6,6 +6,7 @@
 #include <locale>
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 
 #include <pwd.h>
 #include <unistd.h>
@@ -515,5 +516,16 @@ namespace vkPost
                     result.push_back(newString);
             }
         }
+    }
+
+    std::string builtinEffectName(Config* config, const std::string& effectName)
+    {
+        static const char* const builtins[] = {"cas", "rcas", "dls", "fxaa", "smaa", "deband", "color", "lut", "grain", "vignette"};
+        std::string name = effectName;
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
+        const bool builtin = std::any_of(std::begin(builtins), std::end(builtins), [&](const char* b) { return name == b; });
+        if (!builtin || (config && config->hasOption(effectName)))
+            return "";
+        return name;
     }
 } // namespace vkPost

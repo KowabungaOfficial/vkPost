@@ -5,6 +5,9 @@
 ### New
 - ARM64 (aarch64) builds: `vkPost-<version>-Linux-ARM64.tar.gz` in the release, with the Vulkan layer, the OpenGL library and the `vkpost` launcher for 64-bit ARM programs. The installer (`curl ... | bash`) picks it on ARM64 computers, writes the layer as `VK_LAYER_VKPOST_post_processing_aarch64` and installs no 32-bit libraries there. CI builds and runs the unit, stress, Vulkan and OpenGL tests on an ARM64 machine, and installs the tarball in a clean ARM64 container, where the Vulkan loader has to load the layer
 
+### Fixed
+- A ReShade shader whose name is a built-in effect's in another letter case, like `Vignette = ".../SweetFX/Vignette.fx"` in configs from before 0.9.0 (and vkBasalt's, and the ones GOverlay writes), ran vkPost's built-in effect of that name since 0.9.0 added `rcas`, `grain` and `vignette`. A name set to a shader in the config is that shader again, in Vulkan and OpenGL games
+
 ### Releases and CI
 - The release files have names that say what they're for: `vkPost-<version>-Arch-64bit.pkg.tar.zst` and `-Arch-32bit`, `-Debian-Ubuntu-64bit.deb` and `-32bit`, `-Fedora-openSUSE-64bit.rpm` and `-32bit`, `-Flatpak.flatpak`, `-SteamDeck-Linux.tar.gz` and `-Decky-Plugin.zip`, with `-Linux-ARM64.tar.gz` new. They install as before, and CI installs the packages under these names. The x86-64 tarball still ends in `-linux.tar.gz`, which GOverlay looks for when it installs vkPost, and the ARM64 one doesn't, so GOverlay doesn't take it for the x86-64 one. The installer downloads the new names and still finds older releases under their old ones (it asks for a file's first byte: GitHub's download links refuse a HEAD request also for files that are there)
 - The release has no separate source tarball and `vkPost.conf` any more: GitHub's own "Source code (tar.gz)" is the same tarball and the AUR packages build from it, and the config is in every package and in the installer's tarball

@@ -252,6 +252,8 @@ printf 'Techniques=Uniform@Uniform.fx\n[Uniform.fx]\nTestEnable=1\nTestColor=1.0
 run_app reshade-identity "effects=fx;fx=$FX/Identity.fx" "$RED" "$BLUE"
 run_app reshade-first-technique "effects=fx;fx=$FX/Math.fx" "102,26,26" "26,26,102"
 run_app reshade-chosen-technique "effects=fx;fx=Add@$FX/Math.fx" "255,115,115" "115,115,255"
+# a built-in name set to a shader is the shader (SweetFX's Vignette.fx in configs from before the built-in vignette)
+run_app reshade-named-like-builtin "effects=Vignette;Vignette=Add@$FX/Math.fx" "255,115,115" "115,115,255"
 
 echo "== ReShade compute shaders, 1D and 3D textures, techniques that run once, passes that keep pixels"
 # the shaders of tests/shaders: each technique shows one color if its feature works (Discard and Three: green left, red right)
