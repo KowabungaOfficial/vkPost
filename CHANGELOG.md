@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Releases and CI
+- The README link check accepts this version's release files before they're attached, and doesn't run when a release is published: in the 0.9.1 release run it failed while the files were still being built, which skipped the jobs that attach the installer's tarballs and `SHA256SUMS`
+
 ## 0.9.1
 
 ### New
