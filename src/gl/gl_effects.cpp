@@ -620,12 +620,6 @@ namespace vkPost::gl
             Image  edges;
             Image  weights;
         };
-
-        std::string toLower(std::string text)
-        {
-            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
-            return text;
-        }
     } // namespace
 
     std::unique_ptr<Effect>
@@ -633,7 +627,7 @@ namespace vkPost::gl
     {
         const bool        hdr  = format == GL_RGBA16F;
         const int         bits = (hdr || format == GL_RGB10_A2) ? 10 : 8;
-        const std::string name = toLower(effectName);
+        const std::string name = builtinEffectName(config, effectName);
         if (name == "cas")
             return std::make_unique<SimpleEffect>(device, "cas", shaders::cas_frag, casConstants(config, hdr), false);
         if (name == "dls")

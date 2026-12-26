@@ -48,6 +48,10 @@ jobs:
           built="$(grep -o '"api_version": "[0-9.]*"' build/config/vkPost.json)"
           grep -q "$built" install.sh || { echo "install.sh doesn't have $built"; exit 1; }
 
+      - name: The README's download links work
+        # links to a published release have to work, links to the one being prepared have to name a file it will have
+        run: tests/check-readme-links.sh
+
       - name: Build with the system stb
         run: |
           meson setup -Dsystem_stb=enabled build-system-stb
@@ -89,6 +93,58 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: runtime-test-logs
+          path: |
+            /tmp/vkpost-runtime-*/
+            /tmp/vkpost-gl-tests-*/
+          if-no-files-found: ignore
+
+  test-arm64:
+    # ARM64 (aarch64): the same tests on an ARM64 machine, without the 32-bit, Clang and Direct3D ones
+    name: Build and test (ARM64, lavapipe + validation layers)
+    runs-on: ubuntu-26.04-arm
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
+            libwayland-dev libxkbcommon-dev libstb-dev \
+            mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
+            xvfb xdotool x11-utils imagemagick locales sway wtype grim python3-numpy python3-pil \
+            libgl-dev libegl-dev libsdl2-dev libgl1-mesa-dri libegl-mesa0 mesa-utils
+          sudo locale-gen de_DE.UTF-8
+
+      - name: Build
+        run: |
+          meson setup --buildtype=debugoptimized -Dtests=true build
+          ninja -C build
+
+      - name: Unit tests
+        run: meson test -C build --print-errorlogs
+
+      - name: Get ReShade shaders
+        run: sh build/src/vkpost shaders install --dir /tmp/shaders
+
+      - name: Stress tests
+        run: tests/run-stress-tests.sh build
+
+      - name: Runtime tests
+        env:
+          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR
+        run: tests/run-runtime-tests.sh build
+
+      - name: OpenGL tests
+        env:
+          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR
+        run: tests/run-gl-tests.sh build
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: runtime-test-logs-arm64
           path: |
             /tmp/vkpost-runtime-*/
             /tmp/vkpost-gl-tests-*/
@@ -548,8 +604,8 @@ jobs:
             file "$DIR/lib32/$library" | grep -q 'ELF 32-bit'
           done
           cp config/vkPost.conf install.sh README.md LICENSE build64/src/vkpost "$DIR/"
-          # install.sh downloads it by this name
-          ARCHIVE="vkPost-${VERSION#v}-SteamDeck-OtherDistros.tar.gz"
+          # install.sh downloads it by this name, and GOverlay's vkPost install looks for "vkpost-*-linux.tar.gz"
+          ARCHIVE="vkPost-${VERSION#v}-SteamDeck-Linux.tar.gz"
           tar -czf "$ARCHIVE" "$DIR"
           echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
 
@@ -558,9 +614,74 @@ jobs:
           name: vkPost-linux
           path: ${{ env.ARCHIVE }}
 
+  package-arm64:
+    # The ARM64 portable binaries, built like the x86-64 ones (Debian 12, libstdc++ linked statically), and installed
+    # with install.sh in a clean container, where the Vulkan loader has to load the layer. Not named "...-linux.tar.gz",
+    # which GOverlay takes for the x86-64 one
+    name: Package portable release (ARM64)
+    needs: [test-arm64]
+    runs-on: ubuntu-26.04-arm
+    container: debian:bookworm
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers \
+            libx11-dev libwayland-dev libxkbcommon-dev file mesa-vulkan-drivers vulkan-tools
+
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: |
+          meson setup --buildtype=release -Dstatic_libstdcxx=true build64
+          ninja -C build64
+
+      - name: Package
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            VERSION="${{ github.event.release.tag_name }}"
+          else
+            VERSION="$(git -c safe.directory='*' describe --tags --always 2>/dev/null || echo dev)"
+          fi
+          DIR="vkPost-${VERSION#v}"
+          mkdir -p "$DIR/lib"
+          cp build64/src/libvkpost.so build64/src/libvkpost-gl.so "$DIR/lib/"
+          strip --strip-unneeded "$DIR"/lib/*.so
+          for library in libvkpost.so libvkpost-gl.so; do
+            file "$DIR/lib/$library" | grep -q 'ELF 64-bit.*ARM aarch64'
+          done
+          cp config/vkPost.conf install.sh README.md LICENSE build64/src/vkpost "$DIR/"
+          # install.sh downloads it by this name on ARM64
+          ARCHIVE="vkPost-${VERSION#v}-Linux-ARM64.tar.gz"
+          tar -czf "$ARCHIVE" "$DIR"
+          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+
+      - name: Install it with install.sh and load the layer
+        run: |
+          mkdir /tmp/extract /tmp/home
+          tar -xzf "$ARCHIVE" -C /tmp/extract
+          HOME=/tmp/home bash /tmp/extract/vkPost-*/install.sh
+          ls -R /tmp/home/.local
+          grep -q '"VK_LAYER_VKPOST_post_processing_aarch64"' /tmp/home/.local/share/vulkan/implicit_layer.d/vkPost.aarch64.json
+          [ ! -e /tmp/home/.local/lib32 ] && [ -x /tmp/home/.local/bin/vkpost ]
+          HOME=/tmp/home ENABLE_VKPOST=1 VK_LOADER_DEBUG=layer vulkaninfo --summary >/tmp/vulkaninfo.txt 2>&1 || true
+          grep -i 'VK_LAYER_VKPOST' /tmp/vulkaninfo.txt
+          grep -qi 'Insert instance layer.*VK_LAYER_VKPOST_post_processing_aarch64' /tmp/vulkaninfo.txt
+          # and the launcher enables it too
+          HOME=/tmp/home VK_LOADER_DEBUG=layer /tmp/home/.local/bin/vkpost vulkaninfo --summary 2>&1 |
+            grep -qi 'Insert instance layer.*VK_LAYER_VKPOST_post_processing_aarch64'
+          HOME=/tmp/home bash /tmp/extract/vkPost-*/install.sh --uninstall
+          [ ! -e /tmp/home/.local/share/vulkan/implicit_layer.d/vkPost.aarch64.json ]
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vkPost-linux-arm64
+          path: ${{ env.ARCHIVE }}
+
   publish:
     name: Attach to release
-    needs: [package]
+    needs: [package, package-arm64]
     if: github.event_name == 'release'
     runs-on: ubuntu-26.04
     permissions:
@@ -570,10 +691,16 @@ jobs:
         with:
           name: vkPost-linux
 
-      - name: Upload release asset
+      - uses: actions/download-artifact@v8
+        with:
+          name: vkPost-linux-arm64
+
+      - name: Upload release assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" vkPost-*-SteamDeck-OtherDistros.tar.gz --repo "${{ github.repository }}" --clobber
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" vkPost-*-SteamDeck-Linux.tar.gz vkPost-*-Linux-ARM64.tar.gz \
+            --repo "${{ github.repository }}" --clobber
 
   arch:
     # Builds the vkpost and lib32-vkpost packages with makepkg, attaches them to the release and,
@@ -753,8 +880,8 @@ jobs:
           VERSION="${TAG#v}"
           missing=""
           for file in Arch-64bit.pkg.tar.zst Arch-32bit.pkg.tar.zst Debian-Ubuntu-64bit.deb Debian-Ubuntu-32bit.deb \
-              Fedora-openSUSE-64bit.rpm Fedora-openSUSE-32bit.rpm Flatpak.flatpak SteamDeck-OtherDistros.tar.gz \
-              Decky-Plugin.zip; do
+              Fedora-openSUSE-64bit.rpm Fedora-openSUSE-32bit.rpm Flatpak.flatpak SteamDeck-Linux.tar.gz \
+              Linux-ARM64.tar.gz Decky-Plugin.zip; do
             [ -f "assets/vkPost-$VERSION-$file" ] || missing="$missing vkPost-$VERSION-$file"
           done
           if [ -n "$missing" ]; then

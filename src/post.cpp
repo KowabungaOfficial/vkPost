@@ -143,11 +143,6 @@ namespace vkPost
         return it == swapchainMap.end() ? nullptr : it->second.get();
     }
 
-    std::string toLower(std::string text)
-    {
-        return toLowerCopy(text);
-    }
-
     std::vector<std::string> getConfiguredEffects()
     {
         return vkPost::getConfiguredEffects(pConfig.get());
@@ -164,8 +159,9 @@ namespace vkPost
         VkExtent2D     extent         = pLogicalSwapchain->imageExtent;
         Config*        config         = pConfig.get();
 
-        // built-in effects are matched case-insensitively, everything else is a ReShade shader set in the config
-        const std::string name = toLower(effectName);
+        // built-in effects are matched case-insensitively, unless the name is set to a shader in the config; everything
+        // else is a ReShade shader set in the config
+        const std::string name = builtinEffectName(config, effectName);
         if (name == "fxaa")
             return std::make_shared<FxaaEffect>(pLogicalDevice, srgbFormat, extent, inputImages, outputImages, config);
         if (name == "cas")

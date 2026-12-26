@@ -131,6 +131,12 @@ namespace vkPost
         void parseOption(const std::string& option, std::string& result);
         void parseOption(const std::string& option, std::vector<std::string>& result);
     };
+
+    // The built-in effect that an entry of "effects" names, in lower case, or "" for a ReShade shader. Built-in names
+    // are matched in any letter case, but a name that is set in the config ("Vignette = .../SweetFX/Vignette.fx") is
+    // the ReShade shader it's set to: names that became built-in effects later (rcas, grain and vignette in 0.9.0) keep
+    // meaning the shader in older configs. No built-in effect has an option of its own name.
+    std::string builtinEffectName(Config* config, const std::string& effectName);
 } // namespace vkPost
 
 #endif // CONFIG_HPP_INCLUDED
