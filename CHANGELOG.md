@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.2
 
 ### Fixed
 - The release tarballs load on Ubuntu 22.04 (and Linux Mint 21, Pop!_OS 22.04): they needed glibc 2.36 for a function of the static libstdc++ (`arc4random`, for `std::random_device`), one more than Ubuntu 22.04 has, so the layer and the OpenGL library didn't load there, also when GOverlay installed them. vkPost uses `getrandom` instead, the portable builds leave out the parts of libstdc++ they don't use, CI checks that they need no glibc newer than 2.35 and installs them on Ubuntu 22.04 (x86-64 and ARM64) before a release gets them, and the installer stops with a message on a system whose glibc is too old

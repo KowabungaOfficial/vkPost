@@ -4,7 +4,7 @@
 # architectures of one package, like openSUSE's own -32bit packages.
 # packaging/build-rpm.sh builds both in a Fedora container and sets Version from meson.build.
 Name:           vkpost%{?name_suffix}
-Version:        0.9.1
+Version:        0.9.2
 Release:        1%{?dist}
 Summary:        Vulkan post processing layer for games, the continuation of vkBasalt%{?name_suffix: (32-bit)}
 License:        Zlib AND BSD-3-Clause AND (MIT OR Unlicense) AND LicenseRef-Fedora-Public-Domain AND MIT
@@ -66,6 +66,9 @@ rm %{buildroot}%{_bindir}/vkpost
 %config(noreplace) %{_sysconfdir}/vkPost.conf
 
 %changelog
+* Sun Dec 27 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 0.9.2-1
+- The release files load on Ubuntu 22.04, installer and launcher fixes, see CHANGELOG.md
+
 * Sat Dec 26 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 0.9.1-1
 - ARM64 builds, ReShade shaders named like a built-in effect run again, release files with names that say what
   they're for, see CHANGELOG.md
