@@ -990,6 +990,41 @@ namespace
         CHECK(!spirvEntryPointDiscards({}, discardPS));
     }
 
+    void testReshadeConstantCasts()
+    {
+        // constant float to int and uint casts saturate, as on the GPU, NaN is 0
+        const auto module = compileReshade(R"(
+            uniform int a = (int)-2.5;
+            uniform uint b = (uint)-2.0;
+            uniform int c = (int)1e10;
+            uniform int d = (int)-1e10;
+            uniform uint e = (uint)1e10;
+            uniform uint f = (uint)7.9;
+            uniform int g = (int)(0.0 / 0.0);
+            uniform uint h = (uint)(1.0 / 0.0);
+            uniform int2 i = (int2)float2(-1e20, 3.5);
+            void VS(uint id : SV_VertexID, out float4 p : SV_Position) { p = 0.0; }
+            float4 PS(float4 p : SV_Position) : SV_Target { return a + b + c + d + e + f + g + h + i.x; }
+            technique T { pass { VertexShader = VS; PixelShader = PS; } }
+        )");
+        // with uniforms_to_spec_constants, as vkPost compiles, uniforms with a value are specialization constants
+        auto value = [&](const char* name, int component = 0) {
+            for (const auto& uniform : module.spec_constants)
+                if (uniform.name == name && uniform.has_initializer_value)
+                    return uniform.initializer_value.as_uint[component];
+            return 0xdeadbeefu;
+        };
+        CHECK(static_cast<int32_t>(value("a")) == -2);
+        CHECK(value("b") == 0);
+        CHECK(static_cast<int32_t>(value("c")) == INT32_MAX);
+        CHECK(static_cast<int32_t>(value("d")) == INT32_MIN);
+        CHECK(value("e") == UINT32_MAX);
+        CHECK(value("f") == 7);
+        CHECK(value("g") == 0);
+        CHECK(value("h") == UINT32_MAX);
+        CHECK(static_cast<int32_t>(value("i", 0)) == INT32_MIN && value("i", 1) == 3);
+    }
+
     void testReshadeWindowsIncludes()
     {
         Sandbox sandbox;
@@ -1215,6 +1250,7 @@ int main()
     testReshadePresets();
     testDiskCache();
     testReshadeTechniques();
+    testReshadeConstantCasts();
     testTimings();
     testReshadeWindowsIncludes();
     testReshadePreprocessorEdges();

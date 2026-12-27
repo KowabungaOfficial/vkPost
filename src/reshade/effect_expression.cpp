@@ -7,6 +7,7 @@
 #include <cmath> // std::fmod
 #include <cassert>
 #include <cstring> // std::memcpy, std::memset
+#include <cstdint> // vkPost: INT32_MAX, UINT32_MAX
 #include <algorithm> // std::max, std::min
 
 reshadefx::type reshadefx::type::merge(const type &lhs, const type &rhs)
@@ -306,12 +307,21 @@ void reshadefx::expression::add_cast_operation(const reshadefx::type &cast_type)
 			}
 			else
 			{
+				// vkPost: saturating, as Direct3D's ftoi and ftou and GPUs convert (NaN is 0, a negative value 0 as uint),
+				// instead of a conversion of a value out of the integer's range (undefined behavior, found by fuzzing:
+				// "(uint)-2.0")
 				if (to.is_signed())
 					for (unsigned int i = 0; i < to.components(); ++i)
-						constant.as_int[i] = static_cast<int32_t>(constant.as_float[i]);
+					{
+						const float value = constant.as_float[i];
+						constant.as_int[i] = value != value ? 0 : value >= 2147483648.0f ? INT32_MAX : value <= -2147483648.0f ? INT32_MIN : static_cast<int32_t>(value);
+					}
 				else
 					for (unsigned int i = 0; i < to.components(); ++i)
-						constant.as_uint[i] = static_cast<uint32_t>(constant.as_float[i]);
+					{
+						const float value = constant.as_float[i];
+						constant.as_uint[i] = !(value > 0.0f) ? 0u : value >= 4294967296.0f ? UINT32_MAX : static_cast<uint32_t>(value);
+					}
 			}
 		};
 

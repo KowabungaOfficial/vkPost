@@ -7,10 +7,12 @@
 - The OpenGL version works when the home folder's name has a space: `LD_PRELOAD` splits paths at spaces, so the launcher preloaded nothing. It loads the library by name from `LD_LIBRARY_PATH` then. The installer also writes the launcher and the layer manifest correctly for home folders with `'`, `"`, `\`, `&` or `|` in their name
 - The installer installs the OpenGL version when it's run by a program that sets `LD_DEBUG_OUTPUT`, `LD_PRELOAD` or `LD_LIBRARY_PATH` (an AppImage like GOverlay's), and on systems without `/bin/true` (NixOS): it asks the dynamic loader for the library folder names in a clean environment, with `/bin/sh` if there's no `true`
 - `sh install.sh` (dash on Debian and Ubuntu) failed with "Illegal option -o pipefail": the installer starts itself again with bash, and says it needs bash when it's piped into `sh`
+- ReShade compiler: a constant float cast to `int` or `uint` out of its range, like `(uint)-2.0`, was undefined behavior (found by fuzzing). It saturates now, as on the GPU and in Direct3D: negative values are 0 as `uint`, NaN is 0
 - A Vulkan program that never shows vkPost's effects (`vulkaninfo`, a launcher's Vulkan check) left an empty pipeline cache file in `~/.cache/vkPost`; and `install.sh --uninstall` removes `~/.cache/vkPost` too
 
 ### Releases and CI
 - `tests/test-install.sh` installs the portable build in CI (x86-64 and ARM64) in all those situations, checks the manifest, the libraries and the launcher, that the Vulkan loader loads the layer and the launcher the OpenGL library, that files for another architecture or a newer glibc are refused, and that the uninstall leaves only the config. The runtime tests check the pipeline cache
+- The fuzzing in CI stops at undefined behavior, which UndefinedBehaviorSanitizer only reported before
 - The README link check accepts this version's release files before they're attached, and doesn't run when a release is published: in the 0.9.1 release run it failed while the files were still being built, which skipped the jobs that attach the installer's tarballs and `SHA256SUMS`
 
 ## 0.9.1
