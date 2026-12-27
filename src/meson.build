@@ -99,8 +99,10 @@ keyboard_input_x11_lib = static_library('keyboard_input_x11', 'keyboard_input_x1
 # (ReShade compiler, libstdc++ when linked statically) stay local so they never mix with the game's own copies.
 version_script = meson.current_source_dir() / 'vkpost.map'
 vkPost_link_args = cpp.get_supported_link_arguments(['-Wl,--exclude-libs,ALL', '-Wl,--version-script=' + version_script])
+# --gc-sections leaves out the parts of the static libstdc++ that vkPost doesn't use; random_device's needs glibc 2.36
+# (arc4random), and the release files have to load with Ubuntu 22.04's 2.35 (packaging/check-glibc.sh checks it)
 if get_option('static_libstdcxx')
-    vkPost_link_args += ['-static-libstdc++', '-static-libgcc']
+    vkPost_link_args += ['-static-libstdc++', '-static-libgcc', '-Wl,--gc-sections']
 endif
 
 vkpost_layer = shared_library(meson.project_name().to_lower(),
@@ -167,7 +169,7 @@ if get_option('opengl')
     gl_version_script = meson.current_source_dir() / 'gl/vkpost-gl.map'
     gl_link_args = cpp.get_supported_link_arguments(['-Wl,--exclude-libs,ALL', '-Wl,--version-script=' + gl_version_script])
     if get_option('static_libstdcxx')
-        gl_link_args += ['-static-libstdc++', '-static-libgcc']
+        gl_link_args += ['-static-libstdc++', '-static-libgcc', '-Wl,--gc-sections']
     endif
 
     shared_library('vkpost-gl',

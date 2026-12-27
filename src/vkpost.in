@@ -414,7 +414,21 @@ fi
 # shellcheck disable=SC2016 # $LIB is for the dynamic loader
 default_library='@gl_library@'
 library="${VKPOST_GL_LIBRARY:-$default_library}"
-if [ -n "$library" ]; then
-    export LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}$library"
-fi
+case "$library" in
+    "") ;;
+    *:*) export LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}$library" ;; # a list of libraries, for LD_PRELOAD as it is
+    *" "*)
+        # LD_PRELOAD splits at spaces too (a home folder with a space): the library is preloaded by its name, from its
+        # folder in LD_LIBRARY_PATH, which splits at colons and semicolons only and expands $LIB as well
+        folder="${library%/*}"
+        case "$folder" in
+            *\;*) echo "vkPost: the OpenGL library can't be loaded from a path with a space and a semicolon: $library" >&2 ;;
+            *)
+                export LD_LIBRARY_PATH="$folder${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+                export LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}${library##*/}"
+                ;;
+        esac
+        ;;
+    *) export LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}$library" ;;
+esac
 exec "$@"

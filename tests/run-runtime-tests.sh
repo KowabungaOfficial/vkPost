@@ -125,6 +125,36 @@ run_cube reshade-missing-technique "effects=fx;fx=Nope@$TECH_FX" "technique Nope
 run_cube reshade-preset-missing "effects=p;p=$WORK/none.ini" "can't read the ReShade preset"
 run_cube toggled-off "effects=cas;enableOnLaunch=false"
 
+echo "== pipeline cache: none for a program without effects; with effects, saved if the driver keeps data, and read by the next"
+export XDG_CACHE_HOME="$WORK/pipeline-cache"
+problems=""
+if command -v vulkaninfo >/dev/null; then
+    vulkaninfo --summary >"$WORK/pipeline-cache-vulkaninfo.log" 2>&1
+    if ls "$XDG_CACHE_HOME"/vkPost/vulkan/pipelines-*.bin >/dev/null 2>&1; then
+        problems+="vulkaninfo left a pipeline cache file; "
+    fi
+fi
+VKPOST_CONFIG="effects=cas" timeout 120 vkcube --c 20 >"$WORK/pipeline-cache-1.log" 2>&1
+# lavapipe keeps nothing in a pipeline cache but its header (it has a disk cache of its own): then there's no file
+cache_file="$(ls "$XDG_CACHE_HOME"/vkPost/vulkan/pipelines-*.bin 2>/dev/null | head -n1)"
+if [ -n "$cache_file" ] && [ "$(stat -c %s "$cache_file")" -le 32 ]; then
+    problems+="a pipeline cache file with only the header; "
+fi
+VKPOST_LOG_LEVEL=debug VKPOST_CONFIG="effects=cas" timeout 120 vkcube --c 20 >"$WORK/pipeline-cache-2.log" 2>&1
+if [ -n "$cache_file" ]; then
+    grep -q "pipeline cache .*: [0-9]* bytes" "$WORK/pipeline-cache-2.log" || problems+="the second run didn't read the cache; "
+else
+    grep -q "pipeline cache .*: new" "$WORK/pipeline-cache-2.log" || problems+="no pipeline cache was made; "
+fi
+unset XDG_CACHE_HOME
+if [ -n "$problems" ]; then
+    echo "FAIL  pipeline-cache: $problems"
+    FAILED=$((FAILED + 1))
+    FAILED_NAMES+=("pipeline-cache")
+else
+    check_log pipeline-cache 0 "$WORK/pipeline-cache-2.log"
+fi
+
 echo "== copy path without VK_KHR_swapchain_mutable_format"
 VKPOST_DISABLE_MUTABLE_FORMAT=1 run_cube no-mutable-chain "effects=smaa:cas:color"
 VKPOST_DISABLE_MUTABLE_FORMAT=1 run_cube no-mutable-none "effects=none"

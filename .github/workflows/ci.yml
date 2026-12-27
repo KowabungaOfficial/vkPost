@@ -90,6 +90,9 @@ jobs:
           RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR
         run: tests/run-gl-tests.sh build
 
+      - name: The portable installer (odd home folders, AppImage environment, no /bin/true, sh, uninstall)
+        run: tests/test-install.sh build
+
       - name: Upload logs
         if: failure()
         uses: actions/upload-artifact@v7
@@ -141,6 +144,9 @@ jobs:
         env:
           RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR
         run: tests/run-gl-tests.sh build
+
+      - name: The portable installer (odd home folders, AppImage environment, no /bin/true, sh, uninstall)
+        run: tests/test-install.sh build
 
       - name: Upload logs
         if: failure()
@@ -563,11 +569,10 @@ jobs:
         run: gh release upload "${{ github.event.release.tag_name }}" packages/* --repo "${{ github.repository }}" --clobber
 
   package:
-    # Portable binaries: built on Debian 12 (glibc 2.36) with libstdc++ linked statically,
-    # so they run on the Steam Deck, in the Steam Runtime and on most distributions.
+    # Portable binaries: built on Debian 12 with libstdc++ linked statically, so they run on the Steam Deck, in the
+    # Steam Runtime and on distributions with glibc 2.35 or newer (Ubuntu 22.04 and later)
     name: Package portable release
     needs: [test, build-32bit]
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     container: debian:bookworm
     steps:
@@ -605,6 +610,7 @@ jobs:
             file "$DIR/lib/$library" | grep -q 'ELF 64-bit'
             file "$DIR/lib32/$library" | grep -q 'ELF 32-bit'
           done
+          packaging/check-glibc.sh 2.35 "$DIR"/lib/*.so "$DIR"/lib32/*.so
           cp config/vkPost.conf install.sh README.md LICENSE build64/src/vkpost "$DIR/"
           # install.sh downloads it by this name, and GOverlay's vkPost install looks for "vkpost-*-linux.tar.gz"
           ARCHIVE="vkPost-${VERSION#v}-SteamDeck-Linux.tar.gz"
@@ -653,6 +659,7 @@ jobs:
           for library in libvkpost.so libvkpost-gl.so; do
             file "$DIR/lib/$library" | grep -q 'ELF 64-bit.*ARM aarch64'
           done
+          packaging/check-glibc.sh 2.35 "$DIR"/lib/*.so
           cp config/vkPost.conf install.sh README.md LICENSE build64/src/vkpost "$DIR/"
           # install.sh downloads it by this name on ARM64
           ARCHIVE="vkPost-${VERSION#v}-Linux-ARM64.tar.gz"
@@ -681,9 +688,56 @@ jobs:
           name: vkPost-linux-arm64
           path: ${{ env.ARCHIVE }}
 
+  portable-ubuntu-22:
+    # the oldest system the release tarballs are for: install.sh, and the Vulkan loader and the dynamic loader load
+    # the libraries (32-bit ones too)
+    name: Portable release on Ubuntu 22.04 (${{ matrix.arch }})
+    needs: [package, package-arm64]
+    runs-on: ${{ matrix.runner }}
+    container: ubuntu:22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-26.04
+            artifact: vkPost-linux
+          - arch: aarch64
+            runner: ubuntu-26.04-arm
+            artifact: vkPost-linux-arm64
+    steps:
+      - name: Install dependencies
+        run: |
+          if [ "${{ matrix.arch }}" = x86_64 ]; then dpkg --add-architecture i386; fi
+          apt-get update
+          apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-tools libx11-6 libgl1 binutils
+          if [ "${{ matrix.arch }}" = x86_64 ]; then apt-get install -y --no-install-recommends libc6:i386 libx11-6:i386; fi
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.artifact }}
+
+      - name: Install it and load the layer
+        run: |
+          mkdir /tmp/extract "/tmp/home dir"
+          tar -xzf vkPost-*.tar.gz -C /tmp/extract
+          for library in /tmp/extract/vkPost-*/lib*/*.so; do
+            # the dynamic loader finds everything it needs, glibc versions included
+            if ldd "$library" 2>&1 | grep 'not found'; then echo "$library can't be loaded"; exit 1; fi
+          done
+          HOME="/tmp/home dir" bash /tmp/extract/vkPost-*/install.sh
+          HOME="/tmp/home dir" ENABLE_VKPOST=1 VK_LOADER_DEBUG=layer vulkaninfo --summary >/tmp/vulkaninfo.txt 2>&1 || true
+          grep -i 'VK_LAYER_VKPOST' /tmp/vulkaninfo.txt
+          grep -qi 'Insert instance layer.*VK_LAYER_VKPOST_post_processing_${{ matrix.arch }}' /tmp/vulkaninfo.txt
+          # the launcher preloads the OpenGL library into programs without an error of the dynamic loader
+          HOME="/tmp/home dir" "/tmp/home dir/.local/bin/vkpost" /bin/true 2>/tmp/launcher.txt
+          if [ -s /tmp/launcher.txt ]; then cat /tmp/launcher.txt; exit 1; fi
+          HOME="/tmp/home dir" bash /tmp/extract/vkPost-*/install.sh --uninstall
+
   publish:
     name: Attach to release
-    needs: [package, package-arm64]
+    # only tarballs that install and load on the oldest system they are for
+    needs: [package, package-arm64, portable-ubuntu-22]
     if: github.event_name == 'release'
     runs-on: ubuntu-26.04
     permissions:
