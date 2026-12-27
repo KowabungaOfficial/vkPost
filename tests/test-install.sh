@@ -204,7 +204,8 @@ fi
 
 echo "== the uninstall keeps only the config"
 run_install "$HOME1" "$WORK/uninstall.log" bash "$PORTABLE/install.sh" --uninstall || fail uninstall "$(tail -3 "$WORK/uninstall.log")"
-left="$(cd "$HOME1" && find . \( -type f -o -type l \) ! -path './.config/vkPost/*' | sort)"
+# vkPost's files (Mesa's shader cache, say, is there too)
+left="$(cd "$HOME1" && find . \( -type f -o -type l \) -ipath '*vkpost*' ! -path './.config/vkPost/*' | sort)"
 if [ -z "$left" ] && [ -f "$HOME1/.config/vkPost/vkPost.conf" ]; then
     pass uninstall
 else

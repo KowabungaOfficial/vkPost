@@ -210,7 +210,10 @@ jobs:
           # the test programs aren't built with the sanitizers, their runtimes have to be loaded first
           SANITIZER_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)" tests/run-gl-tests.sh build
 
+      # halt_on_error: UndefinedBehaviorSanitizer only prints a finding otherwise, and the fuzzer goes on
       - name: Fuzz the config, LUT and key parsers
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
           clang++ -g -O1 -std=c++20 -fsanitize=fuzzer,address,undefined -Isrc -Ibuild/src tests/fuzz/fuzz_parsers.cpp \
             src/app_info.cpp src/config.cpp src/logger.cpp src/lut_cube.cpp src/keyboard_input.cpp src/keyboard_input_x11.cpp \
@@ -222,6 +225,8 @@ jobs:
           ./fuzz_parsers -max_total_time=120 -timeout=10 -rss_limit_mb=2048 corpus
 
       - name: Fuzz the ReShade FX compiler
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
           clang++ -g -O1 -std=c++20 -DNDEBUG -fsanitize=fuzzer,address,undefined -Isrc/reshade tests/fuzz/fuzz_reshade.cpp \
             src/reshade/effect_*.cpp -o fuzz_reshade
@@ -238,6 +243,7 @@ jobs:
           printf '#define a b\n#define b a\na\000\n' >corpus-fx/mutual-expansion-at-end.fx
           printf '#if 2147483647 * 50902 + (1 << 40) - (-2147483647 - 1)\n#endif\n' >corpus-fx/if-overflow.fx
           printf 'static const int a = (1 << 40) + (-8 >> 33) + -(-2147483647 - 1) + (-2147483647 - 1) / -1;\n' >corpus-fx/fold-overflow.fx
+          printf 'uniform uint u = (uint)-2.0;\nuniform int i = (int)1e10;\n' >corpus-fx/float-to-integer-cast.fx
           ./fuzz_reshade -max_total_time=180 -timeout=10 -rss_limit_mb=2048 -max_len=65536 corpus-fx
 
       - name: Upload logs
