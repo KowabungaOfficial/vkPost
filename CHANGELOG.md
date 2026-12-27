@@ -2,7 +2,15 @@
 
 ## Unreleased
 
+### Fixed
+- The release tarballs load on Ubuntu 22.04 (and Linux Mint 21, Pop!_OS 22.04): they needed glibc 2.36 for a function of the static libstdc++ (`arc4random`, for `std::random_device`), one more than Ubuntu 22.04 has, so the layer and the OpenGL library didn't load there, also when GOverlay installed them. vkPost uses `getrandom` instead, the portable builds leave out the parts of libstdc++ they don't use, CI checks that they need no glibc newer than 2.35 and installs them on Ubuntu 22.04 (x86-64 and ARM64) before a release gets them, and the installer stops with a message on a system whose glibc is too old
+- The OpenGL version works when the home folder's name has a space: `LD_PRELOAD` splits paths at spaces, so the launcher preloaded nothing. It loads the library by name from `LD_LIBRARY_PATH` then. The installer also writes the launcher and the layer manifest correctly for home folders with `'`, `"`, `\`, `&` or `|` in their name
+- The installer installs the OpenGL version when it's run by a program that sets `LD_DEBUG_OUTPUT`, `LD_PRELOAD` or `LD_LIBRARY_PATH` (an AppImage like GOverlay's), and on systems without `/bin/true` (NixOS): it asks the dynamic loader for the library folder names in a clean environment, with `/bin/sh` if there's no `true`
+- `sh install.sh` (dash on Debian and Ubuntu) failed with "Illegal option -o pipefail": the installer starts itself again with bash, and says it needs bash when it's piped into `sh`
+- A Vulkan program that never shows vkPost's effects (`vulkaninfo`, a launcher's Vulkan check) left an empty pipeline cache file in `~/.cache/vkPost`; and `install.sh --uninstall` removes `~/.cache/vkPost` too
+
 ### Releases and CI
+- `tests/test-install.sh` installs the portable build in CI (x86-64 and ARM64) in all those situations, checks the manifest, the libraries and the launcher, that the Vulkan loader loads the layer and the launcher the OpenGL library, that files for another architecture or a newer glibc are refused, and that the uninstall leaves only the config. The runtime tests check the pipeline cache
 - The README link check accepts this version's release files before they're attached, and doesn't run when a release is published: in the 0.9.1 release run it failed while the files were still being built, which skipped the jobs that attach the installer's tarballs and `SHA256SUMS`
 
 ## 0.9.1

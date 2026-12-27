@@ -7,11 +7,11 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <random>
 #include <sstream>
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -128,9 +128,13 @@ namespace vkPost
         }
         removeStale(root);
 
-        std::random_device random;
-        char               suffix[16];
-        std::snprintf(suffix, sizeof(suffix), "%06x", static_cast<unsigned>(random()) & 0xffffff);
+        // getrandom rather than std::random_device, which, in the release files' static libstdc++, would need glibc 2.36
+        // (arc4random) and can throw
+        unsigned random = 0;
+        if (getrandom(&random, sizeof(random), GRND_NONBLOCK) != static_cast<ssize_t>(sizeof(random)))
+            random = static_cast<unsigned>(std::chrono::steady_clock::now().time_since_epoch().count());
+        char suffix[16];
+        std::snprintf(suffix, sizeof(suffix), "%06x", random & 0xffffff);
         const std::string name   = std::to_string(getpid()) + "-" + m_api + "-" + suffix;
         const std::string folder = root + "/" + name;
         // made under a name starting with "." and renamed when its lock is taken, so that nobody (another game removing

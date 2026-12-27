@@ -129,7 +129,7 @@ sudo apt install ./vkPost-*-Debian-Ubuntu-64bit.deb ./vkPost-*-Debian-Ubuntu-32b
 They are built on Debian 12 and tested on Debian 12 and 13 and Ubuntu 22.04 and 24.04. The default config is `/etc/vkPost.conf`; apt asks before replacing your changes to it. To remove vkPost: `sudo apt remove vkpost vkpost:i386`.
 
 ### <img style="width: 30px; height: 30px;" src="misc/SteamLogo.svg"> Steam Deck And Other Distros
-The installer puts vkPost into your home folder (`~/.local`), for both 32 and 64-bit games. It needs no root and survives SteamOS updates. On ARM64 (aarch64) computers it installs the ARM64 build (from 0.9.1 on), there for 64-bit programs.
+The installer puts vkPost into your home folder (`~/.local`), for both 32 and 64-bit games. It needs no root and survives SteamOS updates. On ARM64 (aarch64) computers it installs the ARM64 build (from 0.9.1 on), there for 64-bit programs. The release files need glibc 2.35 or newer: SteamOS 3, Ubuntu 22.04 and later (Linux Mint 21, Pop!_OS 22.04), Debian 12 and later, current Fedora, Arch and openSUSE Tumbleweed. The releases up to 0.9.1 needed glibc 2.36, so not Ubuntu 22.04. On older systems the installer stops and says so.
 
 On the Steam Deck switch to Desktop Mode, open Konsole and run:
 ```sh
@@ -139,7 +139,7 @@ Or download `vkPost-<version>-SteamDeck-Linux.tar.gz` (on ARM64: `vkPost-<versio
 
 Then add the launcher to the launch options of a game, with the full path the installer shows, e.g. `/home/deck/.local/bin/vkpost %command%` (see [Steam](#-steam) below). The config is in `~/.config/vkPost/vkPost.conf`. Running the installer again updates vkPost and keeps your config.
 
-To remove it again: `./install.sh --uninstall` (your config is kept).
+To remove it again: `./install.sh --uninstall` (your config is kept, the compiled shaders in `~/.cache/vkPost` are removed).
 
 ### Flatpak (Flatpak Steam, Faugus Launcher and other Flatpak apps)
 Flatpak apps can't use a vkPost installed on the system, they need vkPost's Flatpak extension `org.freedesktop.Platform.VulkanLayer.vkPost`. It contains the 64 and the 32-bit layer and works with apps whose runtime is freedesktop 26.08 or based on it (like GNOME 51), such as Steam (`com.valvesoftware.Steam`) and Faugus Launcher (`io.github.Faugus.faugus-launcher`).

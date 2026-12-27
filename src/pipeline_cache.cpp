@@ -90,10 +90,12 @@ namespace vkPost
         if (!pLogicalDevice->pipelineCache || pLogicalDevice->pipelineCachePath.empty())
             return;
         size_t size = 0;
-        if (pLogicalDevice->vkd.GetPipelineCacheData(pLogicalDevice->device, pLogicalDevice->pipelineCache, &size, nullptr) != VK_SUCCESS || size == 0
-            || size == pLogicalDevice->pipelineCacheSavedSize)
+        if (pLogicalDevice->vkd.GetPipelineCacheData(pLogicalDevice->device, pLogicalDevice->pipelineCache, &size, nullptr) != VK_SUCCESS
+            || size <= sizeof(CacheHeader) || size == pLogicalDevice->pipelineCacheSavedSize)
         {
-            return; // nothing new (a cache only grows while vkPost creates pipelines)
+            // nothing new (a cache only grows while vkPost creates pipelines), or only the header: a program that
+            // never showed vkPost's effects (vulkaninfo, a launcher's Vulkan check) leaves no file
+            return;
         }
         std::vector<uint8_t> data(size);
         if (pLogicalDevice->vkd.GetPipelineCacheData(pLogicalDevice->device, pLogicalDevice->pipelineCache, &size, data.data()) != VK_SUCCESS)

@@ -10,6 +10,15 @@
 # Afterwards start a game with the launcher ~/.local/bin/vkpost, e.g. in the Steam launch options:
 # ~/.local/bin/vkpost %command% (Vulkan, DirectX and OpenGL games), or with ENABLE_VKPOST=1 (Vulkan and DirectX games)
 
+# it's a bash script: started with sh (dash on Debian and Ubuntu), it starts itself again with bash
+if [ -z "${BASH_VERSION:-}" ]; then
+    if [ -f "$0" ] && command -v bash >/dev/null 2>&1; then
+        exec bash "$0" "$@"
+    fi
+    echo "the vkPost installer needs bash: bash install.sh (or curl ... | bash)" >&2
+    exit 1
+fi
+
 set -euo pipefail
 
 REPO="KowabungaOfficial/vkPost"
@@ -61,6 +70,8 @@ uninstall() {
     if grep -q 'ENABLE_VKPOST' "$BIN_DIR/vkpost" 2>/dev/null; then
         rm -f "$BIN_DIR/vkpost"
     fi
+    # compiled shaders, made again when needed
+    rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/vkPost"
     echo "vkPost was removed. Your config in $CONFIG_DIR was kept."
 }
 
@@ -68,6 +79,9 @@ uninstall() {
 # api_version is vulkan_api_version of meson.build (CI checks that they match)
 write_manifest() {
     local file="$1" arch="$2" library="$3"
+    # a JSON string: \ and " of the home folder's name escaped
+    library="${library//\\/\\\\}"
+    library="${library//\"/\\\"}"
     cat >"$file" <<EOF
 {
   "file_format_version" : "1.0.0",
@@ -95,22 +109,40 @@ EOF
 
 # what the dynamic loader makes of $LIB for 64-bit programs: it shows the path of a library it loaded with LD_DEBUG
 lib_folder_64() {
-    local probe candidate
+    local probe candidate program=""
     probe="$(mktemp -d)"
     for candidate in lib lib64 "lib/$TRIPLE"; do
         mkdir -p "$probe/$candidate"
         ln -s "$1" "$probe/$candidate/libvkpost-gl.so"
     done
-    LD_DEBUG=libs LD_PRELOAD="$probe/\$LIB/libvkpost-gl.so" /bin/true 2>&1 |
-        sed -n "s|.*calling init: $probe/\(.*\)/libvkpost-gl.so.*|\1|p" | head -n1
+    # a program of the system, which its dynamic loader starts (NixOS has /bin/sh but no /bin/true)
+    for candidate in /bin/true /usr/bin/true /bin/sh; do
+        if [ -x "$candidate" ]; then
+            program="$candidate"
+            break
+        fi
+    done
+    # in an empty environment: the caller's LD_DEBUG_OUTPUT, LD_PRELOAD or LD_LIBRARY_PATH (an AppImage's, say) would
+    # get in the way
+    if [ -n "$program" ]; then
+        env -i LD_DEBUG=libs LD_PRELOAD="$probe/\$LIB/libvkpost-gl.so" "$program" -c : 2>&1 |
+            sed -n "s|.*calling init: $probe/\(.*\)/libvkpost-gl.so.*|\1|p" | head -n1 || true
+    fi
     rm -rf "$probe"
 }
 
 # the vkpost launcher (for every game: it enables the Vulkan layer and loads the OpenGL library), with the path of
 # the OpenGL library, or none if the OpenGL version can't be installed
 write_launcher() {
+    local line quoted="'${1//\'/\'\\\'\'}'"
     mkdir -p "$BIN_DIR"
-    sed "s|^default_library=.*|default_library='$1'|" "$SOURCE/vkpost" >"$BIN_DIR/vkpost"
+    # line by line rather than with sed, which would take |, & or \ of the home folder's name for its own
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            default_library=*) printf 'default_library=%s\n' "$quoted" ;;
+            *) printf '%s\n' "$line" ;;
+        esac
+    done <"$SOURCE/vkpost" >"$BIN_DIR/vkpost"
     chmod 755 "$BIN_DIR/vkpost"
 }
 
@@ -198,6 +230,18 @@ if [ "$(elf_machine "$SOURCE/lib/libvkpost.so")" != "$ELF_MACHINE" ]; then
         echo "these files are for another architecture; on x86-64 use vkPost-<version>-SteamDeck-Linux.tar.gz" >&2
     fi
     exit 1
+fi
+
+# the release files need glibc 2.35 or newer (Ubuntu 22.04, Debian 12, SteamOS 3): with an older one no game could
+# load them. Only a glibc version the system's dynamic loader lacks stops the install; a missing library (libX11 outside
+# Steam's runtime on NixOS) doesn't
+if command -v ldd >/dev/null 2>&1; then
+    too_old="$(env -i ldd "$SOURCE/lib/libvkpost.so" 2>&1 | grep -o "version .GLIBC_[0-9.]*. not found" | head -n1 || true)"
+    if [ -n "$too_old" ]; then
+        echo "this system's glibc is too old for vkPost's release files ($too_old): use your distribution's vkPost" >&2
+        echo "package, or build vkPost from source (see the README)" >&2
+        exit 1
+    fi
 fi
 
 # a vkPost layer from a package would apply the effects a second time
