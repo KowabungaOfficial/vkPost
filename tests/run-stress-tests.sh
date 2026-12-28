@@ -402,6 +402,23 @@ EOF
     run_upscale "upscale-resize" "effects=smaa:cas;upscale=fsr;renderScale=0.7" "" resize
     run_upscale "upscale-threads" "effects=cas;upscale=fsr" "" threads
     run_upscale "upscale-formats" "effects=color;upscale=fsr;renderScale=0.5" "" formats
+    # nothing to upscale (renderScale 1.0, a renderResolution larger than the window): the swapchain isn't made again and
+    # again
+    for config in "renderScale=1.0" "renderResolution=4000x3000"; do
+        name="upscale-nothing-${config%%=*}"
+        run_upscale "$name" "effects=cas;upscale=fsr;$config" "" frames 30
+        if selected "$name"; then
+            made=$(grep -c '^swapchain ' "$WORK/$name.log")
+            if [ "$made" -eq 1 ]; then
+                echo "PASS  $name-once"
+                PASSED=$((PASSED + 1))
+            else
+                echo "FAIL  $name-once: the swapchain was made $made times"
+                FAILED=$((FAILED + 1))
+                FAILED_NAMES+=("$name-once")
+            fi
+        fi
+    done
     # turned on and off while running: the program makes its swapchain again when vkPost asks (VK_SUBOPTIMAL_KHR)
     STRESS_EXPECTED_ERRORS='upscale: unknown upscaler|some effects could not be loaded|config reloaded: ' \
         VKPOST_STRESS_CHAINS=$'cas\nupscale = fsr\nrenderScale = 0.5|smaa\nupscale = off|none\nupscale = integer\nrenderScale = 0.5|cas\nupscale = sharp\nrenderScale = 0.6|cas\nupscale = nonsense' \

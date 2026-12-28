@@ -282,17 +282,17 @@ namespace vkPost
         return &commandStates[commandBuffer];
     }
 
-    void DepthTracker::use(VkCommandBuffer commandBuffer, VkImage image, VkImageLayout layout, bool stored)
+    void DepthTracker::use(VkCommandBuffer commandBuffer, VkImage image, VkImageLayout layout, Use kind)
     {
         CommandState* state = stateOf(commandBuffer);
         if (state)
-            record(*state, image, layout, stored);
+            record(*state, image, layout, kind);
     }
 
-    void DepthTracker::record(CommandState& state, VkImage image, VkImageLayout layout, bool stored)
+    void DepthTracker::record(CommandState& state, VkImage image, VkImageLayout layout, Use kind)
     {
-        if (stored)
-            state.uses.push_back(image);
+        if (kind != Use::None)
+            state.uses.emplace_back(image, kind == Use::Stored);
         if (layout == VK_IMAGE_LAYOUT_UNDEFINED)
             return; // keeps the layout it had
         for (auto& entry : state.layouts)
@@ -345,7 +345,7 @@ namespace vkPost
                         continue;
                     auto view = viewImages.find(attachments->pAttachments[i]);
                     if (view != viewImages.end())
-                        use(commandBuffer, view->second, finalLayouts[i], stored[i]);
+                        use(commandBuffer, view->second, finalLayouts[i], stored[i] ? Use::Stored : Use::Discarded);
                 }
             }
             return;
@@ -354,7 +354,7 @@ namespace vkPost
         for (size_t i = 0; i < depthImages.size() && i < finalLayouts.size(); i++)
         {
             if (depthImages[i] != VK_NULL_HANDLE && finalLayouts[i] != VK_IMAGE_LAYOUT_UNDEFINED && imageInfo.count(depthImages[i]))
-                use(commandBuffer, depthImages[i], finalLayouts[i], stored[i]);
+                use(commandBuffer, depthImages[i], finalLayouts[i], stored[i] ? Use::Stored : Use::Discarded);
         }
     }
 
@@ -369,7 +369,12 @@ namespace vkPost
             return;
         // a render pass that only resumes one that was suspended isn't another use
         const bool resuming = info.flags & VK_RENDERING_RESUMING_BIT;
-        use(commandBuffer, view->second, depth->imageLayout, !resuming && depth->storeOp != VK_ATTACHMENT_STORE_OP_DONT_CARE);
+        use(commandBuffer,
+            view->second,
+            depth->imageLayout,
+            resuming                                             ? Use::None
+            : depth->storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE ? Use::Discarded
+                                                                 : Use::Stored);
     }
 
     void DepthTracker::barrier(VkCommandBuffer commandBuffer, VkImage image, VkImageAspectFlags aspects, VkImageLayout newLayout)
@@ -378,7 +383,7 @@ namespace vkPost
             return;
         std::lock_guard<std::mutex> lock(mutex);
         if (imageInfo.count(image))
-            use(commandBuffer, image, newLayout, false);
+            use(commandBuffer, image, newLayout, Use::None);
     }
 
     void DepthTracker::executeCommands(VkCommandBuffer commandBuffer, uint32_t count, const VkCommandBuffer* pSecondaries)
@@ -398,10 +403,10 @@ namespace vkPost
             auto secondary = commandStates.find(pSecondaries[i]);
             if (secondary == commandStates.end() || &secondary->second == primary)
                 continue;
-            for (VkImage image : secondary->second.uses)
-                primary->uses.push_back(image);
+            for (const auto& entry : secondary->second.uses)
+                primary->uses.push_back(entry);
             for (const auto& layout : secondary->second.layouts)
-                record(*primary, layout.first, layout.second, false);
+                record(*primary, layout.first, layout.second, Use::None);
         }
     }
 
@@ -418,11 +423,14 @@ namespace vkPost
             auto state = commandStates.find(pCommandBuffers[i]);
             if (state == commandStates.end())
                 continue;
-            for (VkImage image : state->second.uses)
+            for (const auto& [image, stored] : state->second.uses)
             {
                 auto it = imageInfo.find(image);
                 if (it != imageInfo.end())
+                {
                     it->second.uses++;
+                    it->second.storedUses += stored ? 1 : 0;
+                }
             }
             for (const auto& layout : state->second.layouts)
             {
@@ -440,12 +448,14 @@ namespace vkPost
         auto usable = [](const Image& image) { return image.layout != VK_IMAGE_LAYOUT_UNDEFINED && image.layout != VK_IMAGE_LAYOUT_PREINITIALIZED; };
         const double windowAspect = window.height ? double(window.width) / window.height : 0.0;
 
-        // the most used one of the window's size; if the game has none, the most used (then largest) of its aspect ratio
-        VkImage  best     = VK_NULL_HANDLE;
-        bool     bestSize = false;
-        uint64_t bestUses = 0;
-        uint64_t bestArea = 0;
-        uint64_t allUses  = 0;
+        // the most used one of the window's size; if the game has none, the most used (then largest) of its aspect ratio;
+        // one whose depth a render pass stored before one whose depth is always discarded (still there on most GPUs)
+        VkImage  best       = VK_NULL_HANDLE;
+        bool     bestSize   = false;
+        bool     bestStored = false;
+        uint64_t bestUses   = 0;
+        uint64_t bestArea   = 0;
+        uint64_t allUses    = 0;
         for (const auto& [handle, image] : imageInfo)
         {
             allUses += image.uses;
@@ -457,14 +467,17 @@ namespace vkPost
             if (!sameSize && !sameAspect)
                 continue;
             const uint64_t area   = uint64_t(image.extent.width) * image.extent.height;
-            const bool     better = best == VK_NULL_HANDLE || (sameSize && !bestSize)
-                                || (sameSize == bestSize && (image.uses > bestUses || (image.uses == bestUses && area > bestArea)));
+            const bool     stored = image.storedUses > 0;
+            const bool     better =
+                best == VK_NULL_HANDLE || (sameSize && !bestSize) || (sameSize == bestSize && stored && !bestStored)
+                || (sameSize == bestSize && stored == bestStored && (image.uses > bestUses || (image.uses == bestUses && area > bestArea)));
             if (better)
             {
-                best     = handle;
-                bestSize = sameSize;
-                bestUses = image.uses;
-                bestArea = area;
+                best       = handle;
+                bestSize   = sameSize;
+                bestStored = stored;
+                bestUses   = image.uses;
+                bestArea   = area;
             }
         }
 
@@ -512,7 +525,10 @@ namespace vkPost
             choice.uses   = chosen->second.uses;
         }
         for (auto& entry : imageInfo)
-            entry.second.uses = 0;
+        {
+            entry.second.uses       = 0;
+            entry.second.storedUses = 0;
+        }
         return choice;
     }
 

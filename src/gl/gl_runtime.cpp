@@ -333,8 +333,13 @@ void main()
                     }
                 }
             }
+            // upscaling and the frames presented in between are for Vulkan games only
+            static const std::vector<std::string> vulkanOnly = {"upscale", "renderScale", "upscaleSharpness", "frameGeneration", "bfi", "crtBeam"};
             for (auto& setting : generalSettings(config.get()))
-                result.push_back(std::move(setting));
+            {
+                if (std::find(vulkanOnly.begin(), vulkanOnly.end(), setting.key) == vulkanOnly.end())
+                    result.push_back(std::move(setting));
+            }
             return result;
         }
 

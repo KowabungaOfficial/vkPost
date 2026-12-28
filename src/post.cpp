@@ -5,6 +5,7 @@
 #include <map>
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 #include <iostream>
 #include <string>
 #include <memory>
@@ -94,6 +95,8 @@ namespace vkPost
     std::unordered_map<void*, std::shared_ptr<LogicalDevice>>             deviceMap;
     std::unordered_map<VkSwapchainKHR, std::shared_ptr<LogicalSwapchain>> swapchainMap;
     std::unordered_map<VkSurfaceKHR, wl_display*>                        waylandSurfaces; // for Wayland key input
+    std::unordered_set<void*>                                             zinkInstances;   // OpenGL on Vulkan (Mesa's Zink)
+    std::unordered_set<void*>                                             d3dInstances;    // DXVK and VKD3D-Proton
 
     std::mutex globalLock;
 
@@ -648,10 +651,12 @@ namespace vkPost
         bool              newUpscale  = false;
         if (upscaleMode != UpscaleMode::Off && !pLogicalSwapchain->upscaled)
         {
-            if (pLogicalSwapchain->upscaleError.empty())
-                newUpscale = true;
-            else
+            // (a size of the window's: nothing to upscale, nothing to ask for)
+            const VkExtent2D size = upscaleRenderSize(pConfig.get(), upscaleMode, pLogicalSwapchain->outputExtent);
+            if (!pLogicalSwapchain->upscaleError.empty())
                 pLogicalSwapchain->effectErrors.push_back(pLogicalSwapchain->upscaleError);
+            else if (size.width != pLogicalSwapchain->outputExtent.width || size.height != pLogicalSwapchain->outputExtent.height)
+                newUpscale = true;
         }
         else if (upscaleMode == UpscaleMode::Off && pLogicalSwapchain->upscaled)
         {
@@ -1032,8 +1037,17 @@ namespace vkPost
         {
             Logger::debug(std::string("vkCreateInstance: engine ") + engine);
         }
+        if (engine && (std::strcmp(engine, "DXVK") == 0 || std::strncmp(engine, "vkd3d", 5) == 0))
+        {
+            scoped_lock l(globalLock);
+            d3dInstances.insert(GetKey(*pInstance));
+        }
         if (engine && std::strcmp(engine, "mesa zink") == 0)
         {
+            {
+                scoped_lock l(globalLock);
+                zinkInstances.insert(GetKey(*pInstance));
+            }
             // OpenGL on Vulkan with Mesa's Zink. When vkPost's OpenGL library is in the process too (the vkpost launcher
             // loads it and enables this layer for every game), the effects have to be applied only once: here, to
             // Zink's swapchains, and not in the OpenGL contexts. The library leaves contexts on Zink alone once told.
@@ -1058,6 +1072,8 @@ namespace vkPost
         Logger::trace("vkDestroyInstance");
 
         // the key lives inside the instance object, read it before the instance is freed
+        zinkInstances.erase(GetKey(instance));
+        d3dInstances.erase(GetKey(instance));
         void*            key           = GetKey(instance);
         InstanceDispatch dispatchTable = instanceDispatchMap[key];
 
@@ -1458,7 +1474,11 @@ namespace vkPost
         {
             const VkExtent2D window = capabilities.currentExtent;
             const VkExtent2D asked  = pCreateInfo->imageExtent;
-            if (!haveCapabilities || window.width == 0xFFFFFFFF)
+            if (pLogicalDevice->instance != VK_NULL_HANDLE && zinkInstances.count(GetKey(pLogicalDevice->instance)))
+            {
+                upscaleError = "upscale: not for OpenGL games";
+            }
+            else if (!haveCapabilities || window.width == 0xFFFFFFFF)
             {
                 upscaleError = "upscale: the game chooses the size of its window (native Wayland), vkPost can't make it render smaller";
             }
@@ -1476,6 +1496,14 @@ namespace vkPost
                     modifiedCreateInfo.imageUsage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; // the last pass renders into it
                     Logger::info("upscale: the game renders at " + std::to_string(size.width) + "x" + std::to_string(size.height) + ", upscaled to "
                                  + std::to_string(window.width) + "x" + std::to_string(window.height));
+                    static bool hinted = false;
+                    if (!hinted && pLogicalDevice->instance != VK_NULL_HANDLE && d3dInstances.count(GetKey(pLogicalDevice->instance)))
+                    {
+                        hinted = true;
+                        Logger::warn("upscale: DXVK and VKD3D-Proton games render at the resolution set in the game and scale it to their "
+                                     "swapchain: set the game to fullscreen at " + std::to_string(size.width) + "x" + std::to_string(size.height)
+                                     + " (or renderResolution to the game's resolution), or it renders at full size anyway");
+                    }
                 }
                 else
                 {
@@ -2273,11 +2301,13 @@ namespace vkPost
                 if (pLogicalSwapchain && pLogicalSwapchain->recreateRequested)
                 {
                     // the first time with a message; games that only make a new swapchain later (some only on
-                    // VK_ERROR_OUT_OF_DATE_KHR, or after a while) are asked again every two seconds or so
+                    // VK_ERROR_OUT_OF_DATE_KHR, or after a while) are asked again every two seconds or so, and from the
+                    // third time with VK_ERROR_OUT_OF_DATE_KHR (games like vkcube only make a new one for
+                    // VK_SUBOPTIMAL_KHR when the window's size changed; the frame was shown all the same)
                     if (pLogicalSwapchain->recreatePresents == 0 && !pLogicalSwapchain->recreateMessage.empty())
                         notify(pLogicalSwapchain->recreateMessage);
                     if (pLogicalSwapchain->recreatePresents % 120 == 0)
-                        presented = VK_SUBOPTIMAL_KHR;
+                        presented = pLogicalSwapchain->recreatePresents >= 240 ? VK_ERROR_OUT_OF_DATE_KHR : VK_SUBOPTIMAL_KHR;
                     pLogicalSwapchain->recreatePresents++;
                 }
             }
@@ -2344,7 +2374,7 @@ namespace vkPost
             pLogicalDevice->depthImageView =
                 createImageViews(pLogicalDevice, choice.format, {choice.image}, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT)[0];
             Logger::info("depth buffer: " + std::to_string(choice.extent.width) + "x" + std::to_string(choice.extent.height) + " "
-                         + depthFormatName(choice.format) + ", stored by " + std::to_string(choice.uses)
+                         + depthFormatName(choice.format) + ", used by " + std::to_string(choice.uses)
                          + " render passes in the last frame, left in " + layoutName(choice.layout));
         }
         else
@@ -2785,9 +2815,12 @@ namespace vkPost
     // Upscaling: the game is told that the window is smaller (renderScale, renderResolution), so it renders at that size;
     // the swapchain gets the window's size (vkPost_CreateSwapchainKHR). Only where the window's size is fixed (X11,
     // XWayland), on native Wayland the game chooses it.
-    void scaleSurfaceCapabilities(VkSurfaceCapabilitiesKHR& capabilities)
+    void scaleSurfaceCapabilities(void* instanceKey, VkSurfaceCapabilitiesKHR& capabilities)
     {
-        scoped_lock       l(globalLock);
+        scoped_lock l(globalLock);
+        // not for OpenGL games on Zink: their picture has the size of the window
+        if (zinkInstances.count(instanceKey))
+            return;
         const UpscaleMode mode = configuredUpscale();
         if (mode == UpscaleMode::Off || capabilities.currentExtent.width == 0xFFFFFFFF || capabilities.currentExtent.width == 0
             || capabilities.currentExtent.height == 0)
@@ -2809,7 +2842,7 @@ namespace vkPost
         }
         VkResult result = dispatch.GetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, pSurfaceCapabilities);
         if (result == VK_SUCCESS)
-            scaleSurfaceCapabilities(*pSurfaceCapabilities);
+            scaleSurfaceCapabilities(GetKey(physicalDevice), *pSurfaceCapabilities);
         return result;
     }
 
@@ -2826,7 +2859,7 @@ namespace vkPost
             return VK_ERROR_EXTENSION_NOT_PRESENT;
         VkResult result = dispatch.GetPhysicalDeviceSurfaceCapabilities2KHR(physicalDevice, pSurfaceInfo, pSurfaceCapabilities);
         if (result == VK_SUCCESS)
-            scaleSurfaceCapabilities(pSurfaceCapabilities->surfaceCapabilities);
+            scaleSurfaceCapabilities(GetKey(physicalDevice), pSurfaceCapabilities->surfaceCapabilities);
         return result;
     }
 
