@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
 
 ### New
 - A settings menu in the game ([vkBasalt#163](https://github.com/DadSchoorse/vkBasalt/issues/163), [#241](https://github.com/DadSchoorse/vkBasalt/issues/241), [#98](https://github.com/DadSchoorse/vkBasalt/issues/98)), opened with `menuKey` (`End` by default), in Vulkan and OpenGL games. It lists the settings of the effects in use, the built-in effects' options and the uniforms of ReShade shaders with their labels, ranges, steps, choices and tooltips from the shader:
