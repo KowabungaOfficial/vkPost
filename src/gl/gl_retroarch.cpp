@@ -143,7 +143,7 @@ namespace vkPost::gl
         template<typename T>
         const void* wrap(T& real, const void* function, T wrapper)
         {
-            real = reinterpret_cast<T>(function);
+            real = reinterpret_cast<T>(const_cast<void*>(function));
             return function ? reinterpret_cast<const void*>(wrapper) : nullptr;
         }
 
