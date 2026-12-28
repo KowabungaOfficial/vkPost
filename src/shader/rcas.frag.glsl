@@ -32,6 +32,9 @@ layout(constant_id = 0) const float sharpness = 0.8;
 // less sharpening where a pixel differs from all of its neighbors (noise, film grain)
 layout(constant_id = 1) const bool  denoise = false;
 layout(constant_id = 2) const int   colorEncoding = 0;
+// the result stays within its neighbors' range (upscaling in HDR: no highlights brighter than the picture's, which the
+// steep top of the HDR10 signal would make much brighter)
+layout(constant_id = 3) const bool  keepRange = false;
 #include "hdr.h"
 
 layout(location = 0) in vec2 textureCoord;
@@ -97,5 +100,7 @@ void main()
     }
 
     vec3 result = (lobe * (b + d + h + f) + e) / (4.0 * lobe + 1.0);
+    if (keepRange)
+        result = clamp(result, min(mn4, e), max(mx4, e));
     fragColor = vec4(fromSignal(result), center.a);
 }

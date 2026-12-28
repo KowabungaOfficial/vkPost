@@ -112,6 +112,7 @@ namespace vkPost
                 rcas.addFloat(sharpness);
                 rcas.addBool(false);
                 rcas.addInt(encoding == 1 ? 1 : 0);
+                rcas.addBool(encoding != 0); // HDR: no highlights brighter than the picture's
                 passes.push_back(
                     std::make_shared<FragmentEffect>(pLogicalDevice, format, outputExtent, fullImages, outputImages, pConfig, rcas_frag, rcas));
             }
