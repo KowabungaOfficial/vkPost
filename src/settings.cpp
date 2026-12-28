@@ -99,6 +99,12 @@ namespace vkPost
                 {generalSettingsGroup, "fpsLimitMethod", T::Choice, 0, 0, 1, 1, {"late", "early"}},
                 {generalSettingsGroup, "maxFrameLatency", T::Int, 0, 0, 3, 1, {}},
                 {generalSettingsGroup, "depthCapture", T::Bool, 0, 0, 1, 1, {}},
+                {generalSettingsGroup, "upscale", T::Choice, 0, 0, 4, 1, {"off", "fsr", "sharp", "integer", "bilinear"}},
+                {generalSettingsGroup, "renderScale", T::Float, 0.75, 0.25, 1.0, 0.05, {}},
+                {generalSettingsGroup, "upscaleSharpness", T::Float, 0.8, 0.0, 1.0, 0.05, {}},
+                {generalSettingsGroup, "frameGeneration", T::Bool, 0, 0, 1, 1, {}},
+                {generalSettingsGroup, "bfi", T::Bool, 0, 0, 1, 1, {}},
+                {generalSettingsGroup, "crtBeam", T::Bool, 0, 0, 1, 1, {}},
             };
             return options;
         }
@@ -337,8 +343,10 @@ namespace vkPost
         for (const auto& option : generalOptions())
         {
             Setting setting = settingOf(config, generalSettingsGroup, option);
-            // nothing is rebuilt, but for depthCapture: the effects that read depth are built again with or without it
-            setting.live = std::string(option.key) != "depthCapture";
+            // nothing is rebuilt, but for these: the effects are built again (depthCapture: with or without the depth
+            // buffer), the others need a new swapchain, which the game is asked for
+            static const std::vector<std::string> rebuilt = {"depthCapture", "upscale", "renderScale", "upscaleSharpness", "frameGeneration", "bfi", "crtBeam"};
+            setting.live = std::find(rebuilt.begin(), rebuilt.end(), option.key) == rebuilt.end();
             settings.push_back(std::move(setting));
         }
         return settings;

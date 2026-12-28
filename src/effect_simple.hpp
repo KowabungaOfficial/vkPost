@@ -22,6 +22,9 @@ namespace vkPost
     public:
         SimpleEffect();
         void virtual applyEffect(uint32_t imageIndex, VkCommandBuffer commandBuffer) override;
+        // the input image of one swapchain image index into the output image of another (the CRT beam simulator's
+        // subframes, presented in images vkPost acquires itself)
+        void applyIndices(uint32_t inputIndex, uint32_t outputIndex, VkCommandBuffer commandBuffer);
         virtual ~SimpleEffect();
 
     protected:

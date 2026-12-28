@@ -17,7 +17,7 @@ Built in effects:
 - Film grain (`grain`) and vignette (`vignette`)
 - [HDR tone mapping](#hdr-tone-mapping) for HDR games (`hdrtonemap`): their highlights fitted to your screen, raised blacks fixed
 
-Plus a [frame rate limiter](#frame-rate-limit), a [low latency mode](#low-latency-mode), [controller buttons](#controller-buttons), [shader hot reload](#reshade-fx-shaders), HDR screenshots, [effects added, moved and removed in the game](#settings-menu), [the game's depth buffer for depth effects](#depth-buffer) and [effects for the whole desktop](#desktop-effects).
+Plus [upscaling with FSR](#upscaling) for any Vulkan game, [frame generation](#frame-generation), [black frame insertion and a CRT beam simulator](#black-frame-insertion-and-crt-beam-simulator) for high refresh rate screens, a [frame rate limiter](#frame-rate-limit), a [low latency mode](#low-latency-mode), [controller buttons](#controller-buttons), [shader hot reload](#reshade-fx-shaders), HDR screenshots, [effects added, moved and removed in the game](#settings-menu), [the game's depth buffer for depth effects](#depth-buffer) and [effects for the whole desktop](#desktop-effects).
 
 Plus [ReShade FX shaders](#reshade-fx-shaders), compiled with ReShade 6.9.1, and [RetroArch's slang shaders](#retroarch-shaders).
 
@@ -52,6 +52,9 @@ vkPost is a continuation of where vkBasalt left off.
 | The whole desktop | | **`vkpost desktop on`**: color, colorblind and vignette for everything on the screen (Hyprland, KDE Plasma, GNOME, X11 with picom) |
 | HDR games | | **`hdrtonemap`**: highlights rolled off to your screen's peak brightness, raised blacks made black, saturation and brightness |
 | Input lag | | **Low latency mode** (`maxFrameLatency`): the game waits for the GPU instead of queuing frames |
+| Upscaling | | **`upscale = fsr`** (FSR 1 with RCAS), `sharp` (sharp bilinear), `integer` and `bilinear`: the game renders at `renderScale` of the window and vkPost upscales it |
+| Frame generation | | **`frameGeneration = on`**: a frame between each two of the game's, from the motion vkPost estimates, for twice the frames on screen |
+| Motion clarity on high refresh rate screens | | **Black frame insertion** (`bfi = on`) and a **CRT beam simulator** (`crtBeam = on`): sharp motion like a CRT |
 | Controllers | | **Controller buttons** for every key action (`toggleButton = Back+RB`), and the settings menu with the D-pad |
 | Editing shaders | Restart the game | **Shader hot reload**: saving a shader or a file it includes rebuilds it in the game |
 | Screenshots of HDR games | | **HDR PNG** (16-bit PQ, BT.2020, as HDR viewers read it) next to an SDR PNG with the highlights rolled off |
@@ -340,7 +343,7 @@ vignette = /opt/reshade/shaders/Vignette.fx
 
 ### Settings Menu
 
-`menuKey` (`End` by default) opens a menu of the settings of the effects in use: the built-in effects' options, the uniforms of ReShade shaders with their names, ranges and steps from the shader (`ui_label`, `ui_min`, `ui_max`, `ui_step`, `ui_items`, `ui_tooltip`), and the parameters of [RetroArch presets](#retroarch-shaders). Under "vkPost" at the end are settings for every game, like the [frame rate limit](#frame-rate-limit) and the [depth buffer](#depth-buffer). Below them is the effect chain, where effects are added, moved and removed.
+`menuKey` (`End` by default) opens a menu of the settings of the effects in use: the built-in effects' options, the uniforms of ReShade shaders with their names, ranges and steps from the shader (`ui_label`, `ui_min`, `ui_max`, `ui_step`, `ui_items`, `ui_tooltip`), and the parameters of [RetroArch presets](#retroarch-shaders). Under "vkPost" at the end are settings for every game, like the [frame rate limit](#frame-rate-limit), the [depth buffer](#depth-buffer), [upscaling](#upscaling) and the [frames shown in between](#frame-generation). Below them is the effect chain, where effects are added, moved and removed.
 
 ![The settings menu with the built-in effects smaa, cas and color, casSharpness selected and a changed smaaDepthThreshold marked with a red star](misc/screenshots/menu-built-in-effects.png)
 
@@ -396,6 +399,25 @@ screenshotButton = Back+X
 `toggleButton`, `menuButton`, `screenshotButton`, `splitButton`, `presetButton`, `reloadButton` and `timingsButton`; all are off unless set. The names are those of an Xbox controller: `A`, `B`, `X`, `Y`, `LB`, `RB`, `LT`, `RT`, `Back`, `Start`, `Guide`, `LS` and `RS` (the sticks pressed), `DpadUp`, `DpadDown`, `DpadLeft`, `DpadRight`; PlayStation names work too (`Cross`, `Circle`, `Square`, `Triangle`, `L1`, `R1`, `L2`, `R2`, `Select`, `Options`, `PS`). While the settings menu is open, the D-pad selects and changes settings, `LB` and `RB` jump between effects, `Y` sets a setting back to its default and `Start` saves. The game gets the buttons too, so pick a combination the game doesn't use (Steam's `Guide` button opens Steam's overlay).
 
 vkPost reads the controllers' input devices (`/dev/input/event*`), which the user at the computer can read on most distributions; a controller can be plugged in while the game runs. With Steam Input the buttons work as they are on the controller. On the Steam Deck, the [Decky plugin](decky/README.md) and Steam's own button bindings (to the `vkpost` command) are alternatives.
+
+### Upscaling
+
+`upscale = fsr` makes Vulkan games render at a smaller size and upscales their picture to the window with AMD FidelityFX Super Resolution 1 (EASU, then the RCAS sharpening with `upscaleSharpness`, 0.0 to 1.0, default 0.8, 0 for none). The game is told that its window is `renderScale` times its size (0.25 to 1.0, default 0.75; FSR's "Quality" is 0.67, "Ultra Quality" 0.77), or `renderResolution = 1280x720`, so it renders fewer pixels and runs faster. The other upscalers are `sharp` (sharp bilinear: pixels stay sharp squares, only their edges are blended, for pixel art at any factor), `integer` (the largest whole factor that fits, centered with black borders, default `renderScale` 0.5) and `bilinear`. The effects run at the smaller size, before the upscaling; on-screen messages and screenshots are of the window's size. Turned on or off, or a new size: the game is asked to make its swapchain again.
+
+This works where the window has a fixed size that the game takes from Vulkan: X11 and XWayland, so most games under Proton and native games that run on XWayland. On native Wayland the game chooses the size of its window itself, there `upscale` says so and does nothing. DXVK and VKD3D-Proton games render at the resolution set in the game and stretch it to their swapchain: set the game to fullscreen at a lower resolution and `renderResolution` to the same size, and vkPost upscales it with FSR instead of the plain stretch. The log says what it did: `upscale: the game renders at 1280x720, upscaled to 1920x1080`.
+
+### Frame Generation
+
+`frameGeneration = on` shows a frame between each two of the game's: the motion of the picture is estimated from the frames (the block matching of vkPost's [TAA](#anti-aliasing)), and each pixel of the frame in between is taken half way along it from both frames. Where nothing matches (something appears or disappears) the newer frame is taken. A game at 60 frames per second then shows 120 on a 120 Hz screen. The frame in between is shown before the game's frame, so the game's frame comes half a frame later: frame generation adds a little latency, like every frame generation. It works best when the game runs at half the refresh rate (`fpsLimit = 60` on a 120 Hz screen) with vsync; without vsync vkPost shows the game's frame half a frame after the generated one. Fast motion (more than about 30 pixels per frame), transparency and things that move differently in front of each other can show artifacts. On-screen messages are only in the game's frames.
+
+### Black Frame Insertion And CRT Beam Simulator
+
+On a screen with a higher refresh rate than the game's frame rate, a frame that stays on the screen looks blurred while your eyes follow something that moves. Two ways show each frame for a shorter time, for the sharp motion of a CRT:
+
+* **`bfi = on`**: black frame insertion, `bfiFrames` black frames after each frame (1 to 3: 1 for 60 frames per second on 120 Hz, 3 on 240 Hz). The sharpest, but the picture is darker and can flicker.
+* **`crtBeam = on`**: a CRT beam simulator, each frame shown as `crtBeamFrames` subframes (2 to 8: the refresh rate divided by the frame rate) in which a band of rows moves down like the beam of a CRT and lights up the picture, which then fades. Dark pixels are lit in one subframe, bright ones in as many as they need, so the picture keeps its brightness and flickers less than with black frames. `crtBeamGamma` (default 2.2) is the screen's gamma.
+
+Both need the game to run at exactly the refresh rate divided by the number of frames shown per game frame, use `fpsLimit` (60 for 120 Hz with `bfiFrames = 1` or `crtBeamFrames = 2`). vkPost turns vsync on for them and presents the extra frames itself, in swapchain images it acquires (the swapchain gets as many more images). Only one of `frameGeneration`, `crtBeam` and `bfi` is used at a time. They work in Vulkan games; turned on or off, the game is asked to make its swapchain again.
 
 ### Depth Buffer
 

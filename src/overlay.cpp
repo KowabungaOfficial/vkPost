@@ -220,7 +220,7 @@ namespace vkPost
 
     void SwapchainOverlay::prepareText(uint32_t imageIndex, const OverlayFrame& frame, uint32_t scale)
     {
-        const VkExtent2D extent = pLogicalSwapchain->imageExtent;
+        const VkExtent2D extent = pLogicalSwapchain->outputExtent;
         const int32_t    margin = int32_t(12 * scale);
 
         std::string key = frame.message + '\x01' + frame.position + '\x01' + std::to_string(scale) + '\x01'
@@ -312,15 +312,18 @@ namespace vkPost
             return VK_NULL_HANDLE;
         }
 
-        const VkExtent2D extent    = pLogicalSwapchain->imageExtent;
-        VkImage          swapImage = pLogicalSwapchain->images[imageIndex];
-        VkImage          fakeImage = pLogicalSwapchain->fakeImages[imageIndex];
-        const uint32_t   scale     = frame.scale ? frame.scale : std::max(1u, (extent.height + 270) / 540);
+        // the swapchain's size, larger than the game's with upscaling
+        const VkExtent2D extent     = pLogicalSwapchain->outputExtent;
+        const VkExtent2D gameExtent = pLogicalSwapchain->imageExtent;
+        VkImage          swapImage  = pLogicalSwapchain->images[imageIndex];
+        VkImage          fakeImage  = pLogicalSwapchain->fakeImages[imageIndex];
+        const uint32_t   scale      = frame.scale ? frame.scale : std::max(1u, (extent.height + 270) / 540);
         // the screenshot's image: the swapchain image, or with Auto HDR the SDR one before its pass
         const VkImage shotImage =
             screenshot && frame.screenshotSource != VK_NULL_HANDLE && originalBytesPerPixel ? frame.screenshotSource : swapImage;
-        const uint32_t     shotBytes = shotImage == swapImage ? bytesPerPixel : originalBytesPerPixel;
-        const VkDeviceSize shotSize  = VkDeviceSize(extent.width) * extent.height * shotBytes;
+        const uint32_t     shotBytes  = shotImage == swapImage ? bytesPerPixel : originalBytesPerPixel;
+        const VkExtent2D   shotExtent = shotImage == swapImage ? extent : gameExtent;
+        const VkDeviceSize shotSize   = VkDeviceSize(shotExtent.width) * shotExtent.height * shotBytes;
 
         if (!frame.message.empty() || frame.split)
         {
@@ -357,7 +360,7 @@ namespace vkPost
             {
                 return VK_NULL_HANDLE;
             }
-            const VkDeviceSize originalSize = VkDeviceSize(extent.width) * extent.height * originalBytesPerPixel;
+            const VkDeviceSize originalSize = VkDeviceSize(gameExtent.width) * gameExtent.height * originalBytesPerPixel;
             if (frame.screenshotOriginal && originalBuffer.size < originalSize
                 && !createHostBuffer(originalSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, originalBuffer))
             {
@@ -390,13 +393,24 @@ namespace vkPost
             transition(pLogicalDevice, commandBuffer, fakeImage, fakeLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             transition(pLogicalDevice, commandBuffer, swapImage, swapLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             // with Auto HDR its pass drew the left part (the images have other formats)
-            if (splitX > 0 && !pLogicalSwapchain->autoHdr)
+            if (splitX > 0 && !pLogicalSwapchain->autoHdr && !pLogicalSwapchain->upscaled)
             {
                 VkImageCopy copy    = {};
                 copy.srcSubresource = subresource;
                 copy.dstSubresource = subresource;
                 copy.extent         = {splitX, extent.height, 1};
                 pLogicalDevice->vkd.CmdCopyImage(commandBuffer, fakeImage, fakeLayout, swapImage, swapLayout, 1, &copy);
+            }
+            else if (splitX > 0 && !pLogicalSwapchain->autoHdr)
+            {
+                // upscaled: the game's picture stretched to the window, plain bilinear (the original without the upscaler)
+                const uint32_t gameSplitX = std::max(1u, uint32_t(uint64_t(splitX) * gameExtent.width / extent.width));
+                VkImageBlit    blit       = {};
+                blit.srcSubresource       = subresource;
+                blit.dstSubresource       = subresource;
+                blit.srcOffsets[1]        = {int32_t(gameSplitX), int32_t(gameExtent.height), 1};
+                blit.dstOffsets[1]        = {int32_t(splitX), int32_t(extent.height), 1};
+                pLogicalDevice->vkd.CmdBlitImage(commandBuffer, fakeImage, fakeLayout, swapImage, swapLayout, 1, &blit, VK_FILTER_LINEAR);
             }
             if (dividerBuffer.buffer != VK_NULL_HANDLE && extent.width >= dividerWidth)
             {
@@ -418,7 +432,8 @@ namespace vkPost
         {
             VkBufferImageCopy copy = {};
             copy.imageSubresource  = subresource;
-            copy.imageExtent       = {extent.width, extent.height, 1};
+            copy.imageExtent       = {shotExtent.width, shotExtent.height, 1};
+            screenshotSize         = shotExtent;
 
             transition(pLogicalDevice, commandBuffer, shotImage, sourceLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             pLogicalDevice->vkd.CmdCopyImageToBuffer(commandBuffer, shotImage, sourceLayout, screenshotBuffer.buffer, 1, &copy);
@@ -429,6 +444,7 @@ namespace vkPost
             if (frame.screenshotOriginal)
             {
                 transition(pLogicalDevice, commandBuffer, fakeImage, fakeLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                copy.imageExtent = {gameExtent.width, gameExtent.height, 1};
                 pLogicalDevice->vkd.CmdCopyImageToBuffer(commandBuffer, fakeImage, fakeLayout, originalBuffer.buffer, 1, &copy);
                 originalPending = true;
             }
@@ -491,8 +507,8 @@ namespace vkPost
         {
             return false;
         }
-        const VkExtent2D   extent    = pLogicalSwapchain->imageExtent;
-        const VkDeviceSize imageSize = VkDeviceSize(extent.width) * extent.height * screenshotBytesPerPixel;
+        const VkExtent2D   extent    = pLogicalSwapchain->imageExtent; // the original's, the game's size
+        const VkDeviceSize imageSize = VkDeviceSize(screenshotSize.width) * screenshotSize.height * screenshotBytesPerPixel;
 
         auto read = [&](HostBuffer& buffer, std::vector<uint8_t>& out, VkDeviceSize size) {
             if (!buffer.coherent)

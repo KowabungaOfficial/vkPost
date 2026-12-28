@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include <optional>
+#include <thread>
 
 #include <dlfcn.h>
 
@@ -55,6 +56,8 @@
 #include "effect_color.hpp"
 #include "effect_grain.hpp"
 #include "effect_rcas.hpp"
+#include "effect_upscale.hpp"
+#include "presentation.hpp"
 #include "effect_vignette.hpp"
 #include "effect_simple.hpp"
 #include "effect_autohdr.hpp"
@@ -468,6 +471,20 @@ namespace vkPost
     // An effect that fails to load (missing shader, bad LUT, ...) is replaced by a copy so that the game keeps running.
     // the images effect i of a chain of effectCount reads and writes: the game's image first, the swapchain's last (or a
     // set of images that is copied to it without mutable format support), intermediate images between them
+    // the images the effects' result goes to: the swapchain's, or with the CRT beam simulator and frame generation the
+    // picture their passes read
+    const std::vector<VkImage>& chainTarget(LogicalSwapchain* pLogicalSwapchain)
+    {
+        return pLogicalSwapchain->presentSource.empty() ? pLogicalSwapchain->images : pLogicalSwapchain->presentSource;
+    }
+
+    // the last effect writes the swapchain image itself if it can (mutable format), unless Auto HDR's pass, the upscaling
+    // or the presentation's passes come after it
+    bool lastWritesSwapchain(const LogicalSwapchain* pLogicalSwapchain)
+    {
+        return pLogicalSwapchain->mutableFormat && !pLogicalSwapchain->autoHdr && !pLogicalSwapchain->upscaled && pLogicalSwapchain->presentSource.empty();
+    }
+
     void chainEffectImages(LogicalSwapchain* pLogicalSwapchain, size_t i, size_t effectCount, std::vector<VkImage>& inputImages, std::vector<VkImage>& outputImages)
     {
         const uint32_t imageCount = pLogicalSwapchain->imageCount;
@@ -476,16 +493,15 @@ namespace vkPost
                                         pLogicalSwapchain->intermediateImages.begin() + imageCount * (set + 1));
         };
         inputImages = i == 0 ? pLogicalSwapchain->fakeImages : imageSet(i - 1);
-        // the last effect writes the swapchain image itself if it can (mutable format), unless Auto HDR's pass comes after it
-        const bool lastWritesSwapchain = pLogicalSwapchain->mutableFormat && !pLogicalSwapchain->autoHdr;
-        outputImages                   = i == effectCount - 1 && lastWritesSwapchain ? pLogicalSwapchain->images : imageSet(i);
+        outputImages = i == effectCount - 1 && lastWritesSwapchain(pLogicalSwapchain) ? pLogicalSwapchain->images : imageSet(i);
     }
 
     // Auto HDR's last pass: the image after effectCount effects into the HDR swapchain image; expand false for the plain SDR
     // picture (effects off)
     // inputs: where to keep the SDR images the pass reads (screenshots of an Auto HDR swapchain are taken from them)
+    // toSwapchain: into the swapchain images (the picture without effects), else where the chain ends
     std::shared_ptr<Effect>
-    createAutoHdrPass(LogicalSwapchain* pLogicalSwapchain, size_t effectCount, bool expand, std::vector<VkImage>* inputs = nullptr)
+    createAutoHdrPass(LogicalSwapchain* pLogicalSwapchain, size_t effectCount, bool expand, std::vector<VkImage>* inputs = nullptr, bool toSwapchain = false)
     {
         std::vector<VkImage> processed = pLogicalSwapchain->fakeImages;
         if (effectCount > 0)
@@ -501,11 +517,47 @@ namespace vkPost
                                                     pLogicalSwapchain->imageExtent,
                                                     processed,
                                                     pLogicalSwapchain->fakeImages,
-                                                    pLogicalSwapchain->images,
+                                                    pLogicalSwapchain->upscaled ? pLogicalSwapchain->upscaleInputs
+                                                    : toSwapchain               ? pLogicalSwapchain->images
+                                                                                : chainTarget(pLogicalSwapchain),
                                                     autoHdrConstants(pConfig.get(), pLogicalSwapchain->autoHdr == 2 ? 1 : 2, expand));
         if (expand)
             pLogicalSwapchain->autoHdrPass = pass.get();
         return pass;
+    }
+
+    // upscale from the config (Off if unknown, its error recorded)
+    UpscaleMode configuredUpscale(std::vector<std::string>* errors = nullptr)
+    {
+        std::string       error;
+        const UpscaleMode mode = parseUpscaleMode(pConfig->getOption<std::string>("upscale", "off"), &error);
+        if (!error.empty() && errors)
+            errors->push_back(error);
+        return mode;
+    }
+
+    // the last pass of an upscaled swapchain: source (the game's size, the window's format) into the swapchain images;
+    // before: a pass that runs first (Auto HDR's)
+    std::shared_ptr<Effect> createUpscale(LogicalSwapchain*       pLogicalSwapchain,
+                                          UpscaleMode             mode,
+                                          std::vector<VkImage>    source,
+                                          std::shared_ptr<Effect> before      = nullptr,
+                                          bool                    toSwapchain = false)
+    {
+        // turned off: bilinear until the game makes its swapchain again
+        if (mode == UpscaleMode::Off)
+            mode = UpscaleMode::Bilinear;
+        return std::make_shared<UpscaleEffect>(pLogicalSwapchain->pLogicalDevice,
+                                               mode,
+                                               pLogicalSwapchain->outputFormat,
+                                               pLogicalSwapchain->imageExtent,
+                                               pLogicalSwapchain->outputExtent,
+                                               source,
+                                               toSwapchain ? pLogicalSwapchain->images : chainTarget(pLogicalSwapchain),
+                                               pLogicalSwapchain->swapchainCreateInfo,
+                                               pConfig.get(),
+                                               isFloatFormat(pLogicalSwapchain->outputFormat),
+                                               before);
     }
 
     // effect i of the chain; one that can't be created is a copy, and its error is recorded
@@ -589,8 +641,39 @@ namespace vkPost
         }
         // autohdr turned on (for a window that can show HDR) or off since the swapchain was made: the game is asked to make
         // it again (and asked again now and then, until it does)
-        const bool newSwapchain =
+        // the same for upscaling: the game must take the new size of the window that vkPost tells it
+        const UpscaleMode upscaleMode = configuredUpscale(&pLogicalSwapchain->effectErrors);
+        bool              newUpscale  = false;
+        if (upscaleMode != UpscaleMode::Off && !pLogicalSwapchain->upscaled)
+        {
+            if (pLogicalSwapchain->upscaleError.empty())
+                newUpscale = true;
+            else
+                pLogicalSwapchain->effectErrors.push_back(pLogicalSwapchain->upscaleError);
+        }
+        else if (upscaleMode == UpscaleMode::Off && pLogicalSwapchain->upscaled)
+        {
+            newUpscale = true;
+        }
+        else if (pLogicalSwapchain->upscaled)
+        {
+            const VkExtent2D size = upscaleRenderSize(pConfig.get(), upscaleMode, pLogicalSwapchain->outputExtent);
+            newUpscale = size.width != pLogicalSwapchain->imageExtent.width || size.height != pLogicalSwapchain->imageExtent.height;
+        }
+        // and for the frames presented in between (the image count and present mode change)
+        const PresentationMode configured      = configuredPresentation(pConfig.get(), &pLogicalSwapchain->effectErrors);
+        const bool             newPresentation = configured != pLogicalSwapchain->presentation;
+        const bool             newAutoHdr =
             (autoHdrListed && !pLogicalSwapchain->autoHdr && pLogicalSwapchain->hdrAvailable) || (!autoHdrListed && pLogicalSwapchain->autoHdr);
+        const bool newSwapchain = newAutoHdr || newUpscale || newPresentation;
+        if (newAutoHdr)
+            pLogicalSwapchain->recreateMessage = pLogicalSwapchain->autoHdr ? "autohdr off: the window goes back to SDR" : "autohdr: the window switches to HDR";
+        else if (newPresentation)
+            pLogicalSwapchain->recreateMessage = configured.kind == PresentationMode::None
+                                                     ? pLogicalSwapchain->presentation.name() + " off"
+                                                     : configured.name() + " (" + configured.rate() + "): a new swapchain for it";
+        else if (newUpscale)
+            pLogicalSwapchain->recreateMessage = upscaleMode == UpscaleMode::Off ? "upscale off" : "upscale: a new swapchain for the new size";
         if (newSwapchain != pLogicalSwapchain->recreateRequested)
         {
             pLogicalSwapchain->recreateRequested = newSwapchain;
@@ -599,11 +682,10 @@ namespace vkPost
 
         // images between effects; without mutable format support (or with Auto HDR's pass after them) the last effect can't
         // write the swapchain image directly and renders into one more set of images that is then copied (or converted)
-        const bool lastWritesSwapchain = pLogicalSwapchain->mutableFormat && !pLogicalSwapchain->autoHdr;
-        size_t     intermediateSets    = 0;
+        size_t intermediateSets = 0;
         if (effectCount > 0)
         {
-            intermediateSets = effectCount - 1 + (lastWritesSwapchain ? 0 : 1);
+            intermediateSets = effectCount - 1 + (lastWritesSwapchain(pLogicalSwapchain) ? 0 : 1);
         }
         pLogicalSwapchain->intermediateImages = createFakeSwapchainImages(pLogicalDevice,
                                                                           pLogicalSwapchain->swapchainCreateInfo,
@@ -630,13 +712,75 @@ namespace vkPost
             if (autoHdrListed)
                 pLogicalSwapchain->effectNames.push_back("autohdr");
         }
-        else if (effectCount == 0 || !pLogicalSwapchain->mutableFormat)
+
+        if (pLogicalSwapchain->upscaled)
+        {
+            // from the game's size to the window's, after the effects (and Auto HDR's pass)
+            std::vector<VkImage> source = pLogicalSwapchain->autoHdr ? pLogicalSwapchain->upscaleInputs
+                                          : effectCount == 0         ? pLogicalSwapchain->fakeImages
+                                                                     : imageSet(intermediateSets - 1);
+            pLogicalSwapchain->effects.push_back(createUpscale(pLogicalSwapchain, upscaleMode, source));
+        }
+        else if (!pLogicalSwapchain->autoHdr && (effectCount == 0 || !lastWritesSwapchain(pLogicalSwapchain)))
         {
             std::vector<VkImage> lastImages = effectCount == 0 ? pLogicalSwapchain->fakeImages : imageSet(intermediateSets - 1);
             pLogicalSwapchain->effects.push_back(std::make_shared<TransferEffect>(pLogicalDevice,
                                                                                   pLogicalSwapchain->format,
                                                                                   pLogicalSwapchain->imageExtent,
                                                                                   lastImages,
+                                                                                  chainTarget(pLogicalSwapchain),
+                                                                                  pConfig.get()));
+        }
+
+        // the presentation's own passes after the effects
+        const PresentationMode& presentation = pLogicalSwapchain->presentation;
+        if (presentation.kind == PresentationMode::CrtBeam)
+        {
+            // a pass per subframe: the first one into the game's swapchain image, the others into the ones vkPost acquires
+            const uint32_t subframes = presentation.extraFrames + 1;
+            const bool     hdr10     = pLogicalSwapchain->outputColorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT;
+            for (uint32_t k = 0; k < subframes; k++)
+            {
+                SpecConstants constants;
+                constants.addInt(int32_t(k));
+                constants.addInt(int32_t(subframes));
+                constants.addFloat(presentation.crtGamma);
+                constants.addInt(isFloatFormat(pLogicalSwapchain->outputFormat) ? 1 : 0); // scRGB
+                constants.addBool(hdr10);
+                pLogicalSwapchain->subframePasses.push_back(std::make_shared<FragmentEffect>(pLogicalDevice,
+                                                                                            pLogicalSwapchain->outputFormat,
+                                                                                            pLogicalSwapchain->outputExtent,
+                                                                                            pLogicalSwapchain->presentSource,
+                                                                                            pLogicalSwapchain->images,
+                                                                                            pConfig.get(),
+                                                                                            crtbeam_frag,
+                                                                                            constants));
+            }
+            pLogicalSwapchain->effects.push_back(pLogicalSwapchain->subframePasses[0]);
+        }
+        else if (presentation.kind == PresentationMode::FrameGeneration)
+        {
+            // the frame in between (shown first), then the frame itself into the swapchain image
+            try
+            {
+                pLogicalSwapchain->effects.push_back(std::make_shared<ReshadeEffect>(pLogicalDevice,
+                                                                                     pLogicalSwapchain->outputFormat,
+                                                                                     pLogicalSwapchain->outputExtent,
+                                                                                     pLogicalSwapchain->presentSource,
+                                                                                     pLogicalSwapchain->generatedImages,
+                                                                                     pConfig.get(),
+                                                                                     frameGenerationEffect,
+                                                                                     pLogicalSwapchain->outputColorSpace));
+            }
+            catch (const std::exception& e)
+            {
+                Logger::err(std::string("frame generation could not be set up: ") + e.what());
+                pLogicalSwapchain->effectErrors.push_back(std::string("frameGeneration: ") + e.what());
+            }
+            pLogicalSwapchain->effects.push_back(std::make_shared<TransferEffect>(pLogicalDevice,
+                                                                                  pLogicalSwapchain->outputFormat,
+                                                                                  pLogicalSwapchain->outputExtent,
+                                                                                  pLogicalSwapchain->presentSource,
                                                                                   pLogicalSwapchain->images,
                                                                                   pConfig.get()));
         }
@@ -1289,17 +1433,69 @@ namespace vkPost
         modifiedCreateInfo.imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
         // screenshots copy from the swapchain images, if the surface allows it
-        bool canReadBack = false;
+        bool                     canReadBack      = false;
+        bool                     haveCapabilities = false;
+        VkSurfaceCapabilitiesKHR capabilities     = {};
         if (pLogicalDevice->vki.GetPhysicalDeviceSurfaceCapabilitiesKHR)
         {
-            VkSurfaceCapabilitiesKHR capabilities = {};
-            if (pLogicalDevice->vki.GetPhysicalDeviceSurfaceCapabilitiesKHR(pLogicalDevice->physicalDevice, pCreateInfo->surface, &capabilities)
-                    == VK_SUCCESS
-                && (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
+            haveCapabilities = pLogicalDevice->vki.GetPhysicalDeviceSurfaceCapabilitiesKHR(pLogicalDevice->physicalDevice, pCreateInfo->surface, &capabilities)
+                               == VK_SUCCESS;
+            if (haveCapabilities && (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
             {
                 modifiedCreateInfo.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
                 canReadBack = true;
             }
+        }
+
+        // Upscaling: the game took the smaller size that vkPost told it (vkPost_GetPhysicalDeviceSurfaceCapabilitiesKHR),
+        // the swapchain gets the window's size and the last pass upscales into it
+        bool              upscaled = false;
+        std::string       upscaleError;
+        const UpscaleMode upscaleMode = configuredUpscale();
+        if (upscaleMode != UpscaleMode::Off)
+        {
+            const VkExtent2D window = capabilities.currentExtent;
+            const VkExtent2D asked  = pCreateInfo->imageExtent;
+            if (!haveCapabilities || window.width == 0xFFFFFFFF)
+            {
+                upscaleError = "upscale: the game chooses the size of its window (native Wayland), vkPost can't make it render smaller";
+            }
+            else
+            {
+                const VkExtent2D size = upscaleRenderSize(pConfig.get(), upscaleMode, window);
+                if (size.width == window.width && size.height == window.height)
+                {
+                    // renderScale 1.0: nothing to upscale
+                }
+                else if (asked.width == size.width && asked.height == size.height)
+                {
+                    upscaled                       = true;
+                    modifiedCreateInfo.imageExtent = window;
+                    modifiedCreateInfo.imageUsage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; // the last pass renders into it
+                    Logger::info("upscale: the game renders at " + std::to_string(size.width) + "x" + std::to_string(size.height) + ", upscaled to "
+                                 + std::to_string(window.width) + "x" + std::to_string(window.height));
+                }
+                else
+                {
+                    upscaleError = "upscale: the game didn't take the smaller size (it asked for " + std::to_string(asked.width) + "x"
+                                   + std::to_string(asked.height) + ", not " + std::to_string(size.width) + "x" + std::to_string(size.height) + ")";
+                }
+            }
+            if (!upscaleError.empty())
+                Logger::warn(upscaleError);
+        }
+
+        // frames presented in between: an image more for each that vkPost holds while the game holds its own, and vsync for
+        // black frames and the CRT beam simulator (each subframe for one refresh)
+        const PresentationMode presentation = configuredPresentation(pConfig.get());
+        if (presentation.kind != PresentationMode::None)
+        {
+            modifiedCreateInfo.minImageCount += presentation.extraFrames;
+            if (haveCapabilities && capabilities.maxImageCount > 0)
+                modifiedCreateInfo.minImageCount = std::min(modifiedCreateInfo.minImageCount, capabilities.maxImageCount);
+            if (presentation.kind != PresentationMode::FrameGeneration)
+                modifiedCreateInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+            Logger::info(presentation.name() + " (" + presentation.rate() + " the game's frames)");
         }
 
         Logger::debug("format " + std::to_string(modifiedCreateInfo.imageFormat));
@@ -1373,7 +1569,12 @@ namespace vkPost
         pLogicalSwapchain->swapchainCreateInfo.pQueueFamilyIndices =
             pLogicalSwapchain->queueFamilyIndices.empty() ? nullptr : pLogicalSwapchain->queueFamilyIndices.data();
         pLogicalSwapchain->swapchainCreateInfo.queueFamilyIndexCount = pLogicalSwapchain->queueFamilyIndices.size();
-        pLogicalSwapchain->imageExtent                               = modifiedCreateInfo.imageExtent;
+        pLogicalSwapchain->imageExtent                               = pCreateInfo->imageExtent;
+        pLogicalSwapchain->outputExtent                              = modifiedCreateInfo.imageExtent;
+        pLogicalSwapchain->upscaled                                  = upscaled;
+        pLogicalSwapchain->upscaleError                              = upscaleError;
+        pLogicalSwapchain->presentation                              = presentation;
+        pLogicalSwapchain->presentMode                               = modifiedCreateInfo.presentMode;
         pLogicalSwapchain->format                                    = pCreateInfo->imageFormat;
         pLogicalSwapchain->autoHdr                                   = autoHdr;
         pLogicalSwapchain->hdrAvailable                              = hdrAvailable != 0;
@@ -1427,11 +1628,53 @@ namespace vkPost
         pLogicalSwapchain->fenceSubmitted = std::vector<bool>(pLogicalSwapchain->imageCount, false);
         Logger::debug("created semaphores and fences");
 
+        // with Auto HDR and upscaling: the images Auto HDR's pass writes at the game's size, in the window's format
+        if (pLogicalSwapchain->upscaled && pLogicalSwapchain->autoHdr)
+        {
+            VkSwapchainCreateInfoKHR info        = pLogicalSwapchain->swapchainCreateInfo;
+            info.imageFormat                     = pLogicalSwapchain->outputFormat;
+            info.imageUsage                      = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+            pLogicalSwapchain->upscaleInputs     = createFakeSwapchainImages(pLogicalDevice, info, pLogicalSwapchain->imageCount, pLogicalSwapchain->upscaleInputMemory);
+        }
+
+        // the frames presented in between: the picture their passes read, frame generation's frames, the command buffers
+        const PresentationMode& presentation = pLogicalSwapchain->presentation;
+        if (presentation.kind == PresentationMode::CrtBeam || presentation.kind == PresentationMode::FrameGeneration)
+        {
+            VkSwapchainCreateInfoKHR info     = pLogicalSwapchain->swapchainCreateInfo;
+            info.imageFormat                  = pLogicalSwapchain->outputFormat;
+            info.imageExtent                  = pLogicalSwapchain->outputExtent;
+            info.imageUsage                   = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            pLogicalSwapchain->presentSource  = createFakeSwapchainImages(pLogicalDevice, info, pLogicalSwapchain->imageCount, pLogicalSwapchain->presentSourceMemory);
+            if (presentation.kind == PresentationMode::FrameGeneration)
+                pLogicalSwapchain->generatedImages = createFakeSwapchainImages(pLogicalDevice, info, pLogicalSwapchain->imageCount, pLogicalSwapchain->generatedMemory);
+        }
+        if (presentation.kind != PresentationMode::None)
+        {
+            const uint32_t slots = presentation.extraFrames * 3;
+            std::vector<VkCommandBuffer> commandBuffers = allocateCommandBuffer(pLogicalDevice, slots);
+            for (uint32_t i = 0; i < slots; i++)
+            {
+                LogicalSwapchain::ExtraSlot slot;
+                slot.commandBuffer          = commandBuffers[i];
+                VkFenceCreateInfo fenceInfo = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT};
+                pLogicalDevice->vkd.CreateFence(pLogicalDevice->device, &fenceInfo, nullptr, &slot.fence);
+                VkSemaphoreCreateInfo semaphoreInfo = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+                pLogicalDevice->vkd.CreateSemaphore(pLogicalDevice->device, &semaphoreInfo, nullptr, &slot.acquired);
+                pLogicalSwapchain->extraSlots.push_back(slot);
+            }
+        }
+
         buildEffectChain(pLogicalSwapchain);
 
         // used while effects are toggled off: a copy, or with Auto HDR the game's SDR picture in the HDR swapchain
-        if (pLogicalSwapchain->autoHdr)
-            pLogicalSwapchain->defaultTransfer = createAutoHdrPass(pLogicalSwapchain, 0, false);
+        if (pLogicalSwapchain->upscaled)
+            pLogicalSwapchain->defaultTransfer =
+                pLogicalSwapchain->autoHdr
+                    ? createUpscale(pLogicalSwapchain, configuredUpscale(), pLogicalSwapchain->upscaleInputs, createAutoHdrPass(pLogicalSwapchain, 0, false), true)
+                    : createUpscale(pLogicalSwapchain, configuredUpscale(), pLogicalSwapchain->fakeImages, nullptr, true);
+        else if (pLogicalSwapchain->autoHdr)
+            pLogicalSwapchain->defaultTransfer = createAutoHdrPass(pLogicalSwapchain, 0, false, nullptr, true);
         else
             pLogicalSwapchain->defaultTransfer = std::make_shared<TransferEffect>(pLogicalDevice,
                                                                                   pLogicalSwapchain->format,
@@ -1525,6 +1768,154 @@ namespace vkPost
         }
 
         control.reportScreenshots();
+    }
+
+    // The commands of extra frame e (0 is the first after or before the game's frame) of the game's frame in image
+    // gameIndex, into the swapchain image index that vkPost acquired for it. With globalLock.
+    void recordExtraFrame(LogicalSwapchain* pLogicalSwapchain, VkCommandBuffer commandBuffer, uint32_t gameIndex, uint32_t index, uint32_t e)
+    {
+        LogicalDevice* pLogicalDevice = pLogicalSwapchain->pLogicalDevice;
+        VkCommandBufferBeginInfo beginInfo = {};
+        beginInfo.sType                    = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        beginInfo.flags                    = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        VkResult result                    = pLogicalDevice->vkd.BeginCommandBuffer(commandBuffer, &beginInfo);
+        ASSERT_VULKAN(result);
+
+        // after the frame's own commands (the effects wrote what this reads)
+        VkMemoryBarrier memoryBarrier = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        memoryBarrier.srcAccessMask   = VK_ACCESS_MEMORY_WRITE_BIT;
+        memoryBarrier.dstAccessMask   = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        pLogicalDevice->vkd.CmdPipelineBarrier(
+            commandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &memoryBarrier, 0, nullptr, 0, nullptr);
+
+        auto transition = [&](VkImage image, VkImageLayout from, VkImageLayout to) {
+            VkImageMemoryBarrier barrier        = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            barrier.srcAccessMask               = VK_ACCESS_MEMORY_WRITE_BIT;
+            barrier.dstAccessMask               = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+            barrier.oldLayout                   = from;
+            barrier.newLayout                   = to;
+            barrier.srcQueueFamilyIndex         = VK_QUEUE_FAMILY_IGNORED;
+            barrier.dstQueueFamilyIndex         = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image                       = image;
+            barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            barrier.subresourceRange.levelCount = 1;
+            barrier.subresourceRange.layerCount = 1;
+            pLogicalDevice->vkd.CmdPipelineBarrier(
+                commandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+        };
+
+        VkImage                 target = pLogicalSwapchain->images[index];
+        VkImageSubresourceRange range  = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        switch (pLogicalSwapchain->presentation.kind)
+        {
+            case PresentationMode::BlackFrames:
+            {
+                transition(target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                VkClearColorValue black = {{0.0f, 0.0f, 0.0f, 1.0f}};
+                pLogicalDevice->vkd.CmdClearColorImage(commandBuffer, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+                transition(target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+                break;
+            }
+            case PresentationMode::CrtBeam:
+            {
+                if (e + 1 < pLogicalSwapchain->subframePasses.size())
+                    pLogicalSwapchain->subframePasses[e + 1]->applyIndices(gameIndex, index, commandBuffer);
+                break;
+            }
+            case PresentationMode::FrameGeneration:
+            {
+                VkImage generated = pLogicalSwapchain->generatedImages[gameIndex];
+                transition(generated, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                transition(target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                VkImageCopy copy    = {};
+                copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                copy.extent         = {pLogicalSwapchain->outputExtent.width, pLogicalSwapchain->outputExtent.height, 1};
+                pLogicalDevice->vkd.CmdCopyImage(
+                    commandBuffer, generated, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+                transition(generated, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+                transition(target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+                break;
+            }
+            default: break;
+        }
+        result = pLogicalDevice->vkd.EndCommandBuffer(commandBuffer);
+        ASSERT_VULKAN(result);
+    }
+
+    // Presents count frames of vkPost's own (black frames, CRT subframes, the generated frame) of the game's frame in
+    // gameIndex, each in a swapchain image vkPost acquires, in the game's call of vkQueuePresentKHR (the swapchain is
+    // the game's to use there) and without globalLock but to record them. Returns the worst result.
+    VkResult presentExtraFrames(LogicalDevice* pLogicalDevice, VkQueue queue, VkSwapchainKHR swapchain, uint32_t gameIndex, uint32_t count)
+    {
+        const uint64_t second = 1000000000ull;
+        VkResult       worst  = VK_SUCCESS;
+        for (uint32_t e = 0; e < count; e++)
+        {
+            LogicalSwapchain::ExtraSlot slot;
+            size_t                      slotIndex = 0;
+            {
+                std::lock_guard<std::mutex> l(globalLock);
+                LogicalSwapchain*           pLogicalSwapchain = findSwapchain(swapchain);
+                if (!pLogicalSwapchain || pLogicalSwapchain->extraSlots.empty())
+                    return worst;
+                slotIndex = pLogicalSwapchain->nextExtraSlot++ % pLogicalSwapchain->extraSlots.size();
+                slot      = pLogicalSwapchain->extraSlots[slotIndex];
+            }
+            // the slot's last frame is done (its command buffer and semaphore are free)
+            if (pLogicalDevice->vkd.WaitForFences(pLogicalDevice->device, 1, &slot.fence, VK_TRUE, second) != VK_SUCCESS)
+                return worst;
+            uint32_t index    = 0;
+            VkResult acquired = pLogicalDevice->vkd.AcquireNextImageKHR(pLogicalDevice->device, swapchain, second, slot.acquired, VK_NULL_HANDLE, &index);
+            if (acquired == VK_TIMEOUT || acquired == VK_NOT_READY)
+            {
+                Logger::debug("no swapchain image for an extra frame");
+                return worst;
+            }
+            if (acquired < 0)
+                return acquired == VK_ERROR_OUT_OF_DATE_KHR ? VK_SUBOPTIMAL_KHR : acquired;
+            if (acquired == VK_SUBOPTIMAL_KHR)
+                worst = VK_SUBOPTIMAL_KHR;
+
+            VkSemaphore presentSemaphore = VK_NULL_HANDLE;
+            {
+                std::lock_guard<std::mutex> l(globalLock);
+                LogicalSwapchain*           pLogicalSwapchain = findSwapchain(swapchain);
+                if (!pLogicalSwapchain || index >= pLogicalSwapchain->imageCount || slotIndex >= pLogicalSwapchain->extraSlots.size())
+                    return worst;
+                pLogicalDevice->vkd.ResetFences(pLogicalDevice->device, 1, &slot.fence);
+                // our command pool can't reset single command buffers: a new one (the old one's submission is done)
+                pLogicalDevice->vkd.FreeCommandBuffers(pLogicalDevice->device, pLogicalDevice->commandPool, 1, &slot.commandBuffer);
+                slot.commandBuffer                                             = allocateCommandBuffer(pLogicalDevice, 1)[0];
+                pLogicalSwapchain->extraSlots[slotIndex].commandBuffer = slot.commandBuffer;
+                recordExtraFrame(pLogicalSwapchain, slot.commandBuffer, gameIndex, index, e);
+                presentSemaphore                     = pLogicalSwapchain->semaphores[index];
+                VkPipelineStageFlags waitStage       = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+                VkSubmitInfo         submitInfo      = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+                submitInfo.waitSemaphoreCount        = 1;
+                submitInfo.pWaitSemaphores           = &slot.acquired;
+                submitInfo.pWaitDstStageMask         = &waitStage;
+                submitInfo.commandBufferCount        = 1;
+                submitInfo.pCommandBuffers           = &slot.commandBuffer;
+                submitInfo.signalSemaphoreCount      = 1;
+                submitInfo.pSignalSemaphores         = &presentSemaphore;
+                VkResult submitted                   = pLogicalDevice->vkd.QueueSubmit(queue, 1, &submitInfo, slot.fence);
+                if (submitted != VK_SUCCESS)
+                    return submitted;
+            }
+            VkPresentInfoKHR presentInfo   = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+            presentInfo.waitSemaphoreCount = 1;
+            presentInfo.pWaitSemaphores    = &presentSemaphore;
+            presentInfo.swapchainCount     = 1;
+            presentInfo.pSwapchains        = &swapchain;
+            presentInfo.pImageIndices      = &index;
+            VkResult presented             = pLogicalDevice->vkd.QueuePresentKHR(queue, &presentInfo);
+            if (presented < 0)
+                return presented == VK_ERROR_OUT_OF_DATE_KHR ? VK_SUBOPTIMAL_KHR : presented;
+            if (presented == VK_SUBOPTIMAL_KHR)
+                worst = VK_SUBOPTIMAL_KHR;
+        }
+        return worst;
     }
 
     // depthCapture, see below
@@ -1764,7 +2155,8 @@ namespace vkPost
             if (vr == VK_SUCCESS && screenshotSwapchain->overlay->readScreenshot(processed, control.screenshotOriginal ? &original : nullptr))
             {
                 // the screenshot is of the swapchain image, the original of the game's (another format with Auto HDR)
-                const VkExtent2D  extent     = screenshotSwapchain->imageExtent;
+                const VkExtent2D  extent     = screenshotSwapchain->overlay->screenshotExtent();
+                const VkExtent2D  gameSize   = screenshotSwapchain->imageExtent;
                 const std::string base       = makeScreenshotPath(control.screenshotDir, pConfig->getAppName(), "");
                 // with Auto HDR, the SDR picture before its pass (in the game's format), if it could be read
                 const bool gameFormat = screenshotSwapchain->overlay->screenshotIsGameFormat();
@@ -1779,8 +2171,8 @@ namespace vkPost
                 {
                     std::string originalPath = base.substr(0, base.size() - 4) + "_original.png";
                     ScreenshotWriter::queue(std::move(original),
-                                            extent.width,
-                                            extent.height,
+                                            gameSize.width,
+                                            gameSize.height,
                                             screenshotSwapchain->format,
                                             screenshotSwapchain->swapchainCreateInfo.imageColorSpace,
                                             originalPath,
@@ -1813,6 +2205,33 @@ namespace vkPost
                 latencyFence = first->fences[first->latencyImages.front()];
         }
 
+        // the frames vkPost presents between the game's: one swapchain in the present, effects on, and our commands may run
+        // on the present queue
+        VkSwapchainKHR   extraSwapchain = VK_NULL_HANDLE;
+        PresentationMode extraMode;
+        uint32_t         gameIndex  = 0;
+        uint64_t         halfFrame  = 0; // frame generation without vsync: the time between its frame and the game's
+        // (frame generation: not on the frame of a screenshot, which is shown without a frame before it)
+        if (logicalSwapchains.size() == 1 && pPresentInfo->swapchainCount == 1 && control.effectsActive()
+            && logicalSwapchains[0]->presentation.kind != PresentationMode::None && submitQueue == queue
+            && !(screenshotSwapchain && logicalSwapchains[0]->presentation.kind == PresentationMode::FrameGeneration))
+        {
+            LogicalSwapchain* pLogicalSwapchain = logicalSwapchains[0];
+            extraSwapchain                      = pPresentInfo->pSwapchains[0];
+            extraMode                           = pLogicalSwapchain->presentation;
+            gameIndex                           = imageIndices[0];
+            const uint64_t now                  = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            if (pLogicalSwapchain->lastPresentNs)
+            {
+                const double interval      = double(now - pLogicalSwapchain->lastPresentNs);
+                pLogicalSwapchain->frameNs = pLogicalSwapchain->frameNs > 0.0 ? 0.9 * pLogicalSwapchain->frameNs + 0.1 * interval : interval;
+            }
+            pLogicalSwapchain->lastPresentNs = now;
+            const bool vsync = pLogicalSwapchain->presentMode == VK_PRESENT_MODE_FIFO_KHR || pLogicalSwapchain->presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+            if (extraMode.kind == PresentationMode::FrameGeneration && !vsync)
+                halfFrame = uint64_t(std::min(pLogicalSwapchain->frameNs * 0.5, 50e6));
+        }
+
         // vkQueuePresentKHR can block for a long time with vsync, don't keep other threads waiting meanwhile
         lock.unlock();
 
@@ -1822,7 +2241,20 @@ namespace vkPost
         const uint64_t window = pPresentInfo->swapchainCount ? uint64_t(pPresentInfo->pSwapchains[0]) : 0;
         if (!early)
             control.limiter.wait(window);
+        // frame generation: its frame first, the game's half a frame later (with vsync, the next refresh)
+        VkResult extraResult = VK_SUCCESS;
+        if (extraSwapchain != VK_NULL_HANDLE && extraMode.kind == PresentationMode::FrameGeneration)
+        {
+            extraResult = presentExtraFrames(pLogicalDevice, queue, extraSwapchain, gameIndex, extraMode.extraFrames);
+            if (halfFrame)
+                std::this_thread::sleep_for(std::chrono::nanoseconds(halfFrame));
+        }
         VkResult presented = pLogicalDevice->vkd.QueuePresentKHR(queue, &presentInfo);
+        // black frames and CRT subframes after the game's frame
+        if (extraSwapchain != VK_NULL_HANDLE && extraMode.kind != PresentationMode::FrameGeneration && presented >= 0)
+            extraResult = presentExtraFrames(pLogicalDevice, queue, extraSwapchain, gameIndex, extraMode.extraFrames);
+        if (presented == VK_SUCCESS && extraResult != VK_SUCCESS)
+            presented = extraResult;
         if (latencyFence != VK_NULL_HANDLE)
             pLogicalDevice->vkd.WaitForFences(pLogicalDevice->device, 1, &latencyFence, VK_TRUE, 1000000000);
         if (early)
@@ -1840,8 +2272,8 @@ namespace vkPost
                 {
                     // the first time with a message; games that only make a new swapchain later (some only on
                     // VK_ERROR_OUT_OF_DATE_KHR, or after a while) are asked again every two seconds or so
-                    if (pLogicalSwapchain->recreatePresents == 0)
-                        notify(pLogicalSwapchain->autoHdr ? "autohdr off: the window goes back to SDR" : "autohdr: the window switches to HDR");
+                    if (pLogicalSwapchain->recreatePresents == 0 && !pLogicalSwapchain->recreateMessage.empty())
+                        notify(pLogicalSwapchain->recreateMessage);
                     if (pLogicalSwapchain->recreatePresents % 120 == 0)
                         presented = VK_SUBOPTIMAL_KHR;
                     pLogicalSwapchain->recreatePresents++;
@@ -1953,6 +2385,11 @@ namespace vkPost
         const std::pair<VkImage, VkImageLayout> state = {pLogicalDevice->depthImage, pLogicalDevice->depthLayout};
         if (pLogicalSwapchain->depthRecorded[index] != state)
         {
+            // recorded again: new ones (our command pool can't reset single command buffers), the old ones are done
+            pLogicalDevice->vkd.FreeCommandBuffers(pLogicalDevice->device, pLogicalDevice->commandPool, 2, &pLogicalSwapchain->depthCommandBuffers[2 * index]);
+            std::vector<VkCommandBuffer> fresh               = allocateCommandBuffer(pLogicalDevice, 2);
+            pLogicalSwapchain->depthCommandBuffers[2 * index]     = before = fresh[0];
+            pLogicalSwapchain->depthCommandBuffers[2 * index + 1] = after  = fresh[1];
             recordDepthBarrier(pLogicalDevice, before, pLogicalDevice->depthImage, pLogicalDevice->depthFormat, pLogicalDevice->depthLayout, true);
             recordDepthBarrier(pLogicalDevice, after, pLogicalDevice->depthImage, pLogicalDevice->depthFormat, pLogicalDevice->depthLayout, false);
             pLogicalSwapchain->depthRecorded[index] = state;
@@ -2343,6 +2780,54 @@ namespace vkPost
         return pLogicalDevice->vkd.QueueSubmit2KHR(queue, submitCount, pSubmits, fence);
     }
 
+    // Upscaling: the game is told that the window is smaller (renderScale, renderResolution), so it renders at that size;
+    // the swapchain gets the window's size (vkPost_CreateSwapchainKHR). Only where the window's size is fixed (X11,
+    // XWayland), on native Wayland the game chooses it.
+    void scaleSurfaceCapabilities(VkSurfaceCapabilitiesKHR& capabilities)
+    {
+        scoped_lock       l(globalLock);
+        const UpscaleMode mode = configuredUpscale();
+        if (mode == UpscaleMode::Off || capabilities.currentExtent.width == 0xFFFFFFFF || capabilities.currentExtent.width == 0
+            || capabilities.currentExtent.height == 0)
+            return;
+        const VkExtent2D size       = upscaleRenderSize(pConfig.get(), mode, capabilities.currentExtent);
+        capabilities.currentExtent  = size;
+        capabilities.minImageExtent = size;
+        capabilities.maxImageExtent = size;
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_GetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice          physicalDevice,
+                                                                                VkSurfaceKHR              surface,
+                                                                                VkSurfaceCapabilitiesKHR* pSurfaceCapabilities)
+    {
+        InstanceDispatch dispatch;
+        {
+            scoped_lock l(globalLock);
+            dispatch = instanceDispatchMap[GetKey(physicalDevice)];
+        }
+        VkResult result = dispatch.GetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, pSurfaceCapabilities);
+        if (result == VK_SUCCESS)
+            scaleSurfaceCapabilities(*pSurfaceCapabilities);
+        return result;
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_GetPhysicalDeviceSurfaceCapabilities2KHR(VkPhysicalDevice                       physicalDevice,
+                                                                                 const VkPhysicalDeviceSurfaceInfo2KHR* pSurfaceInfo,
+                                                                                 VkSurfaceCapabilities2KHR*             pSurfaceCapabilities)
+    {
+        InstanceDispatch dispatch;
+        {
+            scoped_lock l(globalLock);
+            dispatch = instanceDispatchMap[GetKey(physicalDevice)];
+        }
+        if (!dispatch.GetPhysicalDeviceSurfaceCapabilities2KHR)
+            return VK_ERROR_EXTENSION_NOT_PRESENT;
+        VkResult result = dispatch.GetPhysicalDeviceSurfaceCapabilities2KHR(physicalDevice, pSurfaceInfo, pSurfaceCapabilities);
+        if (result == VK_SUCCESS)
+            scaleSurfaceCapabilities(pSurfaceCapabilities->surfaceCapabilities);
+        return result;
+    }
+
     VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateWaylandSurfaceKHR(VkInstance                           instance,
                                                                   const VkWaylandSurfaceCreateInfoKHR* pCreateInfo,
                                                                   const VkAllocationCallbacks*         pAllocator,
@@ -2534,6 +3019,8 @@ extern "C"
     GETPROCADDR(CreateWaylandSurfaceKHR); \
     GETPROCADDR(DestroySurfaceKHR); \
     GETPROCADDR(CreateSwapchainKHR); \
+    GETPROCADDR(GetPhysicalDeviceSurfaceCapabilitiesKHR); \
+    GETPROCADDR(GetPhysicalDeviceSurfaceCapabilities2KHR); \
     GETPROCADDR(GetSwapchainImagesKHR); \
     GETPROCADDR(QueuePresentKHR); \
     GETPROCADDR(DestroySwapchainKHR); \

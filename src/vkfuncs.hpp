@@ -11,11 +11,13 @@
     FORVKFUNC(GetPhysicalDeviceQueueFamilyProperties) \
     FORVKFUNC(GetPhysicalDeviceProperties) \
     FORVKFUNC(GetPhysicalDeviceSurfaceCapabilitiesKHR) \
+    FORVKFUNC(GetPhysicalDeviceSurfaceCapabilities2KHR) \
     FORVKFUNC(GetPhysicalDeviceSurfaceFormatsKHR)
 
 #define VK_DEVICE_FUNCS \
     FORVKFUNC(AllocateCommandBuffers) \
     FORVKFUNC(AllocateDescriptorSets) \
+    FORVKFUNC(AcquireNextImageKHR) \
     FORVKFUNC(AllocateMemory) \
     FORVKFUNC(BeginCommandBuffer) \
     FORVKFUNC(BindBufferMemory) \

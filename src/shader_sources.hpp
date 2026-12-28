@@ -21,6 +21,18 @@ namespace vkPost
 #include "colorblind.frag.h"
     };
 
+    const std::vector<uint32_t> easu_frag = {
+#include "easu.frag.h"
+    };
+
+    const std::vector<uint32_t> crtbeam_frag = {
+#include "crtbeam.frag.h"
+    };
+
+    const std::vector<uint32_t> upscale_frag = {
+#include "upscale.frag.h"
+    };
+
     const std::vector<uint32_t> hdrtonemap_frag = {
 #include "hdrtonemap.frag.h"
     };

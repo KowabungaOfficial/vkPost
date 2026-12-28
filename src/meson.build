@@ -3,7 +3,7 @@ subdir('reshade')
 
 # the built-in effects written as ReShade FX shaders (see shader/fx/embed_fx.py)
 builtin_fx = custom_target('builtin_fx',
-    input: files('shader/fx/TAA.fx', 'shader/fx/CMAA2.fx'),
+    input: files('shader/fx/TAA.fx', 'shader/fx/CMAA2.fx', 'shader/fx/FrameGen.fx'),
     output: 'builtin_fx.hpp',
     command: [find_program('python3'), files('shader/fx/embed_fx.py'), '@OUTPUT@', '@INPUT@'])
 
@@ -30,6 +30,7 @@ vkPost_src = [
     'effect_simple.cpp',
     'effect_smaa.cpp',
     'effect_transfer.cpp',
+    'effect_upscale.cpp',
     'fake_swapchain.cpp',
     'format.cpp',
     'framebuffer.cpp',
@@ -44,6 +45,7 @@ vkPost_src = [
     'memory.cpp',
     'overlay.cpp',
     'pixels.cpp',
+    'presentation.cpp',
     'post.cpp',
     'renderpass.cpp',
     'reshade_common.cpp',
