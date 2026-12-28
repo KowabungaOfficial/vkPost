@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.1
 
 ### Fixed
 - Saving settings (the menu's Enter, `vkpost save`):

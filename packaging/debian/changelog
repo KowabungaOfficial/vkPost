@@ -1,3 +1,11 @@
+vkpost (1.0.1-1) unstable; urgency=medium
+
+  * Saving settings into configs with a preset in them twice, an empty []
+    line, a link, or a folder that can't be written; vkpost set checks the
+    values of effects that aren't in use; see CHANGELOG.md.
+
+ -- Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com>  Mon, 28 Dec 2026 05:45:00 -0600
+
 vkpost (1.0.0-1) unstable; urgency=medium
 
   * A settings menu in the game, vkpost set and settings in the Steam Deck
