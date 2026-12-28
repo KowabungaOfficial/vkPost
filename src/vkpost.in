@@ -658,6 +658,36 @@ desktop_detect()
     echo unknown
 }
 
+# whether KWin converts colors itself (Plasma 6.2 and newer: color management, HDR): its effects' shaders then get and give
+# colors in nits through its colormanagement.glsl
+desktop_kwin_color_managed()
+{
+    version=$(dbus-send --session --print-reply --dest=org.kde.KWin /KWin org.kde.KWin.supportInformation 2>/dev/null |
+        awk '/KWin version:/ { print $NF; exit }')
+    if [ -z "$version" ]; then
+        for kwin in kwin_wayland kwin_x11; do
+            command -v "$kwin" >/dev/null 2>&1 || continue
+            version=$("$kwin" --version 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+\.[0-9]+/) { print $i; exit } }')
+            [ -n "$version" ] && break
+        done
+    fi
+    # Plasma 5 by the session, else a current Plasma 6
+    [ -n "$version" ] || version="${KDE_SESSION_VERSION:-6}.99"
+    echo "$version" | awk -F. '{ exit !($1 > 6 || ($1 == 6 && $2 >= 2)) }'
+}
+
+# the major version of GNOME Shell, if it says
+desktop_gnome_version()
+{
+    gnome-shell --version 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+/) { split($i, v, "."); print v[1]; exit } }'
+}
+
+# writes standard input into the file all at once (a compositor that watches it never reads half of it)
+desktop_write()
+{
+    cat >"$1.new" && mv -f "$1.new" "$1"
+}
+
 desktop_dbus_kwin()
 {
     dbus-send --session --print-reply --dest=org.kde.KWin /Effects "org.kde.kwin.Effects.$1" "string:$desktop_kwin_effect" >/dev/null 2>&1
@@ -679,15 +709,26 @@ desktop_on()
     mkdir -p "$desktop_dir"
     case "$backend" in
         hyprland)
-            file="$desktop_dir/hyprland.frag"
+            # a new file each time: Hyprland reads the shader when the option changes, and the same path again may not be
+            # a change
+            file="$desktop_dir/hyprland-$(date +%s)-$$.frag"
             body=$(desktop_functions 1) || fail "desktopEffects has no effect for the desktop (color, colorblind, vignette), e.g. desktopEffects = color:colorblind"
             {
                 printf '#version 300 es\nprecision highp float;\nin vec2 v_texcoord;\nuniform sampler2D tex;\nout vec4 fragColor;\n\n'
                 printf '%s\n\n' "$body"
                 printf 'void main()\n{\n    vec2 size = vec2(textureSize(tex, 0));\n    fragColor = vkpostDesktop(texture(tex, v_texcoord), v_texcoord, size.x / size.y);\n}\n'
-            } >"$file"
+            } | desktop_write "$file"
             command -v hyprctl >/dev/null || fail "hyprctl isn't there"
+            # a screen shader of the user's own comes back with vkpost desktop off
+            previous=$(hyprctl getoption decoration:screen_shader 2>/dev/null | awk '/^str:/ { sub(/^str: */, ""); print; exit }')
+            case "$previous" in
+                "" | "[[EMPTY]]" | "$desktop_dir"/*) ;;
+                *) printf '%s\n' "$previous" >"$desktop_dir/hyprland.previous" ;;
+            esac
             hyprctl keyword decoration:screen_shader "$file" >/dev/null || fail "hyprctl couldn't set the screen shader"
+            for old in "$desktop_dir"/hyprland*.frag; do
+                [ "$old" = "$file" ] || rm -f "$old"
+            done
             ;;
         kde)
             package="${XDG_DATA_HOME:-$HOME/.local/share}/kwin/effects/$desktop_kwin_effect"
@@ -702,9 +743,11 @@ desktop_on()
         "EnabledByDefault": false,
         "Id": "$desktop_kwin_effect",
         "License": "Zlib",
-        "Name": "vkPost desktop effects"
+        "Name": "vkPost desktop effects",
+        "ServiceTypes": ["KWin/Effect"]
     },
-    "X-Plasma-API": "javascript"
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js"
 }
 EOF
             cat >"$package/contents/code/main.js" <<'EOF'
@@ -726,11 +769,43 @@ effects.windowAdded.connect(apply);
 effects.windowClosed.connect(forget);
 effects.stackingOrder.forEach(apply);
 EOF
-            {
-                printf '#version 140\nuniform sampler2D sampler;\nuniform vec4 modulation;\nin vec2 texcoord0;\nout vec4 fragColor;\n\n'
-                printf '%s\n\n' "$body"
-                printf 'void main()\n{\n    fragColor = vkpostDesktop(texture(sampler, texcoord0), texcoord0, 1.0) * modulation;\n}\n'
-            } >"$package/contents/shaders/vkpost.frag"
+            if desktop_kwin_color_managed; then
+                # KWin 6.2 and newer hand the shader colors in their own encoding (sRGB, linear, PQ with HDR); the effects
+                # get the gamma encoded SDR picture they are made for, relative to the screen's SDR white, and what is
+                # brighter than that (HDR) stays as it is
+                {
+                    printf '#version 140\n#include "colormanagement.glsl"\nuniform sampler2D sampler;\nuniform vec4 modulation;\nin vec2 texcoord0;\nout vec4 fragColor;\n\n'
+                    printf '%s\n\n' "$body"
+                    cat <<'GLSL'
+vec3 vkpostKwinEncode(vec3 c)
+{
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+}
+
+vec3 vkpostKwinDecode(vec3 c)
+{
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+}
+
+void main()
+{
+    vec4  tex    = sourceEncodingToNitsInDestinationColorspace(texture(sampler, texcoord0));
+    float white  = max(destinationReferenceLuminance, 1.0);
+    vec3  light  = (tex.a > 0.0 ? tex.rgb / tex.a : tex.rgb) / white;
+    vec3  sdr    = clamp(light, 0.0, 1.0);
+    vec4  result = vkpostDesktop(vec4(vkpostKwinEncode(sdr), 1.0), texcoord0, 1.0);
+    light        = vkpostKwinDecode(clamp(result.rgb, 0.0, 1.0)) + (light - sdr);
+    fragColor    = nitsToDestinationEncoding(vec4(light * white * tex.a, tex.a) * modulation);
+}
+GLSL
+                } | desktop_write "$package/contents/shaders/vkpost.frag"
+            else
+                {
+                    printf '#version 140\nuniform sampler2D sampler;\nuniform vec4 modulation;\nin vec2 texcoord0;\nout vec4 fragColor;\n\n'
+                    printf '%s\n\n' "$body"
+                    printf 'void main()\n{\n    fragColor = vkpostDesktop(texture(sampler, texcoord0), texcoord0, 1.0) * modulation;\n}\n'
+                } | desktop_write "$package/contents/shaders/vkpost.frag"
+            fi
             desktop_kwriteconfig true
             desktop_dbus_kwin unloadEffect
             desktop_dbus_kwin loadEffect || fail "KWin didn't load the effect (is this a KDE Plasma session?)"
@@ -739,12 +814,20 @@ EOF
             extension="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/$desktop_gnome_uuid"
             body=$(desktop_functions 1) || fail "desktopEffects has no effect for the desktop (color, colorblind, vignette), e.g. desktopEffects = color:colorblind"
             mkdir -p "$extension"
+            # the versions it was made for, and the running one (GNOME Shell doesn't load an extension for another)
+            versions='"45", "46", "47", "48", "49", "50", "51", "52"'
+            running=$(desktop_gnome_version)
+            case "$running" in
+                "" | 45 | 46 | 47 | 48 | 49 | 50 | 51 | 52) ;;
+                *[!0-9]*) ;;
+                *) versions="$versions, \"$running\"" ;;
+            esac
             cat >"$extension/metadata.json" <<EOF
 {
     "uuid": "$desktop_gnome_uuid",
     "name": "vkPost desktop effects",
     "description": "vkPost's effects for the whole desktop (vkpost desktop on)",
-    "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+    "shell-version": [$versions],
     "url": "https://github.com/KowabungaOfficial/vkPost"
 }
 EOF
@@ -752,6 +835,7 @@ EOF
 // vkPost's desktop effects: the shader of `vkpost desktop on` (~/.config/vkPost/desktop/gnome.glsl) on everything GNOME
 // Shell shows, again whenever the file changes
 import Clutter from 'gi://Clutter';
+import Cogl from 'gi://Cogl';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -786,19 +870,29 @@ export default class VkPostDesktop extends Extension {
         }
         if (!source.trim())
             return;
-        const effect = new Clutter.ShaderEffect({shader_type: Clutter.ShaderType.FRAGMENT_SHADER});
-        effect.set_shader_source(source);
-        effect.set_uniform_value('tex', 0);
+        // the file has the functions and uniforms; vkpostDesktop() gets the color of the picture
+        let effect;
+        if (Clutter.ShaderEffect.new_with_snippet) {
+            // GNOME 51 and newer: a Cogl snippet, after the picture's color is read
+            const snippet = Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT, source,
+                'cogl_color_out = vkpostDesktop(cogl_color_out, cogl_tex_coord_in[0].st, aspect);');
+            effect = Clutter.ShaderEffect.new_with_snippet(snippet);
+        } else {
+            effect = new Clutter.ShaderEffect({shader_type: Clutter.ShaderType.FRAGMENT_SHADER});
+            effect.set_shader_source('uniform sampler2D tex;\n' + source +
+                '\nvoid main()\n{\n    vec2 position = cogl_tex_coord_in[0].st;\n' +
+                '    cogl_color_out = vkpostDesktop(texture2D(tex, position), position, aspect);\n}\n');
+            effect.set_uniform_value('tex', 0);
+        }
         effect.set_uniform_value('aspect', global.stage.width / Math.max(global.stage.height, 1));
         actor.add_effect_with_name(EFFECT, effect);
     }
 }
 EOF
             {
-                printf 'uniform sampler2D tex;\nuniform float aspect;\n\n'
-                printf '%s\n\n' "$body"
-                printf 'void main()\n{\n    vec2 position = cogl_tex_coord_in[0].st;\n    cogl_color_out = vkpostDesktop(texture2D(tex, position), position, aspect);\n}\n'
-            } >"$desktop_dir/gnome.glsl"
+                printf 'uniform float aspect;\n\n'
+                printf '%s\n' "$body"
+            } | desktop_write "$desktop_dir/gnome.glsl"
             command -v gnome-extensions >/dev/null || fail "gnome-extensions isn't there"
             gnome-extensions enable "$desktop_gnome_uuid" 2>/dev/null ||
                 fail "GNOME Shell doesn't know the extension yet: log out and in once (GNOME Shell finds new extensions when it starts), then run vkpost desktop on again"
@@ -810,7 +904,7 @@ EOF
                 printf '#version 330\nin vec2 texcoord;\nuniform sampler2D tex;\nvec4 default_post_processing(vec4 c);\n\n'
                 printf '%s\n\n' "$body"
                 printf 'vec4 window_shader()\n{\n    vec4 c = texelFetch(tex, ivec2(texcoord), 0);\n    return default_post_processing(vkpostDesktop(c, vec2(0.5), 1.0));\n}\n'
-            } >"$file"
+            } | desktop_write "$file"
             command -v picom >/dev/null || fail "on X11 the desktop effects need the compositor picom (install it, e.g. sudo pacman -S picom)"
             pidfile="$desktop_dir/picom.pid"
             if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
@@ -834,7 +928,12 @@ desktop_off()
 {
     backend="$1"
     case "$backend" in
-        hyprland) hyprctl keyword decoration:screen_shader "[[EMPTY]]" >/dev/null ;;
+        hyprland)
+            previous=$(cat "$desktop_dir/hyprland.previous" 2>/dev/null || true)
+            [ -n "$previous" ] || previous="[[EMPTY]]"
+            hyprctl keyword decoration:screen_shader "$previous" >/dev/null
+            rm -f "$desktop_dir"/hyprland*.frag "$desktop_dir/hyprland.previous"
+            ;;
         kde)
             desktop_dbus_kwin unloadEffect
             desktop_kwriteconfig false

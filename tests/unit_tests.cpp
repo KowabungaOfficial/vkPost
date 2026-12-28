@@ -1584,6 +1584,26 @@ namespace
         const double afterLate = elapsedMs(start);
         CHECK(afterLate > 19.0 && afterLate < 40.0);
 
+        // two windows: each is shown at the limit (20 frames of each in 100 ms, not 200), and a window that is gone
+        // starts over
+        limiter.wait(1);
+        limiter.wait(2);
+        start = clock::now();
+        for (int i = 0; i < 20; i++)
+        {
+            limiter.wait(1);
+            limiter.wait(2);
+        }
+        const double twoWindows = elapsedMs(start);
+        CHECK(twoWindows > 94.0 && twoWindows < 140.0);
+        limiter.forget(1);
+        start = clock::now();
+        limiter.wait(1);
+        CHECK(elapsedMs(start) < 2.0);
+        // many windows that are never forgotten (OpenGL drawables) don't make the list grow without end
+        for (uint64_t window = 100; window < 400; window++)
+            limiter.wait(window);
+
         Sandbox sandbox;
         sandbox.write("vkPost.conf", "effects = cas\nfpsLimit = 60\nfpsLimitMethod = early\n");
         Config         config;

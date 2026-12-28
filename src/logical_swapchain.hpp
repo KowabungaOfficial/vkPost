@@ -50,7 +50,9 @@ namespace vkPost
         bool rebuildPending = false;
         std::vector<std::shared_ptr<Effect>> effects;
         std::shared_ptr<Effect>              defaultTransfer;
-        class AutoHdrEffect*                 autoHdrPass = nullptr; // the last effect with Auto HDR, for the split view
+        class AutoHdrEffect*                 autoHdrPass      = nullptr; // the last effect with Auto HDR, for the split view
+        uint32_t                             recreatePresents = 0;       // presents since recreateRequested was set
+        std::vector<VkImage>                 autoHdrInputs;              // the SDR images that pass reads, for screenshots
         std::vector<VkCommandBuffer>         commandBuffersEffect;
         std::vector<VkCommandBuffer>         commandBuffersNoEffect;
         VkCommandBuffer                      setupCommandBuffer = VK_NULL_HANDLE; // the last one-time work of new effects

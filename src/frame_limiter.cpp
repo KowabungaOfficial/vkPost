@@ -42,7 +42,7 @@ namespace vkPost
         std::lock_guard<std::mutex> lock(mutex);
         const uint64_t              interval = std::isfinite(fps) && fps > 0.0 ? uint64_t(1e9 / std::min(fps, 10000.0)) : 0;
         if (interval != intervalNs)
-            nextNs = 0; // a new limit starts with the next frame
+            nextNs.clear(); // a new limit starts with the next frame
         intervalNs = interval;
     }
 
@@ -64,20 +64,29 @@ namespace vkPost
         return waitEarly;
     }
 
-    void FrameLimiter::wait()
+    void FrameLimiter::wait(uint64_t window)
     {
         uint64_t deadline;
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (intervalNs == 0)
                 return;
-            const uint64_t now = monotonicNs();
+            if (nextNs.size() >= maxWindows && nextNs.find(window) == nextNs.end())
+                nextNs.clear();
+            uint64_t&      next = nextNs[window];
+            const uint64_t now  = monotonicNs();
             // the first frame, or more than a frame late: this frame is the new start
-            if (nextNs == 0 || now > nextNs + intervalNs)
-                nextNs = now;
-            deadline = nextNs;
-            nextNs += intervalNs;
+            if (next == 0 || now > next + intervalNs)
+                next = now;
+            deadline = next;
+            next += intervalNs;
         }
         sleepUntilNs(deadline);
+    }
+
+    void FrameLimiter::forget(uint64_t window)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        nextNs.erase(window);
     }
 } // namespace vkPost

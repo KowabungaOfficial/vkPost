@@ -309,7 +309,7 @@ fi
 # whether librashader is installed, for the RetroArch shader tests; LIBRASHADER_REQUIRED=1 fails them without it
 librashader_installed() {
     local dir
-    for dir in ${LD_LIBRARY_PATH//:/ }; do
+    for dir in ${LD_LIBRARY_PATH:+${LD_LIBRARY_PATH//:/ }}; do
         ls "$dir"/librashader.so* >/dev/null 2>&1 && return 0
     done
     ldconfig -p 2>/dev/null | grep -q 'librashader\.so'
@@ -956,6 +956,22 @@ PYEOF
             FAILED_NAMES+=("autohdr-switch")
         else
             check_log autohdr-switch 0 "$log"
+        fi
+        # resizes down to 1x1 and config changes between Auto HDR, its formats, other effects, the before/after view and
+        # screenshots (taken from the SDR picture before Auto HDR's pass), as fast as the window allows
+        log="$WORK/autohdr-stress.log"
+        ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0:halt_on_error=1}" DISPLAY="$HDR_DISPLAY" VK_ADD_LAYER_PATH="$WORK/hdr-layer" \
+            VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation:VK_LAYER_VKPOST_test_fake_hdr VKPOST_LOG_LEVEL=info \
+            VKPOST_CONFIG_FILE="$WORK/hdr-stress.conf" VKPOST_TEST_SCREENSHOT_DIR="$WORK/hdr-stress-shots" \
+            timeout 300 "$BUILD_DIR/tests/vkpost-autohdr-switch-test" "$WORK/hdr-stress.conf" stress >"$log" 2>&1
+        code=$?
+        shots=$(ls "$WORK"/hdr-stress-shots/*.png 2>/dev/null | wc -l)
+        if [ "$(grep -c 'autohdr: the window gets an HDR swapchain' "$log")" -lt 3 ] || [ "$shots" -lt 2 ]; then
+            echo "FAIL  autohdr-stress: $(grep -c 'HDR swapchain' "$log") HDR swapchains, $shots screenshots"
+            FAILED=$((FAILED + 1))
+            FAILED_NAMES+=("autohdr-stress")
+        else
+            check_log autohdr-stress "$code" "$log"
         fi
         kill "$HDR_XVFB" 2>/dev/null
     fi

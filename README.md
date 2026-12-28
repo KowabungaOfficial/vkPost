@@ -355,7 +355,7 @@ The game gets the keys too, since a Vulkan layer can't take them away from it: t
 
 * **`splitKey`** shows the frame without effects left of a line and with effects right of it, labeled "original" and "vkPost". `splitPosition` moves the line (0.0 to 1.0) and `splitViewOnLaunch = on` starts with it.
 * **`toggleMode = hold`** makes the toggle key switch the effects only while it is held, for a quick look at the original.
-* **`screenshotKey`** saves the frame with the effects as a PNG in `screenshotDir` (default: your pictures folder + `/vkPost`, e.g. `~/Pictures/vkPost/Cyberpunk2077_2026-12-24_18-30-05-123.png`). With `screenshotOriginal = on` the frame without effects is saved next to it (`..._original.png`), for comparisons. On-screen messages are never in screenshots. The PNG is written on a separate thread; HDR (HDR10 and scRGB) frames are saved clipped to SDR. `screenshotAtFrame = 300:600` takes screenshots at those frames, e.g. to compare presets in a script.
+* **`screenshotKey`** saves the frame with the effects as a PNG in `screenshotDir` (default: your pictures folder + `/vkPost`, e.g. `~/Pictures/vkPost/Cyberpunk2077_2026-12-24_18-30-05-123.png`). With `screenshotOriginal = on` the frame without effects is saved next to it (`..._original.png`), for comparisons. On-screen messages are never in screenshots. The PNG is written on a separate thread; HDR (HDR10 and scRGB) frames are saved clipped to SDR, and with [Auto HDR](#auto-hdr) the screenshot is the SDR picture with the effects, before the conversion to HDR. `screenshotAtFrame = 300:600` takes screenshots at those frames, e.g. to compare presets in a script.
 * **On-screen messages**, in vkPost's red and white like the logo, show what happens: effects on/off, the preset and its effects, reloads, screenshots, and effects that failed to load (also at startup, the most common reason for "vkPost does nothing"). `osd = off` turns them off, `osdDuration`, `osdPosition` (`top-left`, `top-right`, `bottom-left`, `bottom-right`) and `osdScale` change them, `osdOnLaunch = on` shows the effects when the game starts.
 * **GPU times**: `showTimings = on` shows how long each effect takes on the GPU, averaged over half a second, below the messages; `timingsKey` shows and hides them in game. Vulkan games measure them with timestamp queries and OpenGL games with timer queries, read a few frames later so that the game never waits for them.
 
@@ -368,7 +368,7 @@ Compiled shaders are kept in `~/.cache/vkPost` (or `$XDG_CACHE_HOME/vkPost`): th
 
 ### Frame Rate Limit
 
-`fpsLimit = 60` limits the frame rate of every game with vkPost (Vulkan and OpenGL), `0` (default) turns it off. Like other options it can be set per game, per preset, in the [settings menu](#settings-menu) and with `vkpost set fpsLimit=40`, and it changes at once, without building the effects again. vkPost waits with a precise sleep and a short busy wait at the end, so frames come at even intervals. `fpsLimitMethod = late` (default) waits after a frame is presented, which gives the smoothest frame times; `early` waits before it, for the lowest input latency. In Proton games, DXVK's `dxgi.maxFrameRate` and gamescope's `-r` are alternatives; set only one of them.
+`fpsLimit = 60` limits the frame rate of every game with vkPost (Vulkan and OpenGL), `0` (default) turns it off. Like other options it can be set per game, per preset, in the [settings menu](#settings-menu) and with `vkpost set fpsLimit=40`, and it changes at once, without building the effects again. vkPost waits with a precise sleep and a short busy wait at the end, so frames come at even intervals. `fpsLimitMethod = late` (default) holds each finished frame back until its time and then shows it, which gives the smoothest frame times; `early` shows the frame at once and makes the game wait before it starts the next one, so that frame is made from newer input, for the lowest input latency. Each window has its own pace, so a program with two windows shows both at the limit. In Proton games, DXVK's `dxgi.maxFrameRate` and gamescope's `-r` are alternatives; set only one of them.
 
 ### Desktop Effects
 
@@ -384,8 +384,8 @@ desktop.colorSaturation = 1.1   # the desktop only; games keep colorSaturation
 
 | Desktop | How | Notes |
 |---|---|---|
-| Hyprland (`hyprland`) | Hyprland's `decoration:screen_shader` | |
-| KDE Plasma 5 and 6 (`kde`) | A KWin effect, installed into `~/.local/share/kwin/effects` | Per window, so `vignette` is left out |
+| Hyprland (`hyprland`) | Hyprland's `decoration:screen_shader` | A screen shader you set yourself (e.g. a blue light filter) is replaced, and comes back with `vkpost desktop off` |
+| KDE Plasma 5 and 6 (`kde`) | A KWin effect, installed into `~/.local/share/kwin/effects` | Per window, so `vignette` is left out. From Plasma 6.2 on it goes through KWin's color management, so it also works with HDR and color profiles |
 | GNOME 45 and newer (`gnome`) | A GNOME Shell extension, installed into `~/.local/share/gnome-shell/extensions` | The first time: log out and in once, so GNOME Shell finds the extension |
 | Other X11 desktops (`x11`) | The compositor picom, started with the effects | picom must be installed; if picom already runs, vkPost prints the line to add to `picom.conf` |
 
@@ -494,7 +494,7 @@ autoHdrPeakBrightness = 800
 autoHdrPaperWhite = 203
 ```
 
-It needs a window that can get HDR swapchains: HDR turned on in the desktop's display settings (KDE Plasma 6, GNOME 48 and newer, Hyprland) and a native Wayland window with Mesa 25.1 or newer, or with other drivers the [Vulkan HDR layer](https://github.com/Zamundaaa/VK_hdr_layer) (`ENABLE_HDR_WSI=1`). Proton and Wine games need Wine's Wayland mode (`PROTON_ENABLE_WAYLAND=1` in Proton 10 and newer) or gamescope with `--hdr-enabled`; games in X11 or XWayland windows get no HDR swapchains. If the window can't show HDR, vkPost says so and the other effects keep working. Turning `autohdr` on or off while the game runs makes the game create its swapchain again, which most games do without a hitch. In the before/after view the original is the game's SDR picture at paper white. It is for Vulkan games (native, DXVK and VKD3D-Proton); OpenGL games get no HDR swapchains on Linux. Games that have HDR of their own look better with it.
+It needs a window that can get HDR swapchains: HDR turned on in the desktop's display settings (KDE Plasma 6, GNOME 48 and newer, Hyprland) and a native Wayland window with Mesa 25.1 or newer, or with other drivers the [Vulkan HDR layer](https://github.com/Zamundaaa/VK_hdr_layer) (`ENABLE_HDR_WSI=1`). Proton and Wine games need Wine's Wayland mode (`PROTON_ENABLE_WAYLAND=1` in Proton 10 and newer) or gamescope with `--hdr-enabled`; games in X11 or XWayland windows get no HDR swapchains. If the window can't show HDR, vkPost says so and the other effects keep working. Turning `autohdr` on or off while the game runs asks the game to create its swapchain again, which most games do at once; vkPost asks again every two seconds or so for games that wait, and a game that never does gets the change when its window is resized or the game restarts. In the before/after view the original is the game's SDR picture at paper white. It is for Vulkan games (native, DXVK and VKD3D-Proton); OpenGL games get no HDR swapchains on Linux. Games that have HDR of their own look better with it.
 
 #### Reshade Fx Shaders
 

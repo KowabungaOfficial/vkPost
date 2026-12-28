@@ -27,12 +27,28 @@ FAILED=0
 pass() { echo "PASS  $1"; PASSED=$((PASSED + 1)); }
 fail() { echo "FAIL  $1: $2"; FAILED=$((FAILED + 1)); }
 
-# stand-ins for the desktops' tools: they record how they were called
+# stand-ins for the desktops' tools: they record how they were called; KWin and GNOME Shell say the versions of
+# FAKE_KWIN_VERSION and FAKE_GNOME_VERSION
 mkdir -p "$WORK/bin"
 for tool in hyprctl dbus-send kwriteconfig6 gnome-extensions; do
     printf '#!/bin/sh\necho "%s $*" >>"%s/calls.log"\n' "$tool" "$WORK" >"$WORK/bin/$tool"
     chmod +x "$WORK/bin/$tool"
 done
+cat >>"$WORK/bin/dbus-send" <<'STANDIN'
+case "$*" in
+    *supportInformation*)
+        [ -n "${FAKE_KWIN_VERSION:-}" ] && printf 'method return\n   string "Version\n=======\nKWin version: %s\nQt Version: 6.10.1\n"\n' "$FAKE_KWIN_VERSION"
+        ;;
+esac
+exit 0
+STANDIN
+printf '#!/bin/sh\n[ -n "${FAKE_GNOME_VERSION:-}" ] && echo "GNOME Shell $FAKE_GNOME_VERSION"\nexit 0\n' >"$WORK/bin/gnome-shell"
+# Hyprland has a screen shader of the user's own (FAKE_HYPR_SHADER)
+cat >>"$WORK/bin/hyprctl" <<'STANDIN'
+[ "$1" = getoption ] && [ -n "${FAKE_HYPR_SHADER:-}" ] && printf 'str: %s\nset: true\n' "$FAKE_HYPR_SHADER"
+exit 0
+STANDIN
+chmod +x "$WORK/bin/gnome-shell"
 
 export HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home/.config" XDG_DATA_HOME="$WORK/home/.local/share"
 mkdir -p "$HOME"
@@ -52,24 +68,48 @@ compiles() { # <name> <file>
 echo "== Hyprland"
 : >"$WORK/calls.log"
 out=$(desktop HYPRLAND_INSTANCE_SIGNATURE=test sh "$VKPOST" desktop on 2>&1)
-grep -q "hyprctl keyword decoration:screen_shader $DESKTOP/hyprland.frag" "$WORK/calls.log" && pass "hyprland sets the screen shader" || fail "hyprland sets the screen shader" "$out"
-cp "$DESKTOP/hyprland.frag" "$WORK/hyprland.frag"
+HYPR_SHADER=$(awk '/screen_shader/ { print $NF }' "$WORK/calls.log" | tail -n1)
+[ -f "$HYPR_SHADER" ] && [ "$(ls "$DESKTOP"/hyprland*.frag | wc -l)" -eq 1 ] && pass "hyprland sets the screen shader" || fail "hyprland sets the screen shader" "$out"
+cp "$HYPR_SHADER" "$WORK/hyprland.frag"
 compiles hyprland "$WORK/hyprland.frag"
+# again: a new file (Hyprland reads it when the option changes), the old one is gone
+sleep 1.1
+desktop HYPRLAND_INSTANCE_SIGNATURE=test sh "$VKPOST" desktop on >/dev/null 2>&1
+AGAIN=$(awk '/screen_shader/ { print $NF }' "$WORK/calls.log" | tail -n1)
+[ "$AGAIN" != "$HYPR_SHADER" ] && [ -f "$AGAIN" ] && [ ! -e "$HYPR_SHADER" ] && pass "hyprland: on again loads the shader again" || fail "hyprland on again" "$AGAIN"
 grep -q "saturation  = 0.700000" "$WORK/hyprland.frag" && grep -q "vkpostVignette(c, position, aspect)" "$WORK/hyprland.frag" &&
     pass "hyprland: desktop.KEY wins, effects in order, sections left out" || fail "hyprland settings" "$(grep -n 'saturation  =\|c = vkpost' "$WORK/hyprland.frag")"
 desktop HYPRLAND_INSTANCE_SIGNATURE=test sh "$VKPOST" desktop status | grep -q "on (hyprland)" && pass "hyprland status" || fail "hyprland status" ""
 desktop HYPRLAND_INSTANCE_SIGNATURE=test sh "$VKPOST" desktop off >/dev/null
 tail -n1 "$WORK/calls.log" | grep -q 'screen_shader \[\[EMPTY\]\]' && pass "hyprland off" || fail "hyprland off" "$(tail -n1 "$WORK/calls.log")"
+# a screen shader of the user's own comes back
+desktop HYPRLAND_INSTANCE_SIGNATURE=test FAKE_HYPR_SHADER=/home/me/.config/hypr/bluelight.frag sh "$VKPOST" desktop on >/dev/null 2>&1
+desktop HYPRLAND_INSTANCE_SIGNATURE=test sh "$VKPOST" desktop off >/dev/null
+tail -n1 "$WORK/calls.log" | grep -q 'screen_shader /home/me/.config/hypr/bluelight.frag' && [ -z "$(ls "$DESKTOP"/hyprland* 2>/dev/null)" ] &&
+    pass "hyprland off brings the user's own shader back" || fail "hyprland user's shader" "$(tail -n1 "$WORK/calls.log")"
 
 echo "== KDE Plasma"
 : >"$WORK/calls.log"
-out=$(desktop XDG_CURRENT_DESKTOP=KDE sh "$VKPOST" desktop on 2>&1)
+out=$(desktop XDG_CURRENT_DESKTOP=KDE FAKE_KWIN_VERSION=6.5.4 sh "$VKPOST" desktop on 2>&1)
 PACKAGE="$XDG_DATA_HOME/kwin/effects/vkpost_desktop"
 grep -q "kwriteconfig6 --file kwinrc --group Plugins --key vkpost_desktopEnabled true" "$WORK/calls.log" &&
     grep -q "org.kde.kwin.Effects.loadEffect string:vkpost_desktop" "$WORK/calls.log" && pass "kde loads the KWin effect" || fail "kde loads the KWin effect" "$out"
 echo "$out" | grep -q "vignette needs the whole screen" && pass "kde leaves the vignette out (per window)" || fail "kde vignette" "$out"
-cp "$PACKAGE/contents/shaders/vkpost.frag" "$WORK/kwin.frag"
+# Plasma 6.2 and newer: colors through KWin's color management (a stand-in for its colormanagement.glsl)
+grep -q '#include "colormanagement.glsl"' "$PACKAGE/contents/shaders/vkpost.frag" && pass "kde: color managed shader for a current Plasma" || fail "kde color managed" ""
+sed 's|#include "colormanagement.glsl"|uniform float destinationReferenceLuminance;\nvec4 sourceEncodingToNitsInDestinationColorspace(vec4 c) { return c; }\nvec4 nitsToDestinationEncoding(vec4 c) { return c; }|' \
+    "$PACKAGE/contents/shaders/vkpost.frag" >"$WORK/kwin.frag"
 compiles kde "$WORK/kwin.frag"
+# KWin before 6.2, and Plasma 5: the plain shader
+for older in "FAKE_KWIN_VERSION=6.1.5" "FAKE_KWIN_VERSION= KDE_SESSION_VERSION=5"; do
+    desktop XDG_CURRENT_DESKTOP=KDE $older sh "$VKPOST" desktop on >/dev/null 2>&1
+    if grep -q 'colormanagement' "$PACKAGE/contents/shaders/vkpost.frag"; then
+        fail "kde: plain shader ($older)" ""
+    else
+        cp "$PACKAGE/contents/shaders/vkpost.frag" "$WORK/kwin-plain.frag"
+        compiles "kde ($older)" "$WORK/kwin-plain.frag"
+    fi
+done
 python3 -c "import json, sys; json.load(open(sys.argv[1]))" "$PACKAGE/metadata.json" && pass "kde metadata" || fail "kde metadata" ""
 if command -v node >/dev/null; then
     node --check "$PACKAGE/contents/code/main.js" && pass "kde script syntax" || fail "kde script syntax" ""
@@ -82,9 +122,24 @@ echo "== GNOME"
 out=$(desktop XDG_CURRENT_DESKTOP=ubuntu:GNOME sh "$VKPOST" desktop on 2>&1)
 EXTENSION="$XDG_DATA_HOME/gnome-shell/extensions/vkpost-desktop@kowabungaofficial.github.io"
 grep -q "gnome-extensions enable vkpost-desktop@kowabungaofficial.github.io" "$WORK/calls.log" && pass "gnome enables the extension" || fail "gnome enables the extension" "$out"
-# Cogl declares these for shaders of a Clutter.ShaderEffect
-{ printf '#version 140\nin vec4 cogl_tex_coord_in[1];\nout vec4 cogl_color_out;\n#define texture2D texture\n'; cat "$DESKTOP/gnome.glsl"; } >"$WORK/gnome.frag"
-compiles gnome "$WORK/gnome.frag"
+# Cogl declares these; the extension makes a whole shader of the file (GNOME 45 to 50) or a snippet after the texture
+# lookup (GNOME 51 and newer)
+{
+    printf '#version 140\nin vec4 cogl_tex_coord_in[1];\nout vec4 cogl_color_out;\n#define texture2D texture\nuniform sampler2D tex;\n'
+    cat "$DESKTOP/gnome.glsl"
+    printf '\nvoid main()\n{\n    vec2 position = cogl_tex_coord_in[0].st;\n    cogl_color_out = vkpostDesktop(texture2D(tex, position), position, aspect);\n}\n'
+} >"$WORK/gnome.frag"
+compiles "gnome (shader)" "$WORK/gnome.frag"
+{
+    printf '#version 140\nin vec4 cogl_tex_coord_in[1];\nout vec4 cogl_color_out;\nuniform sampler2D cogl_sampler0;\n'
+    cat "$DESKTOP/gnome.glsl"
+    printf '\nvoid main()\n{\n    cogl_color_out = texture(cogl_sampler0, cogl_tex_coord_in[0].st);\n'
+    printf '    cogl_color_out = vkpostDesktop(cogl_color_out, cogl_tex_coord_in[0].st, aspect);\n}\n'
+} >"$WORK/gnome-snippet.frag"
+compiles "gnome (snippet)" "$WORK/gnome-snippet.frag"
+grep -q 'new_with_snippet' "$EXTENSION/extension.js" && grep -q '"52"' "$EXTENSION/metadata.json" && pass "gnome: GNOME 51's snippets and newer versions" || fail "gnome versions" ""
+desktop XDG_CURRENT_DESKTOP=GNOME FAKE_GNOME_VERSION=53.1 sh "$VKPOST" desktop on >/dev/null 2>&1
+grep -q '"53"' "$EXTENSION/metadata.json" && pass "gnome: the running version is in the metadata" || fail "gnome running version" "$(cat "$EXTENSION/metadata.json")"
 python3 -c "import json, sys; json.load(open(sys.argv[1]))" "$EXTENSION/metadata.json" && pass "gnome metadata" || fail "gnome metadata" ""
 if command -v node >/dev/null; then
     cp "$EXTENSION/extension.js" "$WORK/extension.mjs"

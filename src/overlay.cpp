@@ -312,11 +312,15 @@ namespace vkPost
             return VK_NULL_HANDLE;
         }
 
-        const VkExtent2D   extent    = pLogicalSwapchain->imageExtent;
-        VkImage            swapImage = pLogicalSwapchain->images[imageIndex];
-        VkImage            fakeImage = pLogicalSwapchain->fakeImages[imageIndex];
-        const uint32_t     scale     = frame.scale ? frame.scale : std::max(1u, (extent.height + 270) / 540);
-        const VkDeviceSize imageSize = VkDeviceSize(extent.width) * extent.height * bytesPerPixel;
+        const VkExtent2D extent    = pLogicalSwapchain->imageExtent;
+        VkImage          swapImage = pLogicalSwapchain->images[imageIndex];
+        VkImage          fakeImage = pLogicalSwapchain->fakeImages[imageIndex];
+        const uint32_t   scale     = frame.scale ? frame.scale : std::max(1u, (extent.height + 270) / 540);
+        // the screenshot's image: the swapchain image, or with Auto HDR the SDR one before its pass
+        const VkImage shotImage =
+            screenshot && frame.screenshotSource != VK_NULL_HANDLE && originalBytesPerPixel ? frame.screenshotSource : swapImage;
+        const uint32_t     shotBytes = shotImage == swapImage ? bytesPerPixel : originalBytesPerPixel;
+        const VkDeviceSize shotSize  = VkDeviceSize(extent.width) * extent.height * shotBytes;
 
         if (!frame.message.empty() || frame.split)
         {
@@ -349,7 +353,7 @@ namespace vkPost
 
         if (screenshot)
         {
-            if (screenshotBuffer.size < imageSize && !createHostBuffer(imageSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, screenshotBuffer))
+            if (screenshotBuffer.size < shotSize && !createHostBuffer(shotSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, screenshotBuffer))
             {
                 return VK_NULL_HANDLE;
             }
@@ -373,6 +377,9 @@ namespace vkPost
 
         VkImageLayout swapLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
         VkImageLayout fakeLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        VkImageLayout shotLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR; // of an Auto HDR screenshot's own image
+        // the layout of the image the screenshot is copied from
+        VkImageLayout& sourceLayout = shotImage == swapImage ? swapLayout : shotImage == fakeImage ? fakeLayout : shotLayout;
 
         VkImageSubresourceLayers subresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
 
@@ -413,9 +420,11 @@ namespace vkPost
             copy.imageSubresource  = subresource;
             copy.imageExtent       = {extent.width, extent.height, 1};
 
-            transition(pLogicalDevice, commandBuffer, swapImage, swapLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-            pLogicalDevice->vkd.CmdCopyImageToBuffer(commandBuffer, swapImage, swapLayout, screenshotBuffer.buffer, 1, &copy);
-            screenshotPending = true;
+            transition(pLogicalDevice, commandBuffer, shotImage, sourceLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            pLogicalDevice->vkd.CmdCopyImageToBuffer(commandBuffer, shotImage, sourceLayout, screenshotBuffer.buffer, 1, &copy);
+            screenshotPending       = true;
+            screenshotBytesPerPixel = shotBytes;
+            screenshotFromSource    = shotImage != swapImage;
 
             if (frame.screenshotOriginal)
             {
@@ -469,6 +478,7 @@ namespace vkPost
 
         transition(pLogicalDevice, commandBuffer, fakeImage, fakeLayout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         transition(pLogicalDevice, commandBuffer, swapImage, swapLayout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        transition(pLogicalDevice, commandBuffer, shotImage, shotLayout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 
         result = pLogicalDevice->vkd.EndCommandBuffer(commandBuffer);
         ASSERT_VULKAN(result);
@@ -482,7 +492,7 @@ namespace vkPost
             return false;
         }
         const VkExtent2D   extent    = pLogicalSwapchain->imageExtent;
-        const VkDeviceSize imageSize = VkDeviceSize(extent.width) * extent.height * bytesPerPixel;
+        const VkDeviceSize imageSize = VkDeviceSize(extent.width) * extent.height * screenshotBytesPerPixel;
 
         auto read = [&](HostBuffer& buffer, std::vector<uint8_t>& out, VkDeviceSize size) {
             if (!buffer.coherent)

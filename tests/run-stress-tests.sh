@@ -64,7 +64,10 @@ run() {
         problems+="validation errors: $(grep -oE '(VUID-[A-Za-z0-9_-]+|SYNC-HAZARD[A-Z_-]*|UNASSIGNED-[A-Za-z0-9_-]+)' "$log" | sort -u | tr '\n' ' '); "
     fi
     grep -qE 'ERROR: (AddressSanitizer|LeakSanitizer)|runtime error:' "$log" && problems+="sanitizer report; "
-    grep -q 'vkPost err' "$log" && problems+="$(grep -m1 'vkPost err' "$log"); "
+    # STRESS_EXPECTED_ERRORS: a pattern of errors the case expects
+    local errors
+    errors="$(grep 'vkPost err' "$log" | grep -vE "${STRESS_EXPECTED_ERRORS:-^$}")"
+    [ -n "$errors" ] && problems+="$(head -n1 <<<"$errors"); "
     grep -q 'FAILED' "$log" && problems+="$(grep -m1 'FAILED' "$log"); "
     if [ -z "$problems" ]; then
         echo "PASS  $name"
@@ -94,6 +97,9 @@ VKPOST_DISABLE_MUTABLE_FORMAT=1 run "resize-no-mutable" "effects=smaa:cas" resiz
 VKPOST_DISABLE_MUTABLE_FORMAT=1 run "multi-no-mutable" "effects=color" multi
 # the reload test rewrites VKPOST_CONFIG_FILE itself while presenting
 run "reload" "" reload
+STRESS_EXPECTED_ERRORS="autohdr: the window can't show HDR|some effects could not be loaded|failed: autohdr|config reloaded: " \
+    VKPOST_STRESS_CHAINS="taa|cmaa2:taa|autohdr:cas|none|colorblind:nis:deband|taa:autohdr|cmaa2" \
+    VKPOST_STRESS_OPTIONS="$(printf 'fpsLimit = 1000\ncmaa2Quality = ultra\ntaaBlend = 0.95')" run "reload-new-effects" "" reload
 
 # on-screen messages, the before/after view and screenshots on every frame, through resizes and odd sizes
 OVERLAY="osdOnLaunch=on;osdDuration=600;splitViewOnLaunch=on;screenshotDir=$WORK/shots;screenshotOriginal=on"
@@ -132,6 +138,30 @@ run "new-effects-resize" "effects=rcas:grain:vignette;rcasDenoise=on;grainColore
 run "new-effects-formats" "effects=rcas:grain:vignette:color:lut:deband:fxaa:smaa;lutFile=$LUT;showTimings=on" formats
 run "timings-threads" "effects=cas:grain;showTimings=on" threads
 
+# TAA, CMAA2, NIS, colorblind and the newer deband (TAA and CMAA2 have textures of a half, quarter, eighth and sixteenth of
+# the size, and lists sized by the image): sizes down to 1x1, every format, several swapchains, threads and devices
+AA="effects=taa:cmaa2:nis:colorblind:deband;cmaa2Quality=ultra;cmaa2ExtraSharpness=on;colorblindMode=simulate;debandIterations=4;showTimings=on"
+run "aa-resize" "$AA" resize
+run "aa-formats" "$AA" formats
+run "aa-multi" "$AA" multi
+run "aa-threads" "$AA" threads
+run "aa-images" "$AA" images
+run "aa-devices" "$AA" devices
+run "aa-frames-odd" "effects=taa:cmaa2;taaMotionEstimation=off;cmaa2Quality=low" frames 60 33x17
+run "aa-frames-tall" "effects=cmaa2:taa" frames 20 3x700
+VKPOST_DISABLE_MUTABLE_FORMAT=1 run "aa-no-mutable" "effects=cmaa2:taa" resize
+run "aa-overlay" "effects=taa:cmaa2;$OVERLAY;screenshotAtFrame=2:9:33" resize
+
+# the frame limiter from several threads and swapchains, with a limit high enough to keep the tests quick
+run "fps-limit-threads" "effects=cas;fpsLimit=400" threads
+run "fps-limit-multi" "effects=cas;fpsLimit=400;fpsLimitMethod=early" multi
+run "fps-limit-odd" "effects=cas;fpsLimit=-5;fpsLimitMethod=nonsense" frames 20
+
+# Auto HDR: on surfaces without HDR (headless) it's off with a message, never in a loop of new swapchains
+NO_HDR="autohdr: the window can't show HDR|some effects could not be loaded|failed: autohdr"
+STRESS_EXPECTED_ERRORS="$NO_HDR" run "autohdr-no-hdr" "effects=cas:autohdr;autoHdrFormat=scrgb" resize
+STRESS_EXPECTED_ERRORS="$NO_HDR" run "autohdr-no-hdr-multi" "effects=autohdr" multi
+
 # ReShade compute shaders, 1D and 3D textures, setup techniques, passes that keep pixels, depth: sizes down to 1x1, every
 # swapchain format, several swapchains and threads
 SHADERS="$SRC_DIR/tests/shaders"
@@ -160,11 +190,14 @@ send_commands() {
         "TOGGLE" "  preset   a  " "split maybe"
         "menu" "menu on" "set casSharpness=0.9" "set casSharpness=nonsense colorSaturation=0.2" "set casSharpness=1e309"
         "set casSharpness=nan" "set colorGamma=-inf casDenoise=1" "set effects=smaa:cas" "set effects=nope:cas"
-        "set $LONG_NAME=1" "set =" "unset casSharpness" "reset" "save" "set smaaEdgeDetection=depth" "menu off")
+        "set $LONG_NAME=1" "set =" "unset casSharpness" "reset" "save" "set smaaEdgeDetection=depth" "menu off"
+        "set fpsLimit=900" "set fpsLimit=-3" "set fpsLimit=1e12" "set fpsLimitMethod=early" "set fpsLimit=0"
+        "set effects=taa:cmaa2" "set effects=autohdr:cas" "set colorblindType=nonsense" "set autoHdrPeakBrightness=nan"
+        "set taaBlend=2" "set cmaa2Quality=extreme" "set debandIterations=99")
     while [ -e "$WORK/flooding" ] && [ "$i" -lt "$FLOOD_COMMANDS" ]; do
         for folder in "$CONTROL"/*/commands; do
             [ -d "$folder" ] || continue
-            command="${commands[$(( (i * 5 + seed) % ${#commands[@]} ))]}" # 5 and 37 are coprime: every command
+            command="${commands[$(( (i * 5 + seed) % ${#commands[@]} ))]}" # 5 and 49 (the commands) are coprime: every command
             printf '%s\n' "$command" >"$folder/.flood-$seed" 2>/dev/null &&
                 mv -f "$folder/.flood-$seed" "$folder/$(date +%s%N)-$seed-$i" 2>/dev/null
             i=$((i + 1))
@@ -239,7 +272,7 @@ flood "control-flood-frames" frames 1500 64x48
 # LIBRASHADER_REQUIRED=1 fails without librashader instead of skipping
 librashader_installed() {
     local dir
-    for dir in ${LD_LIBRARY_PATH//:/ }; do
+    for dir in ${LD_LIBRARY_PATH:+${LD_LIBRARY_PATH//:/ }}; do
         ls "$dir"/librashader.so* >/dev/null 2>&1 && return 0
     done
     ldconfig -p 2>/dev/null | grep -q 'librashader\.so'

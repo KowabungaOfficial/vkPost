@@ -38,6 +38,8 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <chrono>
+#include <thread>
 #include <vector>
 
 #include <unistd.h>
@@ -400,7 +402,12 @@ namespace
         }
 
         // the outputs of one frame for each input, in a row (temporal effects)
-        std::vector<Image> runSequence(const Factory& factory, const Format& format, const std::vector<Image>& inputs, Config* config)
+        // pausesMs: how long to wait before each frame (a game that stopped presenting, effects turned off)
+        std::vector<Image> runSequence(const Factory&               factory,
+                                       const Format&                format,
+                                       const std::vector<Image>&    inputs,
+                                       Config*                      config,
+                                       const std::vector<uint32_t>& pausesMs = {})
         {
             const VkDeviceSize bytes  = size * size * format.texelSize;
             Buffer             upload = createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
@@ -430,6 +437,8 @@ namespace
                 {
                     if (frame > 0 && &inputs[frame] != &inputs[frame - 1] && inputs[frame] != inputs[frame - 1])
                         uploadInput(inputs[frame], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+                    if (frame < pausesMs.size() && pausesMs[frame])
+                        std::this_thread::sleep_for(std::chrono::milliseconds(pausesMs[frame]));
                     // as the layer does before every frame
                     effect->updateEffect(0);
                     if (effect->needsSetup())
@@ -989,6 +998,15 @@ int main(int argc, char** argv)
         check(withMotion < 2.5 * sdr.step && withMotion < 0.6 * withoutMotion, "taa SDR follows moving content",
               "difference to the frame " + std::to_string(withMotion * 255) + " steps with motion estimation, "
                   + std::to_string(withoutMotion * 255) + " without");
+
+        // frames from before a pause (the effects were off, the game stopped) are another picture: none of them is used
+        std::vector<Image> paused(6, image);
+        paused.push_back(noisy[3]);
+        const auto   continued = gpu.runSequence(taa.factory, sdr, paused, still.get());
+        const auto   resumed   = gpu.runSequence(taa.factory, sdr, paused, still.get(), {0, 0, 0, 0, 0, 0, 300});
+        const double blended = difference(continued.back(), noisy[3]), fresh = difference(resumed.back(), noisy[3]);
+        check(fresh < 0.5 * sdr.step && blended > 2.0 * fresh + sdr.step, "taa SDR starts over after a pause",
+              "difference to the frame after a pause " + std::to_string(fresh * 255) + " steps, without one " + std::to_string(blended * 255));
 
         // HDR: highlights stay, in both kinds of HDR
         const Image bright = texture(0, 0, 4.0f, 12.0f);

@@ -15,13 +15,14 @@ namespace vkPost
     // What is drawn on top of a frame after the effects, and what is copied out of it
     struct OverlayFrame
     {
-        std::string message;                         // on-screen message, empty for none
-        std::string position           = "top-left"; // top-left, top-right, bottom-left, bottom-right
-        uint32_t    scale              = 0;          // 0: from the image height
-        bool        split              = false;      // left half without effects, right half with effects
-        float       splitAt            = 0.5f;       // where the split is, 0..1 of the width
-        bool        screenshot         = false;      // copy the final image (without the message) for a screenshot
-        bool        screenshotOriginal = false;      // also copy the image without effects
+        std::string message;                             // on-screen message, empty for none
+        std::string position           = "top-left";     // top-left, top-right, bottom-left, bottom-right
+        uint32_t    scale              = 0;              // 0: from the image height
+        bool        split              = false;          // left half without effects, right half with effects
+        float       splitAt            = 0.5f;           // where the split is, 0..1 of the width
+        bool        screenshot         = false;          // copy the final image (without the message) for a screenshot
+        bool        screenshotOriginal = false;          // also copy the image without effects
+        VkImage     screenshotSource   = VK_NULL_HANDLE; // Auto HDR: the screenshot's image, SDR in the game's format
     };
 
     // Per-swapchain resources for the on-screen messages, the before/after split view and screenshots.
@@ -48,7 +49,14 @@ namespace vkPost
         VkCommandBuffer record(uint32_t imageIndex, const OverlayFrame& frame);
 
         // After the submission with the screenshot copy finished: the copied pixels, tightly packed in the swapchain's format
+        // (or in the game's, if screenshotIsGameFormat())
         bool readScreenshot(std::vector<uint8_t>& processed, std::vector<uint8_t>* original);
+
+        // whether the last screenshot was taken from the SDR picture before Auto HDR's pass
+        bool screenshotIsGameFormat() const
+        {
+            return screenshotFromSource;
+        }
 
     private:
         struct HostBuffer
@@ -89,8 +97,10 @@ namespace vkPost
 
         HostBuffer screenshotBuffer;
         HostBuffer originalBuffer;
-        bool       screenshotPending = false;
-        bool       originalPending   = false;
+        bool       screenshotPending       = false;
+        bool       originalPending         = false;
+        uint32_t   screenshotBytesPerPixel = 0;     // of the pending screenshot
+        bool       screenshotFromSource    = false; // it is of OverlayFrame::screenshotSource (the game's format)
 
         bool createHostBuffer(VkDeviceSize size, VkBufferUsageFlags usage, bool preferCached, HostBuffer& buffer);
         void destroyHostBuffer(HostBuffer& buffer);
