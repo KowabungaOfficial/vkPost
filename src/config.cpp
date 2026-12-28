@@ -271,7 +271,10 @@ namespace vkPost
         configFileSignature = FileSignature();
         appConfigFilePath.clear();
         appConfigFileSignature = FileSignature();
-        watchedFiles.clear();
+        {
+            std::lock_guard<std::mutex> lock(watchedFilesMutex.mutex);
+            watchedFiles.clear();
+        }
         envKeys.clear();
 
         if (!readFirstExisting(getConfigSearchPaths(), configFilePath, configFileSignature, "config file"))
@@ -401,10 +404,16 @@ namespace vkPost
         {
             return true;
         }
-        for (const auto& [path, signature] : watchedFiles)
         {
-            if (changed(path, signature))
-                return true;
+            std::lock_guard<std::mutex> lock(watchedFilesMutex.mutex);
+            for (const auto& [path, signature] : watchedFiles)
+            {
+                if (changed(path, signature))
+                {
+                    lastChangedFile = path;
+                    return true;
+                }
+            }
         }
         // a per-application config may be created while the game runs, e.g. to try settings for it
         return appConfigFilePath.empty() ? anyExists(getAppConfigSearchPaths()) : changed(appConfigFilePath, appConfigFileSignature);
@@ -412,10 +421,12 @@ namespace vkPost
 
     void Config::watchFile(const std::string& path)
     {
-        if (!path.empty() && watchedFiles.find(path) == watchedFiles.end())
-        {
-            watchedFiles[path] = getFileSignature(path);
-        }
+        if (path.empty())
+            return;
+        // read before taking the lock: a stat() call
+        const FileSignature         signature = getFileSignature(path);
+        std::lock_guard<std::mutex> lock(watchedFilesMutex.mutex);
+        watchedFiles.emplace(path, signature);
     }
 
     bool Config::hasOption(const std::string& option) const
@@ -631,9 +642,18 @@ namespace vkPost
         }
     }
 
+    namespace
+    {
+        const char* const builtins[] = {"cas", "rcas", "dls", "fxaa", "smaa", "deband", "color", "lut", "grain", "vignette", "colorblind", "nis", "taa", "cmaa2", "autohdr", "hdrtonemap"};
+    }
+
+    std::vector<std::string> builtinEffectNames()
+    {
+        return std::vector<std::string>(std::begin(builtins), std::end(builtins));
+    }
+
     std::string builtinEffectName(Config* config, const std::string& effectName)
     {
-        static const char* const builtins[] = {"cas", "rcas", "dls", "fxaa", "smaa", "deband", "color", "lut", "grain", "vignette", "colorblind", "nis", "taa", "cmaa2", "autohdr"};
         std::string name = effectName;
         std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
         const bool builtin = std::any_of(std::begin(builtins), std::end(builtins), [&](const char* b) { return name == b; });

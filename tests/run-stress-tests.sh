@@ -51,14 +51,9 @@ selected() {
     [ -z "${STRESS_ONLY:-}" ] || [[ "$1" =~ $STRESS_ONLY ]]
 }
 
-run() {
-    local name="$1" config="$2"
-    shift 2
-    selected "$name" || return 0
-    local log="$WORK/$name.log"
-    printf 'effects = cas\nlutFile = %s\n' "$LUT" >"$VKPOST_CONFIG_FILE"
-    VKPOST_CONFIG="$config;lutFile=$LUT" LD_PRELOAD="${SANITIZER_PRELOAD:-}" timeout 300 "$TEST" "$@" >"$log" 2>&1
-    local code=$? problems=""
+# the problems in the log of a case that exited with code $2, empty if none
+log_problems() {
+    local log="$1" code="$2" problems=""
     [ "$code" -eq 0 ] || problems+="exit code $code; "
     if grep -qE 'VUID-|SYNC-HAZARD|UNASSIGNED-' "$log"; then
         problems+="validation errors: $(grep -oE '(VUID-[A-Za-z0-9_-]+|SYNC-HAZARD[A-Z_-]*|UNASSIGNED-[A-Za-z0-9_-]+)' "$log" | sort -u | tr '\n' ' '); "
@@ -69,6 +64,12 @@ run() {
     errors="$(grep 'vkPost err' "$log" | grep -vE "${STRESS_EXPECTED_ERRORS:-^$}")"
     [ -n "$errors" ] && problems+="$(head -n1 <<<"$errors"); "
     grep -q 'FAILED' "$log" && problems+="$(grep -m1 'FAILED' "$log"); "
+    printf '%s' "$problems"
+}
+
+# reports a case: passed if there are no problems
+report() {
+    local name="$1" log="$2" problems="$3"
     if [ -z "$problems" ]; then
         echo "PASS  $name"
         PASSED=$((PASSED + 1))
@@ -78,6 +79,55 @@ run() {
         FAILED=$((FAILED + 1))
         FAILED_NAMES+=("$name")
     fi
+}
+
+run() {
+    local name="$1" config="$2"
+    shift 2
+    selected "$name" || return 0
+    local log="$WORK/$name.log"
+    printf 'effects = cas\nlutFile = %s\n' "$LUT" >"$VKPOST_CONFIG_FILE"
+    VKPOST_CONFIG="$config;lutFile=$LUT" LD_PRELOAD="${SANITIZER_PRELOAD:-}" timeout 300 "$TEST" "$@" >"$log" 2>&1
+    report "$name" "$log" "$(log_problems "$log" $?)"
+}
+
+# run_depth <name> <variant> <expected> <config file> [config file written on frame 10]
+# tests/depth_test.cpp with an effect that shows the depth buffer: the middle of a screenshot near the end must be
+# <expected> (64: the scene's depth of 0.25, 0: no depth buffer)
+DEPTH_TEST="$BUILD_DIR/tests/vkpost-depth-test"
+run_depth() {
+    local name="$1" variant="$2" expected="$3" file="$4" later="${5:-}"
+    selected "$name" || return 0
+    local log="$WORK/$name.log" shots="$WORK/$name-shots" frames=60
+    [ -n "$later" ] && frames=100
+    mkdir -p "$shots"
+    printf '%s\n' "$file" >"$VKPOST_CONFIG_FILE"
+    VKPOST_LOG_LEVEL=info VKPOST_CONFIG="effects=depth;depth=$SRC_DIR/tests/shaders/Depth.fx;screenshotAtFrame=$((frames - 5));screenshotDir=$shots" \
+        LD_PRELOAD="${SANITIZER_PRELOAD:-}" timeout 300 "$DEPTH_TEST" "$variant" "$frames" "$later" >"$log" 2>&1
+    local code=$?
+    if [ "$code" -eq 77 ]; then
+        echo "SKIP  $name (the driver has no Vulkan 1.3)"
+        return 0
+    fi
+    local problems value
+    problems="$(log_problems "$log" "$code")"
+    value="$(python3 - "$shots" <<'EOF'
+import os, sys
+from PIL import Image
+files = sorted(os.listdir(sys.argv[1]))
+if files:
+    image = Image.open(os.path.join(sys.argv[1], files[-1])).convert("RGB")
+    print(image.getpixel((image.width // 2, image.height // 2))[0])
+else:
+    print("none")
+EOF
+)"
+    if [ "$value" = none ]; then
+        problems+="no screenshot; "
+    elif [ "$((value - expected))" -lt -2 ] || [ "$((value - expected))" -gt 2 ]; then
+        problems+="the screenshot shows $value, not $expected ($(grep -m1 'depth buffer:' "$log")); "
+    fi
+    report "$name" "$log" "$problems"
 }
 
 for chain in "cas" "smaa:cas:color" "none"; do
@@ -157,6 +207,12 @@ run "fps-limit-threads" "effects=cas;fpsLimit=400" threads
 run "fps-limit-multi" "effects=cas;fpsLimit=400;fpsLimitMethod=early" multi
 run "fps-limit-odd" "effects=cas;fpsLimit=-5;fpsLimitMethod=nonsense" frames 20
 
+# low latency mode: several swapchains, threads, resizes, with and without effects
+run "low-latency-multi" "effects=cas;maxFrameLatency=1" multi
+run "low-latency-threads" "effects=none;maxFrameLatency=2" threads
+run "low-latency-resize" "effects=taa:hdrtonemap;maxFrameLatency=3" resize
+run "hdrtonemap-formats" "effects=hdrtonemap:cas;hdrSaturation=1.2;hdrBlackLevel=0.1" formats
+
 # Auto HDR: on surfaces without HDR (headless) it's off with a message, never in a loop of new swapchains
 NO_HDR="autohdr: the window can't show HDR|some effects could not be loaded|failed: autohdr"
 STRESS_EXPECTED_ERRORS="$NO_HDR" run "autohdr-no-hdr" "effects=cas:autohdr;autoHdrFormat=scrgb" resize
@@ -193,11 +249,12 @@ send_commands() {
         "set $LONG_NAME=1" "set =" "unset casSharpness" "reset" "save" "set smaaEdgeDetection=depth" "menu off"
         "set fpsLimit=900" "set fpsLimit=-3" "set fpsLimit=1e12" "set fpsLimitMethod=early" "set fpsLimit=0"
         "set effects=taa:cmaa2" "set effects=autohdr:cas" "set colorblindType=nonsense" "set autoHdrPeakBrightness=nan"
-        "set taaBlend=2" "set cmaa2Quality=extreme" "set debandIterations=99")
+        "set taaBlend=2" "set cmaa2Quality=extreme" "set debandIterations=99" "set maxFrameLatency=1" "set maxFrameLatency=9"
+        "set maxFrameLatency=0" "set hdrPeakBrightness=400" "set effects=hdrtonemap:cas")
     while [ -e "$WORK/flooding" ] && [ "$i" -lt "$FLOOD_COMMANDS" ]; do
         for folder in "$CONTROL"/*/commands; do
             [ -d "$folder" ] || continue
-            command="${commands[$(( (i * 5 + seed) % ${#commands[@]} ))]}" # 5 and 49 (the commands) are coprime: every command
+            command="${commands[$(( (i * 5 + seed) % ${#commands[@]} ))]}" # 5 and 54 (the commands) are coprime: every command
             printf '%s\n' "$command" >"$folder/.flood-$seed" 2>/dev/null &&
                 mv -f "$folder/.flood-$seed" "$folder/$(date +%s%N)-$seed-$i" 2>/dev/null
             i=$((i + 1))
@@ -294,6 +351,22 @@ elif [ -n "${LIBRASHADER_REQUIRED:-}" ]; then
     FAILED_NAMES+=("retroarch")
 else
     echo "SKIP  RetroArch shaders (librashader isn't installed)"
+fi
+
+# depth capture: the scene's depth buffer of several, in the layouts games leave it in, turned on and off while running
+if [ -f "$DEPTH_TEST" ] && python3 -c 'import PIL' 2>/dev/null; then
+    for variant in renderpass readonly dynamic stencil imageless secondary order resize memreq; do
+        run_depth "depth-$variant" "$variant" 64 "depthCapture = on"
+    done
+    run_depth "depth-turned-on" renderpass 64 "depthCapture = off" "depthCapture = on"
+    run_depth "depth-turned-on-dynamic" dynamic 64 "depthCapture = off" "depthCapture = on"
+    run_depth "depth-turned-off" readonly 0 "depthCapture = on" "depthCapture = off"
+    # without depthCaptureLive it can't be turned on later, the game runs untouched
+    run_depth "depth-not-live" renderpass 0 "$(printf 'depthCapture = off\ndepthCaptureLive = off')" "$(printf 'depthCapture = on\ndepthCaptureLive = off')"
+    run_depth "depth-off" dynamic 0 "depthCapture = off"
+    run_depth "depth-on-not-live" stencil 64 "$(printf 'depthCapture = on\ndepthCaptureLive = off')"
+else
+    echo "SKIP  depth capture (vkpost-depth-test or python3-pil missing)"
 fi
 
 # bypass: the layer stays out of the way completely

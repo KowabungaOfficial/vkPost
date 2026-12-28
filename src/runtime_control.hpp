@@ -9,6 +9,7 @@
 
 #include "frame_limiter.hpp"
 #include "keyboard_input.hpp"
+#include "gamepad_input.hpp"
 #include "remote_control.hpp"
 #include "settings.hpp"
 
@@ -51,20 +52,22 @@ namespace vkPost
     // settings outside of the presets, else the preset of that name
     PresetSwitch switchPreset(Config* config, const std::string& request);
 
-    // A key binding with edge detection: pressed() is true once per key press
+    // A key binding, and a controller button combination for the same action, with edge detection: pressed() is true
+    // once per press
     struct KeyAction
     {
-        KeyBinding binding;
-        bool       held = false;
-        uint64_t   downSinceNs = 0; // for repeated()
-        uint64_t   lastRepeatNs = 0;
+        KeyBinding     binding;
+        GamepadBinding pad;
+        bool           held = false;
+        uint64_t       downSinceNs = 0; // for repeated()
+        uint64_t       lastRepeatNs = 0;
 
-        void set(const std::string& keys);
+        void set(const std::string& keys, const std::string& buttons = "");
 
-        // updates the state, returns true on the frame the key goes down
-        bool pressed(const KeyboardState& keyboard);
-        // like pressed(), and again and again while the key is held (after half a second, 14 times a second)
-        bool repeated(const KeyboardState& keyboard, uint64_t now);
+        // updates the state, returns true on the frame the key (or the buttons) go down
+        bool pressed(const KeyboardState& keyboard, const GamepadState& gamepad);
+        // like pressed(), and again and again while held (after half a second, 14 times a second)
+        bool repeated(const KeyboardState& keyboard, const GamepadState& gamepad, uint64_t now);
     };
 
     // State for runtime control, the same for Vulkan and OpenGL: keys, presets, on-screen messages and reloading when
@@ -78,6 +81,7 @@ namespace vkPost
         bool          splitView           = false;
         bool          screenshotRequested = false;
         KeyboardState keyboard;
+        GamepadState  gamepad;
         KeyAction     toggleKey;
         KeyAction     reloadKey;
         KeyAction     presetKey;
@@ -118,6 +122,7 @@ namespace vkPost
         uint64_t    messageUntilNs = 0;
 
         bool                  screenshotOriginal = false;
+        bool                  screenshotHdr      = true; // HDR frames also as HDR PNGs
         std::string           screenshotDir;
         float                 splitPosition = 0.5f;
         uint64_t              frameCount    = 0;
@@ -125,6 +130,9 @@ namespace vkPost
 
         // fpsLimit, fpsLimitMethod: the present calls wait with limiter.wait()
         FrameLimiter limiter;
+        // low latency mode: how many frames the game may have on the GPU before it starts the next one (0: the
+        // driver's way)
+        int maxFrameLatency = 0;
 
         void applyConfig(Config* config);
         // the options of generalSettings(), applied right away (no effect is rebuilt)
@@ -172,6 +180,16 @@ namespace vkPost
         std::vector<Setting> settings;         // set by the runtime after it built the effects (setSettings)
         bool                 menuOpen      = false;
         size_t               menuSelection = 0; // a row: a component of a setting
+        // the menu's own rows above the settings: the effects in use (move, remove) and one to add an effect
+        std::vector<Setting>     menuRows;       // those rows and then the settings, as the menu shows them
+        size_t                   chainRows = 0;  // how many of menuRows are the effects' rows (with the add row)
+        std::vector<std::string> addCandidates;  // the built-in effects and the installed ReShade shaders
+        size_t                   addCandidate = 0;
+        uint64_t                 addCandidatesNs = 0;
+        // after a change of the chain the selection follows the row it was on (an effect, -2 the add row) until the
+        // effects were built again and their settings changed the rows
+        int                      chainFollow      = -1;
+        bool                     chainFollowWaits = false;
         KeyAction            menuKey, menuUp, menuDown, menuLeft, menuRight, menuPageUp, menuPageDown, menuDefault, menuSave;
         KeyBinding           shiftLeft, shiftRight;
         std::string          menuDisplay;       // the menu's text this frame
@@ -203,6 +221,12 @@ namespace vkPost
 
     private:
         void handleMenu(Config* config, uint64_t now);
+        // the effects of the config ("effects", with changes not saved yet)
+        std::vector<std::string> chainEffects(Config* config) const;
+        // makes the menu's rows: the effects in use, the add row, the settings
+        void buildMenuRows(Config* config, uint64_t now);
+        // the chain changed in the menu: a change like `vkpost set effects=...`, the effects are built again
+        void setChain(Config* config, const std::vector<std::string>& effects, const std::string& message);
         void queueRebuild(const std::string& effect, uint64_t now);
     };
 } // namespace vkPost

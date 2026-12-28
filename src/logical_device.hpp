@@ -9,6 +9,7 @@
 
 #include "vulkan_include.hpp"
 #include "vkdispatch.hpp"
+#include "depth_tracker.hpp"
 
 namespace vkPost
 {
@@ -27,9 +28,13 @@ namespace vkPost
         VkCommandPool            commandPool;
         bool                     supportsMutableFormat;
         bool                     hdrMetadata = false; // VK_EXT_hdr_metadata is enabled (Auto HDR tells the display its brightness)
-        std::vector<VkImage>     depthImages;
-        std::vector<VkFormat>    depthFormats;
-        std::vector<VkImageView> depthImageViews;
+        // depthCapture: the game's depth buffers, and the one the effects read (chosen when the game presents; the view is
+        // ours, depthLayout is the layout the game left it in)
+        DepthTracker             depthTracker;
+        VkImage                  depthImage     = VK_NULL_HANDLE;
+        VkImageView              depthImageView = VK_NULL_HANDLE;
+        VkFormat                 depthFormat    = VK_FORMAT_UNDEFINED;
+        VkImageLayout            depthLayout    = VK_IMAGE_LAYOUT_UNDEFINED;
         VkPipelineCache          pipelineCache = VK_NULL_HANDLE; // see pipeline_cache.hpp
         std::string              pipelineCachePath;
         size_t                   pipelineCacheSavedSize = 0;

@@ -80,4 +80,15 @@ namespace vkPost
     // Converts image data as copied from a swapchain image (tightly packed rows) to 8-bit RGB for a PNG.
     // HDR content is clipped to SDR white. Returns false for unsupported formats.
     bool convertToRgb8(const uint8_t* data, uint32_t width, uint32_t height, VkFormat format, VkColorSpaceKHR colorSpace, std::vector<uint8_t>& rgb);
+
+    // An HDR frame (HDR10 or scRGB) as HDR10: 16 bit PQ code values in BT.2020, with the brightest pixel's light and the
+    // frame's average (nits, for the content light level of the file). False for SDR frames and unsupported formats.
+    bool convertToHdr10Rgb16(const uint8_t*         data,
+                             uint32_t               width,
+                             uint32_t               height,
+                             VkFormat               format,
+                             VkColorSpaceKHR        colorSpace,
+                             std::vector<uint16_t>& rgb,
+                             float&                 maxContentLight,
+                             float&                 maxFrameAverageLight);
 } // namespace vkPost

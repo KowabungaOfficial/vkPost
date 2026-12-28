@@ -66,6 +66,13 @@ namespace vkPost
             destroyEffectChain();
             defaultTransfer.reset();
 
+            if (depthCommandBuffers.size())
+            {
+                pLogicalDevice->vkd.FreeCommandBuffers(
+                    pLogicalDevice->device, pLogicalDevice->commandPool, depthCommandBuffers.size(), depthCommandBuffers.data());
+                depthCommandBuffers.clear();
+                depthRecorded.clear();
+            }
             if (commandBuffersNoEffect.size())
             {
                 pLogicalDevice->vkd.FreeCommandBuffers(

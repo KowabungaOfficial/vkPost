@@ -2,18 +2,22 @@ unit_tests = executable('vkpost-unit-tests',
     'unit_tests.cpp',
     '../src/app_info.cpp',
     '../src/config.cpp',
+    '../src/depth_tracker.cpp',
     '../src/disk_cache.cpp',
     '../src/keyboard_input.cpp',
+    '../src/gamepad_input.cpp',
     '../src/keyboard_input_x11.cpp',
     '../src/logger.cpp',
     '../src/lut_cube.cpp',
     '../src/pixels.cpp',
     '../src/reshade_common.cpp',
     '../src/reshade_preset.cpp',
+    '../src/retroarch_common.cpp',
     '../src/remote_control.cpp',
     '../src/runtime_control.cpp',
     '../src/frame_limiter.cpp',
     '../src/effect_params.cpp',
+    '../src/format.cpp',
     '../src/screenshot.cpp',
     '../src/settings.cpp',
     '../src/stb_image.c',
@@ -21,7 +25,7 @@ unit_tests = executable('vkpost-unit-tests',
     '../src/stb_image_write.c',
     builtin_fx,
     include_directories : vkPost_include_path,
-    dependencies : [x11_dep, reshade_dep, stb_deps, dependency('threads')],
+    dependencies : [x11_dep, reshade_dep, stb_deps, dependency('threads'), dependency('dl')],
     install : false)
 
 test('unit tests', unit_tests)
@@ -37,6 +41,11 @@ vulkan_dep = dependency('vulkan', required: false)
 if vulkan_dep.found()
     executable('vkpost-stress-test',
         'stress_test.cpp',
+        dependencies : [vulkan_dep, dependency('threads')],
+        install : false)
+    # depth capture: render passes, dynamic rendering and the layouts games leave the depth buffer in
+    executable('vkpost-depth-test',
+        'depth_test.cpp',
         dependencies : [vulkan_dep, dependency('threads')],
         install : false)
 endif

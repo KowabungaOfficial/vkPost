@@ -9,6 +9,8 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
+#include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -88,6 +90,9 @@ void main()
             Image                    text;               // on-screen messages
             std::vector<NamedEffect> effects;
             std::vector<std::string> errors;
+
+            // maxFrameLatency: fences after the last frames, the oldest first
+            std::deque<GLsync> latencyFences;
 
             // GPU times: timestamps before the effects and after each, for the last frames (a ring, read when a slot is
             // used again, so that reading never waits for the GPU)
@@ -1072,17 +1077,20 @@ void main()
         return zinkByVulkanLayer.load();
     }
 
-    void beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress)
+    namespace
+    {
+        // the effects of a frame; returns the wait of maxFrameLatency, to be done without the lock
+        std::function<void()> beforeSwapLocked(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress)
     {
         if (!context || width == 0 || height == 0)
         {
-            return;
+            return nullptr;
         }
         std::lock_guard<std::mutex> lock(mutex);
         initConfig();
         if (bypassed)
         {
-            return;
+            return nullptr;
         }
 
         auto& slot = contexts[context];
@@ -1121,9 +1129,40 @@ void main()
         }
         if (!slot->usable)
         {
-            return;
+            return nullptr;
         }
         render(*slot, width, height);
+
+        // maxFrameLatency: a fence after this frame; the game goes on once the GPU finished the frame of maxFrameLatency - 1
+        // swaps ago (1: this one), so that no frames wait in a queue and add input lag
+        Functions& gl = *slot->device;
+        if (control.maxFrameLatency <= 0)
+        {
+            for (GLsync sync : slot->latencyFences)
+                gl.DeleteSync(sync);
+            slot->latencyFences.clear();
+            return nullptr;
+        }
+        if (GLsync sync = gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0))
+            slot->latencyFences.push_back(sync);
+        if (slot->latencyFences.size() < size_t(control.maxFrameLatency))
+            return nullptr;
+        GLsync oldest = slot->latencyFences.front();
+        slot->latencyFences.pop_front();
+        auto clientWaitSync = gl.ClientWaitSync;
+        auto deleteSync     = gl.DeleteSync;
+        return [oldest, clientWaitSync, deleteSync] {
+            clientWaitSync(oldest, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000);
+            deleteSync(oldest);
+        };
+    }
+    } // namespace
+
+    void beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress)
+    {
+        // the wait for the GPU is done without the lock, other contexts' threads go on meanwhile
+        if (std::function<void()> wait = beforeSwapLocked(context, width, height, getProcAddress))
+            wait();
     }
 
     void limitFrame(bool afterSwap, uint64_t window)

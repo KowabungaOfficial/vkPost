@@ -15,8 +15,9 @@ Built in effects:
 - [Auto HDR](#auto-hdr) for SDR games (`autohdr`)
 - [Colorblind filters](#colorblind-filters) that correct or simulate protanopia, deuteranopia, tritanopia and achromatopsia (`colorblind`)
 - Film grain (`grain`) and vignette (`vignette`)
+- [HDR tone mapping](#hdr-tone-mapping) for HDR games (`hdrtonemap`): their highlights fitted to your screen, raised blacks fixed
 
-Plus a [frame rate limiter](#frame-rate-limit) and [effects for the whole desktop](#desktop-effects).
+Plus a [frame rate limiter](#frame-rate-limit), a [low latency mode](#low-latency-mode), [controller buttons](#controller-buttons), [shader hot reload](#reshade-fx-shaders), HDR screenshots, [effects added, moved and removed in the game](#settings-menu), [the game's depth buffer for depth effects](#depth-buffer) and [effects for the whole desktop](#desktop-effects).
 
 Plus [ReShade FX shaders](#reshade-fx-shaders), compiled with ReShade 6.9.1, and [RetroArch's slang shaders](#retroarch-shaders).
 
@@ -34,6 +35,8 @@ vkPost is a continuation of where vkBasalt left off.
 | | vkBasalt | vkPost |
 |---|---|---|
 | Change settings while the game runs | Restart the game | **Settings menu in the game** (arrow keys, saved into the config), `vkpost set casSharpness=0.8`, or save the config: effects reload instantly |
+| Choose effects while the game runs | Edit the config, restart the game | **Add, move and remove effects in the settings menu**: the built-in effects and every installed ReShade shader |
+| Depth effects (SMAA depth, ReShade depth of field, ambient occlusion) | The first depth buffer of the window's size, which can be the UI's or another wrong one; only after a game restart | **The scene's depth buffer**: the one the game's render passes use most, in whatever layout the game left it (render passes, DXVK's and VKD3D-Proton's dynamic rendering); turned on and off while the game runs |
 | A missing shader, texture or LUT, or a typo in `effects` | Game crashes | The effect is skipped with a clear error, the game keeps running |
 | `reshadeIncludePath` not set | Game aborts | Includes and textures are found next to the shader |
 | SMAA edge detection | luma, color | luma, color, **depth** (doesn't touch the UI) |
@@ -47,6 +50,11 @@ vkPost is a continuation of where vkBasalt left off.
 | Color vision deficiencies | | **`colorblind`** corrects (daltonizes) or simulates protanopia, deuteranopia, tritanopia and achromatopsia |
 | Frame rate limit | | **`fpsLimit`**, changed while the game runs (menu, `vkpost set fpsLimit=60`) |
 | The whole desktop | | **`vkpost desktop on`**: color, colorblind and vignette for everything on the screen (Hyprland, KDE Plasma, GNOME, X11 with picom) |
+| HDR games | | **`hdrtonemap`**: highlights rolled off to your screen's peak brightness, raised blacks made black, saturation and brightness |
+| Input lag | | **Low latency mode** (`maxFrameLatency`): the game waits for the GPU instead of queuing frames |
+| Controllers | | **Controller buttons** for every key action (`toggleButton = Back+RB`), and the settings menu with the D-pad |
+| Editing shaders | Restart the game | **Shader hot reload**: saving a shader or a file it includes rebuilds it in the game |
+| Screenshots of HDR games | | **HDR PNG** (16-bit PQ, BT.2020, as HDR viewers read it) next to an SDR PNG with the highlights rolled off |
 | Debanding | vkBasalt's 2018 deband, banding in dark scenes | Deband 3.1's detection (contrast and brightness aware), finer dithering only where it changed pixels |
 | LUTs | Banding in smooth gradients (8-bit interpolation of the GPU) | Interpolated in the shader in full precision (tetrahedral) and dithered |
 | Built-in effects in HDR games | Clip highlights to SDR white | **Every effect works in HDR10 and scRGB**, nothing clipped, checked in CI |
@@ -332,7 +340,7 @@ vignette = /opt/reshade/shaders/Vignette.fx
 
 ### Settings Menu
 
-`menuKey` (`End` by default) opens a menu of the settings of the effects in use: the built-in effects' options, the uniforms of ReShade shaders with their names, ranges and steps from the shader (`ui_label`, `ui_min`, `ui_max`, `ui_step`, `ui_items`, `ui_tooltip`), and the parameters of [RetroArch presets](#retroarch-shaders). Under "vkPost" at the end are settings for every game, like the [frame rate limit](#frame-rate-limit).
+`menuKey` (`End` by default) opens a menu of the settings of the effects in use: the built-in effects' options, the uniforms of ReShade shaders with their names, ranges and steps from the shader (`ui_label`, `ui_min`, `ui_max`, `ui_step`, `ui_items`, `ui_tooltip`), and the parameters of [RetroArch presets](#retroarch-shaders). Under "vkPost" at the end are settings for every game, like the [frame rate limit](#frame-rate-limit) and the [depth buffer](#depth-buffer). Below them is the effect chain, where effects are added, moved and removed.
 
 ![The settings menu with the built-in effects smaa, cas and color, casSharpness selected and a changed smaaDepthThreshold marked with a red star](misc/screenshots/menu-built-in-effects.png)
 
@@ -343,6 +351,7 @@ vignette = /opt/reshade/shaders/Vignette.fx
 * **Up/Down** select a setting, **PgUp/PgDn** jump to the previous or next effect.
 * **Left/Right** change it, with **Shift** ten steps at a time. Held down, the keys repeat. The effect is built again with the new value right away, the others stay as they are.
 * **Backspace** sets it back to its default, **Enter** saves all changed settings into the config file.
+* The effect chain at the end lists the effects in their order (`1. smaa`, `2. cas`, ...). **Left/Right** on one moves it up or down the chain, **Backspace** removes it. On **`+ add`**, **Left/Right** pick from the built-in effects and the ReShade shaders vkPost finds (`reshadeIncludePath`, the folders of [`vkpost shaders`](#reshade-fx-shaders)), with **Shift** ten at a time, and **Enter** adds it at the end. The chain is built again at once; Enter on a setting saves the new `effects` line with the rest (and `Vibrance = Vibrance.fx` for a shader that needs it).
 * `menuKey` closes the menu. Changes that weren't saved stay until the game ends or the config is reloaded with other values, marked `*` in the menu.
 
 Saving keeps the rest of the file as it is: comments, the order, other options. An option that is already there gets its new value, one that is only there commented out (`#lutDither = on`) is uncommented, and others are added at the end. With a preset active they go into the preset's section. A per-game config is written if the game has one. A config that can't be written, like the system-wide `/etc/vkPost.conf` of a package, is copied to `~/.config/vkPost/vkPost.conf` with the changes.
@@ -355,7 +364,7 @@ The game gets the keys too, since a Vulkan layer can't take them away from it: t
 
 * **`splitKey`** shows the frame without effects left of a line and with effects right of it, labeled "original" and "vkPost". `splitPosition` moves the line (0.0 to 1.0) and `splitViewOnLaunch = on` starts with it.
 * **`toggleMode = hold`** makes the toggle key switch the effects only while it is held, for a quick look at the original.
-* **`screenshotKey`** saves the frame with the effects as a PNG in `screenshotDir` (default: your pictures folder + `/vkPost`, e.g. `~/Pictures/vkPost/Cyberpunk2077_2026-12-24_18-30-05-123.png`). With `screenshotOriginal = on` the frame without effects is saved next to it (`..._original.png`), for comparisons. On-screen messages are never in screenshots. The PNG is written on a separate thread; HDR (HDR10 and scRGB) frames are saved clipped to SDR, and with [Auto HDR](#auto-hdr) the screenshot is the SDR picture with the effects, before the conversion to HDR. `screenshotAtFrame = 300:600` takes screenshots at those frames, e.g. to compare presets in a script.
+* **`screenshotKey`** saves the frame with the effects as a PNG in `screenshotDir` (default: your pictures folder + `/vkPost`, e.g. `~/Pictures/vkPost/Cyberpunk2077_2026-12-24_18-30-05-123.png`). With `screenshotOriginal = on` the frame without effects is saved next to it (`..._original.png`), for comparisons. On-screen messages are never in screenshots. The PNG is written on a separate thread. Frames of HDR games (HDR10 and scRGB) are saved twice: as an HDR PNG (`..._hdr.png`, 16-bit PQ in BT.2020 with the `cICP` and `cLLi` chunks, which HDR viewers, Chrome and image editors read as HDR) and as an SDR PNG for everything else, with highlights rolled off instead of clipped. `screenshotHdr = off` saves only the SDR one. With [Auto HDR](#auto-hdr) the screenshot is the SDR picture with the effects, before the conversion to HDR. `screenshotAtFrame = 300:600` takes screenshots at those frames, e.g. to compare presets in a script.
 * **On-screen messages**, in vkPost's red and white like the logo, show what happens: effects on/off, the preset and its effects, reloads, screenshots, and effects that failed to load (also at startup, the most common reason for "vkPost does nothing"). `osd = off` turns them off, `osdDuration`, `osdPosition` (`top-left`, `top-right`, `bottom-left`, `bottom-right`) and `osdScale` change them, `osdOnLaunch = on` shows the effects when the game starts.
 * **GPU times**: `showTimings = on` shows how long each effect takes on the GPU, averaged over half a second, below the messages; `timingsKey` shows and hides them in game. Vulkan games measure them with timestamp queries and OpenGL games with timer queries, read a few frames later so that the game never waits for them.
 
@@ -369,6 +378,36 @@ Compiled shaders are kept in `~/.cache/vkPost` (or `$XDG_CACHE_HOME/vkPost`): th
 ### Frame Rate Limit
 
 `fpsLimit = 60` limits the frame rate of every game with vkPost (Vulkan and OpenGL), `0` (default) turns it off. Like other options it can be set per game, per preset, in the [settings menu](#settings-menu) and with `vkpost set fpsLimit=40`, and it changes at once, without building the effects again. vkPost waits with a precise sleep and a short busy wait at the end, so frames come at even intervals. `fpsLimitMethod = late` (default) holds each finished frame back until its time and then shows it, which gives the smoothest frame times; `early` shows the frame at once and makes the game wait before it starts the next one, so that frame is made from newer input, for the lowest input latency. Each window has its own pace, so a program with two windows shows both at the limit. In Proton games, DXVK's `dxgi.maxFrameRate` and gamescope's `-r` are alternatives; set only one of them.
+
+### Low Latency Mode
+
+`maxFrameLatency = 1` makes the game wait for the GPU to finish a frame before it starts the next one, instead of rendering frames ahead into a queue. Fewer frames in the queue mean less time between your input and the picture, like the low latency modes of the GPU drivers. `1` is the lowest latency, `2` and `3` allow one or two frames in the queue (smoother when the GPU is the bottleneck), `0` (default) leaves it to the game and the driver. It works in Vulkan and OpenGL games, changes at once (menu, `vkpost set maxFrameLatency=1`), and goes well with `fpsLimitMethod = early`. When the GPU is the limit, `1` can cost a few frames per second.
+
+### Controller Buttons
+
+Every key action has a controller button setting, for a combination of buttons on one controller:
+
+```ini
+toggleButton = Back+RB       # effects on/off
+menuButton = Back+LB         # the settings menu
+screenshotButton = Back+X
+```
+
+`toggleButton`, `menuButton`, `screenshotButton`, `splitButton`, `presetButton`, `reloadButton` and `timingsButton`; all are off unless set. The names are those of an Xbox controller: `A`, `B`, `X`, `Y`, `LB`, `RB`, `LT`, `RT`, `Back`, `Start`, `Guide`, `LS` and `RS` (the sticks pressed), `DpadUp`, `DpadDown`, `DpadLeft`, `DpadRight`; PlayStation names work too (`Cross`, `Circle`, `Square`, `Triangle`, `L1`, `R1`, `L2`, `R2`, `Select`, `Options`, `PS`). While the settings menu is open, the D-pad selects and changes settings, `LB` and `RB` jump between effects, `Y` sets a setting back to its default and `Start` saves. The game gets the buttons too, so pick a combination the game doesn't use (Steam's `Guide` button opens Steam's overlay).
+
+vkPost reads the controllers' input devices (`/dev/input/event*`), which the user at the computer can read on most distributions; a controller can be plugged in while the game runs. With Steam Input the buttons work as they are on the controller. On the Steam Deck, the [Decky plugin](decky/README.md) and Steam's own button bindings (to the `vkpost` command) are alternatives.
+
+### Depth Buffer
+
+Effects that use depth (SMAA's `smaaEdgeDetection = depth`, ReShade's depth of field, ambient occlusion, fog and the like) read the game's depth buffer with `depthCapture = on`. It can be turned on and off while the game runs, in the [settings menu](#settings-menu) under "vkPost", with `vkpost set depthCapture=on` or in the config, in Vulkan and OpenGL games.
+
+Games have more than one depth buffer: the scene's, and often one for the UI, the weapon, reflections or shadow maps. In Vulkan games vkPost follows the depth buffers the game creates and how its render passes use them, and takes the one of the window's size that the render passes store the most in a frame (for games that render at a lower resolution, the most used one of the window's aspect ratio). A new one has to win for 30 frames in a row before it replaces the one in use, so the effects don't flicker between two. vkPost also follows the layouts the game's barriers and render passes leave the depth buffer in, in the order the game submits its work, and gives it back in the same layout. This works with render passes, imageless framebuffers and dynamic rendering (DXVK, VKD3D-Proton and newer engines). The log says which one it took: `depth buffer: 1920x1080 D32_SFLOAT, stored by 12 render passes in the last frame, left in DEPTH_STENCIL_ATTACHMENT_OPTIMAL`.
+
+So that it can be turned on later, vkPost creates the game's depth buffers readable by shaders from the start (`depthCaptureLive = on`, the default). If a game runs worse or has problems with that, `depthCaptureLive = off` leaves its depth buffers alone unless `depthCapture = on` when the game starts, as before; turning it on later then needs a restart of the game.
+
+In OpenGL games vkPost takes the depth buffer of the framebuffer the game drew into last that has the window's aspect ratio (games draw the 3D scene into one and copy it into the window), or else the window's own depth buffer.
+
+Some games store depth reversed or upside down: `reshadeDefines = RESHADE_DEPTH_INPUT_IS_REVERSED=0` and the like, see [ReShade FX Shaders](#reshade-fx-shaders). Games that clear the depth buffer before they draw the weapon or the UI leave only that in it at the end of the frame; depth effects can't see the scene there.
 
 ### Desktop Effects
 
@@ -419,6 +458,7 @@ effects = smaa:cas
 | `taa` | `taaBlend` (0.0 to 0.95, default 0.85), `taaMotionEstimation` (default on), `taaSharpen` (0.0 to 1.0, default 0.25), see [Anti-Aliasing](#anti-aliasing) |
 | `cmaa2` | `cmaa2Quality` (`low`, `medium`, `high`, `ultra`, default `high`), `cmaa2ExtraSharpness`, see [Anti-Aliasing](#anti-aliasing) |
 | `colorblind` | `colorblindType` (`protanopia`, `deuteranopia`, `tritanopia`, `achromatopsia`, default `deuteranopia`), `colorblindMode` (`correct` or `simulate`), `colorblindStrength` (0.0 to 1.0, default 1.0), see [Colorblind Filters](#colorblind-filters) |
+| `hdrtonemap` | `hdrPeakBrightness` (80 to 10000 nits, default 1000), `hdrGamePeak` (default 10000), `hdrBlackLevel` (0 to 5 nits, default 0), `hdrSaturation` (0.0 to 2.0, default 1.0), `hdrBrightness` (0.1 to 4.0, default 1.0), see [HDR Tone Mapping](#hdr-tone-mapping) |
 | `autohdr` | `autoHdrPeakBrightness` (200 to 4000 nits, default 1000), `autoHdrPaperWhite` (80 to 500 nits, default 200), `autoHdrHighlights` (1.0 to 8.0, default 2.75), `autoHdrGamma` (1.8 to 2.6, default 2.2), `autoHdrFormat` (`hdr10` or `scrgb`), see [Auto HDR](#auto-hdr) |
 
 #### HDR
@@ -454,7 +494,7 @@ Sharpening works in HDR too: in 10-bit HDR10 swapchains like in SDR, and in scRG
 
 `rcas` is the sharpening pass of AMD FidelityFX Super Resolution 1: it sharpens as much as it can without clipping, from the 4 direct neighbors of each pixel, which makes it cheaper than `cas`. `rcasSharpness = 1.0` is the strongest; FSR's sharpness given in stops (0 is the strongest) is `2^-stops` here, so 0.2 stops is about 0.87.
 
-SMAA with `smaaEdgeDetection = depth` and ReShade shaders that use depth need `depthCapture = on`, which is still experimental. In Vulkan games it needs a game restart. In OpenGL games it doesn't: vkPost takes the depth buffer of the framebuffer the game drew into last that has the window's aspect ratio (games draw the 3D scene into one and copy it into the window), or else the window's own depth buffer.
+SMAA with `smaaEdgeDetection = depth` and ReShade shaders that use depth need `depthCapture = on`, see [Depth Buffer](#depth-buffer).
 
 `nis` is the sharpening of NVIDIA Image Scaling (NIS SDK 1.0.3), without its upscaling: it finds the direction of edges and sharpens along them, and leaves lone hard edges alone so they don't ring. It suits games with fine detail (foliage, textures) more than `cas`.
 
@@ -496,6 +536,18 @@ autoHdrPaperWhite = 203
 
 It needs a window that can get HDR swapchains: HDR turned on in the desktop's display settings (KDE Plasma 6, GNOME 48 and newer, Hyprland) and a native Wayland window with Mesa 25.1 or newer, or with other drivers the [Vulkan HDR layer](https://github.com/Zamundaaa/VK_hdr_layer) (`ENABLE_HDR_WSI=1`). Proton and Wine games need Wine's Wayland mode (`PROTON_ENABLE_WAYLAND=1` in Proton 10 and newer) or gamescope with `--hdr-enabled`; games in X11 or XWayland windows get no HDR swapchains. If the window can't show HDR, vkPost says so and the other effects keep working. Turning `autohdr` on or off while the game runs asks the game to create its swapchain again, which most games do at once; vkPost asks again every two seconds or so for games that wait, and a game that never does gets the change when its window is resized or the game restarts. In the before/after view the original is the game's SDR picture at paper white. It is for Vulkan games (native, DXVK and VKD3D-Proton); OpenGL games get no HDR swapchains on Linux. Games that have HDR of their own look better with it.
 
+#### HDR Tone Mapping
+
+`hdrtonemap` fixes how HDR games look on your screen. Many HDR games send highlights far brighter than the screen can show (up to 10000 nits) and leave it to the screen to clip them, which loses detail in skies, lights and fire; some have blacks that are dark gray, or look washed out. `hdrPeakBrightness` is what your screen shows: highlights above it are rolled off smoothly to it (the EETF of ITU-R BT.2390, as HDR TVs do), on the brightest channel so that colors keep their hue, and everything well below it stays as it is. `hdrGamePeak` is the brightest the game sends, if it is less than 10000 nits (often a setting of the game's own HDR menu). `hdrBlackLevel` is what the game sends as black, in nits: it becomes black and the rest keeps its range. `hdrSaturation` and `hdrBrightness` adjust the whole picture, in linear light.
+
+```ini
+effects = hdrtonemap:cas
+hdrPeakBrightness = 600   # an HDR600 monitor
+hdrBlackLevel = 0.3       # the game's blacks are gray
+```
+
+It works in HDR10 and scRGB games (Vulkan, DXVK and VKD3D-Proton), and passes SDR games on as they are. For SDR games on an HDR screen, see [Auto HDR](#auto-hdr).
+
 #### Reshade Fx Shaders
 
 `vkpost shaders install` downloads ReShade shader collections for every game: ReShade's own shaders, SweetFX, prod80, qUINT, FXShaders, AstrayFX, Marty's iMMERSE, Lilium's HDR shaders and the ReShade port of CRT-Royale, the versions vkPost's tests run every shader of. `vkpost shaders list` shows them, `vkpost shaders install SweetFX iMMERSE` downloads only those (and ReShade's own, whose include files the others need), `vkpost shaders update` gets the versions of a newer vkPost and `vkpost shaders remove NAME` deletes one. They go into `~/.local/share/vkPost/shaders` (or `$XDG_DATA_HOME/vkPost/shaders`), and games find them by file name:
@@ -507,6 +559,8 @@ vibrance = Vibrance.fx
 ```
 
 For Flatpak Steam, put them into its folder: `vkpost shaders install --dir ~/.var/app/com.valvesoftware.Steam/data/vkPost/shaders`. Each collection keeps its license file; they're the work of their authors.
+
+**Shader hot reload**: saving a shader, or a file it includes, rebuilds the effects while the game runs, like saving the config, also after a shader that didn't compile is fixed. RetroArch presets, their shaders and the presets they reference are watched too. `reloadOnShaderChange = off` turns it off (and `reloadOnConfigChange = off` both).
 
 Shaders from anywhere else, e.g. the [reshade repo](https://github.com/crosire/reshade-shaders), work too: give a shader a name, set the name to the shader path and add the name to `effects` like every other effect:
 
@@ -578,6 +632,8 @@ The [HOME](https://en.wikipedia.org/wiki/Home_key) key toggles the effects on an
 | `presetKey` | Next preset |
 | `splitKey` | Before/after view on/off |
 | `screenshotKey` | Save a screenshot |
+
+Each has a [controller button](#controller-buttons) setting too, e.g. `toggleButton = Back+RB`.
 
 ##### Control From Outside The Game
 The `vkpost` command controls the games that run with vkPost, for scripts, keyboard shortcuts of the desktop, controller button bindings (Steam Input can run a command), or a second screen:

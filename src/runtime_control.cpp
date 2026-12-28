@@ -1,5 +1,7 @@
 #include "runtime_control.hpp"
 
+#include <filesystem>
+
 #include <sstream>
 
 #include <cstdio>
@@ -146,22 +148,23 @@ namespace vkPost
         return result;
     }
 
-    void KeyAction::set(const std::string& keys)
+    void KeyAction::set(const std::string& keys, const std::string& buttons)
     {
         binding = parseKeyBinding(keys);
+        pad     = buttons.empty() ? GamepadBinding{} : parseGamepadBinding(buttons);
     }
 
-    bool KeyAction::pressed(const KeyboardState& keyboard)
+    bool KeyAction::pressed(const KeyboardState& keyboard, const GamepadState& gamepad)
     {
-        bool down    = binding.valid() && keyboard.isPressed(binding);
+        bool down    = (binding.valid() && keyboard.isPressed(binding)) || (pad.valid() && gamepad.isPressed(pad));
         bool pressed = down && !held;
         held         = down;
         return pressed;
     }
 
-    bool KeyAction::repeated(const KeyboardState& keyboard, uint64_t now)
+    bool KeyAction::repeated(const KeyboardState& keyboard, const GamepadState& gamepad, uint64_t now)
     {
-        if (pressed(keyboard))
+        if (pressed(keyboard, gamepad))
         {
             downSinceNs  = now;
             lastRepeatNs = now;
@@ -177,21 +180,27 @@ namespace vkPost
 
     void RuntimeControl::applyConfig(Config* config)
     {
-        toggleKey.set(config->getOption<std::string>("toggleKey", "Home"));
-        reloadKey.set(config->getOption<std::string>("reloadKey", ""));
-        presetKey.set(config->getOption<std::string>("presetKey", ""));
-        screenshotKey.set(config->getOption<std::string>("screenshotKey", ""));
-        splitKey.set(config->getOption<std::string>("splitKey", ""));
-        timingsKey.set(config->getOption<std::string>("timingsKey", ""));
-        menuKey.set(config->getOption<std::string>("menuKey", "End"));
-        menuUp.set("Up");
-        menuDown.set("Down");
-        menuLeft.set("Left");
-        menuRight.set("Right");
-        menuPageUp.set("Prior");
-        menuPageDown.set("Next");
-        menuDefault.set("BackSpace");
-        menuSave.set("Return");
+        // controller buttons for the same actions (toggleButton = Back+RB, ...)
+        auto button = [&](const char* option) { return config->getOption<std::string>(option, ""); };
+        toggleKey.set(config->getOption<std::string>("toggleKey", "Home"), button("toggleButton"));
+        reloadKey.set(config->getOption<std::string>("reloadKey", ""), button("reloadButton"));
+        presetKey.set(config->getOption<std::string>("presetKey", ""), button("presetButton"));
+        screenshotKey.set(config->getOption<std::string>("screenshotKey", ""), button("screenshotButton"));
+        splitKey.set(config->getOption<std::string>("splitKey", ""), button("splitButton"));
+        timingsKey.set(config->getOption<std::string>("timingsKey", ""), button("timingsButton"));
+        menuKey.set(config->getOption<std::string>("menuKey", "End"), button("menuButton"));
+        // the menu with a controller: the D-pad, LB and RB for the effects, Y back to the default, Start saves
+        menuUp.set("Up", "DpadUp");
+        menuDown.set("Down", "DpadDown");
+        menuLeft.set("Left", "DpadLeft");
+        menuRight.set("Right", "DpadRight");
+        menuPageUp.set("Prior", "LB");
+        menuPageDown.set("Next", "RB");
+        menuDefault.set("BackSpace", "Y");
+        menuSave.set("Return", "Start");
+        // controllers are read only when a button is set for something
+        gamepad.enable(toggleKey.pad.valid() || reloadKey.pad.valid() || presetKey.pad.valid() || timingsKey.pad.valid()
+                       || screenshotKey.pad.valid() || splitKey.pad.valid() || menuKey.pad.valid());
         shiftLeft  = parseKeyBinding("Shift_L");
         shiftRight = parseKeyBinding("Shift_R");
         const bool configured = config->getOption<bool>("showTimings", false);
@@ -210,6 +219,7 @@ namespace vkPost
         osdScale      = uint32_t(std::clamp(config->getOption<int32_t>("osdScale", 0), 0, 16));
 
         screenshotOriginal = config->getOption<bool>("screenshotOriginal", false);
+        screenshotHdr      = config->getOption<bool>("screenshotHdr", true);
         screenshotDir      = config->getOption<std::string>("screenshotDir", "");
         if (screenshotDir.empty())
         {
@@ -351,20 +361,21 @@ namespace vkPost
     RuntimeControl::Action RuntimeControl::update(Config* config)
     {
         keyboard.update();
+        gamepad.update();
 
-        if (toggleKey.pressed(keyboard) && !holdToToggle)
+        if (toggleKey.pressed(keyboard, gamepad) && !holdToToggle)
         {
             effectsEnabled = !effectsEnabled;
             notify(effectsEnabled ? "effects on" : "effects off");
         }
 
-        if (splitKey.pressed(keyboard))
+        if (splitKey.pressed(keyboard, gamepad))
         {
             splitView = !splitView;
             notify(splitView ? "before/after view on" : "before/after view off");
         }
 
-        if (timingsKey.pressed(keyboard))
+        if (timingsKey.pressed(keyboard, gamepad))
         {
             showTimings = !showTimings;
             timingsText.clear(); // the next times, not those of when they were last shown
@@ -373,16 +384,16 @@ namespace vkPost
         }
 
         frameCount++;
-        if (screenshotKey.pressed(keyboard) || std::find(screenshotFrames.begin(), screenshotFrames.end(), frameCount) != screenshotFrames.end())
+        if (screenshotKey.pressed(keyboard, gamepad) || std::find(screenshotFrames.begin(), screenshotFrames.end(), frameCount) != screenshotFrames.end())
         {
             screenshotRequested = true;
         }
 
-        bool preset = presetKey.pressed(keyboard);
-        bool reload = reloadKey.pressed(keyboard);
+        bool preset = presetKey.pressed(keyboard, gamepad);
+        bool reload = reloadKey.pressed(keyboard, gamepad);
 
         const uint64_t frameNow = nowNs();
-        if (menuKey.pressed(keyboard))
+        if (menuKey.pressed(keyboard, gamepad))
         {
             menuOpen = !menuOpen;
             Logger::info(menuOpen ? "settings menu opened" : "settings menu closed");
@@ -421,9 +432,10 @@ namespace vkPost
             if (now - lastConfigCheckNs > 500000000)
             {
                 lastConfigCheckNs = now;
+                config->lastChangedFile.clear();
                 if (config->fileChanged())
                 {
-                    Logger::info("config file changed");
+                    Logger::info(config->lastChangedFile.empty() ? std::string("config file changed") : "file changed: " + config->lastChangedFile);
                     reload = true;
                 }
             }
@@ -439,7 +451,7 @@ namespace vkPost
             if (!changed.empty())
                 title += " (" + std::to_string(changed.size()) + " not saved)";
             const std::string status  = menuStatusUntilNs > frameNow ? menuStatus : std::string();
-            const std::string display = settingsMenuText(settings, menuSelection, title, changed, status);
+            const std::string display = settingsMenuText(menuRows, menuSelection, title, changed, status);
             if (display != menuDisplay)
                 Logger::debug("menu:\n" + plainText(display));
             menuDisplay = display;
@@ -563,7 +575,7 @@ namespace vkPost
                         continue;
                     }
                     config->setOverride(k, v);
-                    if (builtin.effect == generalSettingsGroup)
+                    if (builtin.effect == generalSettingsGroup && builtin.live)
                         applyGeneralOptions(config);
                     else
                         queueRebuild("", nowNs()); // any option: the effects are built again, all of them
@@ -638,8 +650,10 @@ namespace vkPost
 
     void RuntimeControl::setSettings(std::vector<Setting> newSettings)
     {
-        settings = std::move(newSettings);
-        size_t rows = 0;
+        settings         = std::move(newSettings);
+        chainFollowWaits = false; // the rows are those of the new chain now
+        // the menu's rows: the settings, then the effects' rows
+        size_t rows = chainRows;
         for (const auto& setting : settings)
             rows += setting.components;
         if (menuSelection >= rows)
@@ -662,6 +676,11 @@ namespace vkPost
             Logger::info(fps > 0.0 ? "frame rate limited to " + formatNumber(fps, fps == std::floor(fps) ? 1.0 : 0.1) + " fps" : "no frame rate limit");
         limiter.setLimit(fps);
         limiter.setEarly(toLowerCopy(config->getOption<std::string>("fpsLimitMethod", "late")) == "early");
+        const int latency = std::clamp(config->getOption<int32_t>("maxFrameLatency", 0), 0, 3);
+        if (latency != maxFrameLatency)
+            Logger::info(latency ? "low latency mode: at most " + std::to_string(latency) + " frame" + (latency > 1 ? "s" : "") + " ahead of the GPU"
+                                 : "low latency mode off");
+        maxFrameLatency = latency;
     }
 
     void RuntimeControl::queueRebuild(const std::string& effect, uint64_t now)
@@ -697,10 +716,10 @@ namespace vkPost
             if (s.key == setting.key)
                 s.values = setting.values; // shown right away, before the effect is rebuilt
         }
-        if (setting.effect == generalSettingsGroup)
+        if (setting.effect == generalSettingsGroup && setting.live)
             applyGeneralOptions(config);
         else
-            queueRebuild(setting.effect, nowNs());
+            queueRebuild(setting.effect == generalSettingsGroup ? "" : setting.effect, nowNs());
     }
 
     void RuntimeControl::menuMessage(const std::string& text)
@@ -746,22 +765,109 @@ namespace vkPost
         return true;
     }
 
+    std::vector<std::string> RuntimeControl::chainEffects(Config* config) const
+    {
+        std::vector<std::string> effects;
+        for (const auto& effect : config->getOption<std::vector<std::string>>("effects", {}))
+            if (!effect.empty() && toLowerCopy(effect) != "none")
+                effects.push_back(effect);
+        return effects;
+    }
+
+    // the label of an effect's row: what it is, for a shader its file
+    static std::string chainLabel(Config* config, size_t index, const std::string& effect)
+    {
+        std::string label = std::to_string(index + 1) + ". " + effect;
+        if (builtinEffectName(config, effect).empty())
+        {
+            const std::string value = config->getOption<std::string>(effect, "");
+            if (!value.empty())
+                label += " (" + std::filesystem::path(value).filename().string() + ")";
+        }
+        return label;
+    }
+
+    void RuntimeControl::buildMenuRows(Config* config, uint64_t now)
+    {
+        // what can be added, found again every few seconds (shaders may be installed meanwhile)
+        if (addCandidates.empty() || now - addCandidatesNs > 5000000000ull)
+        {
+            const std::string kept = addCandidate < addCandidates.size() ? addCandidates[addCandidate] : std::string();
+            addCandidates          = builtinEffectNames();
+            for (const auto& shader : installedReshadeShaders(config))
+                addCandidates.push_back(shader);
+            addCandidatesNs = now;
+            auto found      = std::find(addCandidates.begin(), addCandidates.end(), kept);
+            addCandidate    = found != addCandidates.end() ? size_t(found - addCandidates.begin()) : 0;
+        }
+        // the settings first (where the menu opens), the effects' rows at the end (Up from the first setting gets there)
+        menuRows = settings;
+        const std::vector<std::string> effects = chainEffects(config);
+        for (size_t i = 0; i < effects.size(); i++)
+        {
+            Setting row;
+            row.effect  = "effects";
+            row.key     = "";
+            row.label   = chainLabel(config, i, effects[i]);
+            row.type    = Setting::Type::Choice;
+            row.choices = {"Left/Right move, Backspace removes"};
+            row.values  = {0.0};
+            row.tooltip = "the order of the effects: Left and Right (D-pad) move it, Backspace (Y) takes it out; Enter (Start) saves";
+            menuRows.push_back(row);
+        }
+        Setting add;
+        add.effect  = "effects";
+        add.key     = "";
+        add.label   = "+ add";
+        add.type    = Setting::Type::Choice;
+        add.choices = addCandidates;
+        add.values  = {double(addCandidate)};
+        add.tooltip = "Left and Right (Shift: ten at a time) pick an effect or an installed ReShade shader, Enter (Start) adds it";
+        menuRows.push_back(add);
+        chainRows = effects.size() + 1;
+        if (chainFollow != -1)
+        {
+            size_t settingRows = 0;
+            for (const auto& setting : settings)
+                settingRows += size_t(setting.components);
+            menuSelection = settingRows + (chainFollow == -2 ? effects.size() : std::min(size_t(chainFollow), effects.size()));
+            if (!chainFollowWaits)
+                chainFollow = -1;
+        }
+    }
+
+    void RuntimeControl::setChain(Config* config, const std::vector<std::string>& effects, const std::string& message)
+    {
+        std::string joined;
+        for (const auto& effect : effects)
+            joined += (joined.empty() ? "" : ":") + effect;
+        config->setOverride("effects", joined.empty() ? "none" : joined);
+        queueRebuild("", nowNs());
+        chainFollowWaits = true;
+        notify(message);
+        menuMessage(message);
+    }
+
     void RuntimeControl::handleMenu(Config* config, uint64_t now)
     {
-        // the rows: a component of a setting each
+        buildMenuRows(config, now);
+        // the rows: a component of a setting each (the effects' rows have one)
         std::vector<std::pair<size_t, int>> rows;
-        for (size_t i = 0; i < settings.size(); i++)
-            for (int c = 0; c < settings[i].components; c++)
+        for (size_t i = 0; i < menuRows.size(); i++)
+            for (int c = 0; c < menuRows[i].components; c++)
                 rows.emplace_back(i, c);
         // the keys are polled even without rows, so that a key held while the menu opens doesn't fire later
-        const bool up = menuUp.repeated(keyboard, now), down = menuDown.repeated(keyboard, now);
-        const bool left = menuLeft.repeated(keyboard, now), right = menuRight.repeated(keyboard, now);
-        const bool pageUp = menuPageUp.pressed(keyboard), pageDown = menuPageDown.pressed(keyboard);
-        const bool toDefault = menuDefault.pressed(keyboard), save = menuSave.pressed(keyboard);
-        if (save)
-            saveSettings(config);
+        const bool up = menuUp.repeated(keyboard, gamepad, now), down = menuDown.repeated(keyboard, gamepad, now);
+        const bool left = menuLeft.repeated(keyboard, gamepad, now), right = menuRight.repeated(keyboard, gamepad, now);
+        const bool pageUp = menuPageUp.pressed(keyboard, gamepad), pageDown = menuPageDown.pressed(keyboard, gamepad);
+        const bool toDefault = menuDefault.pressed(keyboard, gamepad), save = menuSave.pressed(keyboard, gamepad);
         if (rows.empty())
             return;
+        menuSelection = std::min(menuSelection, rows.size() - 1);
+        // on the add row (the last) Enter adds the effect, everywhere else it saves
+        const bool onAddRow = rows[menuSelection].first + 1 == menuRows.size();
+        if (save && !onAddRow)
+            saveSettings(config);
         menuSelection = std::min(menuSelection, rows.size() - 1);
         if (up)
             menuSelection = menuSelection == 0 ? rows.size() - 1 : menuSelection - 1;
@@ -770,34 +876,100 @@ namespace vkPost
         if (pageUp || pageDown)
         {
             // the first row of the effect before or after the selected one's
-            const std::string effect = settings[rows[menuSelection].first].effect;
+            const std::string effect = menuRows[rows[menuSelection].first].effect;
             size_t            row    = menuSelection;
             if (pageDown)
             {
-                while (row < rows.size() && settings[rows[row].first].effect == effect)
+                while (row < rows.size() && menuRows[rows[row].first].effect == effect)
                     row++;
                 menuSelection = row < rows.size() ? row : 0;
             }
             else
             {
-                while (row > 0 && settings[rows[row].first].effect == effect)
+                while (row > 0 && menuRows[rows[row].first].effect == effect)
                     row--;
-                const std::string previous = settings[rows[row].first].effect;
-                while (row > 0 && settings[rows[row - 1].first].effect == previous)
+                const std::string previous = menuRows[rows[row].first].effect;
+                while (row > 0 && menuRows[rows[row - 1].first].effect == previous)
                     row--;
                 menuSelection = row;
             }
         }
         const auto [index, component] = rows[menuSelection];
+        const bool coarse             = keyboard.isPressed(shiftLeft) || keyboard.isPressed(shiftRight);
+
+        // the effects' rows: move, remove, add
+        const size_t chainStart = menuRows.size() - chainRows;
+        if (index >= chainStart)
+        {
+            std::vector<std::string> effects = chainEffects(config);
+            if (index + 1 == menuRows.size())
+            {
+                if ((left || right) && !addCandidates.empty())
+                {
+                    const long count = long(addCandidates.size()), step = (right ? 1 : -1) * (coarse ? 10 : 1);
+                    addCandidate     = size_t(((long(addCandidate) + step) % count + count) % count);
+                }
+                if (save && addCandidate < addCandidates.size())
+                {
+                    const std::string candidate = addCandidates[addCandidate];
+                    std::string       name      = candidate;
+                    // a shader file: an effect named after it, set to the file (games find it by name)
+                    if (candidate.size() > 3 && candidate.compare(candidate.size() - 3, 3, ".fx") == 0)
+                    {
+                        std::string base;
+                        for (char c : candidate.substr(0, candidate.size() - 3))
+                            if (std::isalnum(static_cast<unsigned char>(c)))
+                                base += char(std::tolower(static_cast<unsigned char>(c)));
+                        if (base.empty() || !builtinEffectName(nullptr, base).empty())
+                            base = "shader" + base;
+                        name = base;
+                        // a name the config uses for something else gets a number
+                        for (int n = 2; config->hasOption(name) && std::filesystem::path(config->getOption<std::string>(name)).filename() != candidate; n++)
+                            name = base + std::to_string(n);
+                        config->setOverride(name, candidate);
+                    }
+                    effects.push_back(name);
+                    setChain(config, effects, "added " + name);
+                    chainFollow = -2; // the add row stays selected: more can be added
+                }
+                return;
+            }
+            // the rows are rows of components: an effect's row is its index after the settings' components
+            const size_t at = index - chainStart;
+            if (at >= effects.size())
+                return;
+            if (left && at > 0)
+            {
+                std::swap(effects[at], effects[at - 1]);
+                setChain(config, effects, effects[at - 1] + " moved up");
+                chainFollow = int(at - 1);
+            }
+            else if (right && at + 1 < effects.size())
+            {
+                std::swap(effects[at], effects[at + 1]);
+                setChain(config, effects, effects[at + 1] + " moved down");
+                chainFollow = int(at + 1);
+            }
+            else if (toDefault)
+            {
+                const std::string removed = effects[at];
+                effects.erase(effects.begin() + long(at));
+                setChain(config, effects, "removed " + removed);
+                chainFollow = effects.empty() ? -2 : int(std::min(at, effects.size() - 1));
+            }
+            return;
+        }
+
+        const size_t setting = index;
         if (left || right)
         {
-            Setting changed = settings[index];
-            changed.nudge(component, right ? 1 : -1, keyboard.isPressed(shiftLeft) || keyboard.isPressed(shiftRight));
+            Setting changed = settings[setting];
+            changed.nudge(component, right ? 1 : -1, coarse);
             changeSetting(config, changed);
         }
         if (toDefault)
         {
-            Setting changed = settings[index];
+            Setting changed = settings[setting];
             changed.values  = changed.defaults;
             changeSetting(config, changed);
             menuMessage(changed.label + " back to its default");

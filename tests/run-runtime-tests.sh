@@ -125,6 +125,11 @@ run_cube reshade-missing-technique "effects=fx;fx=Nope@$TECH_FX" "technique Nope
 run_cube reshade-preset-missing "effects=p;p=$WORK/none.ini" "can't read the ReShade preset"
 run_cube toggled-off "effects=cas;enableOnLaunch=false"
 run_cube nis "effects=nis;nisSharpness=0.8"
+# an SDR game: passed on, with a note
+VKPOST_LOG_LEVEL=info run_cube hdrtonemap-sdr "effects=hdrtonemap:cas;hdrPeakBrightness=600;hdrBlackLevel=0.2" "hdrtonemap: the game isn't HDR"
+run_cube low-latency-1 "effects=cas;maxFrameLatency=1"
+run_cube low-latency-2 "effects=taa;maxFrameLatency=2;fpsLimit=200"
+run_cube low-latency-no-effects "effects=none;maxFrameLatency=1"
 run_cube colorblind-correct "effects=colorblind;colorblindType=protanopia"
 run_cube colorblind-simulate "effects=colorblind;colorblindType=tritan;colorblindMode=simulate;colorblindStrength=0.6"
 run_cube deband-options "effects=deband;debandThreshold=4;debandWeber=0.1;debandRange=24;debandIterations=4"
@@ -511,6 +516,33 @@ FX
                 FAILED_NAMES+=("uniform-$label") ;;
         esac
     done
+
+    echo "== shader hot reload: saving a file the shader includes rebuilds it while the game runs"
+    HOT_DIR="$WORK/hot"
+    mkdir -p "$HOT_DIR"
+    printf '#define HOT_COLOR float3(0.5, 0.5, 0.5)\n' >"$HOT_DIR/HotColor.fxh"
+    sed -e 's/uniform float3 TestColor.*//' -e 's/uniform bool TestEnable.*/#include "HotColor.fxh"/' \
+        -e 's/return float4(TestEnable ? TestColor : float3(0.5, 0.5, 0.5), 1.0);/return float4(HOT_COLOR, 1.0);/' "$UNIFORM_FX" >"$HOT_DIR/Hot.fx"
+    log="$WORK/hot-reload.log"
+    VKPOST_LOG_LEVEL=info VKPOST_CONFIG="effects=hot;hot=$HOT_DIR/Hot.fx" VKPOST_CONFIG_FILE="" \
+        timeout 60 vkcube --width 160 --height 120 >"$log" 2>&1 &
+    CUBE_PID=$!
+    sleep 4
+    WID="$(cube_window)"
+    before=$(saturation "$WID")
+    # saved like an editor does
+    printf '#define HOT_COLOR float3(1.0, 0.0, 0.0)\n' >"$HOT_DIR/HotColor.fxh.new" && mv "$HOT_DIR/HotColor.fxh.new" "$HOT_DIR/HotColor.fxh"
+    sleep 3
+    after=$(saturation "$WID")
+    kill "$CUBE_PID" 2>/dev/null
+    wait "$CUBE_PID" 2>/dev/null
+    if is_gray "$before" && ! is_gray "$after" && grep -q "file changed: $HOT_DIR/HotColor.fxh" "$log"; then
+        check_log hot-reload 0 "$log"
+    else
+        echo "FAIL  hot-reload: saturation $before before, $after after saving the include; $(grep -m1 'file changed' "$log")"
+        FAILED=$((FAILED + 1))
+        FAILED_NAMES+=("hot-reload")
+    fi
 
     echo "== control from outside (vkpost status, preset, screenshot, off, set, reset)"
     # Uniform.fx in gray, and blue in the preset [blue]; the screenshots that vkpost asks for show which is on

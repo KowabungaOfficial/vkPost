@@ -213,6 +213,26 @@ namespace vkPost
         return -1;
     }
 
+    SpecConstants hdrToneMapConstants(Config* config, int encoding)
+    {
+        if (encoding == 0)
+        {
+            static bool told = false;
+            if (!told)
+                Logger::info("hdrtonemap: the game isn't HDR, nothing to do (it is for HDR10 and scRGB games)");
+            told = true;
+        }
+        SpecConstants constants;
+        const float   gamePeak = std::clamp(config->getOption<float>("hdrGamePeak", 10000.0f), 100.0f, 10000.0f);
+        constants.addFloat(std::clamp(config->getOption<float>("hdrPeakBrightness", 1000.0f), 80.0f, 10000.0f));
+        constants.addFloat(gamePeak);
+        constants.addFloat(std::clamp(config->getOption<float>("hdrBlackLevel", 0.0f), 0.0f, 5.0f));
+        constants.addFloat(std::clamp(config->getOption<float>("hdrSaturation", 1.0f), 0.0f, 2.0f));
+        constants.addFloat(std::clamp(config->getOption<float>("hdrBrightness", 1.0f), 0.1f, 4.0f));
+        constants.addInt(encoding);
+        return constants;
+    }
+
     SpecConstants colorblindConstants(Config* config, int encoding)
     {
         SpecConstants constants;

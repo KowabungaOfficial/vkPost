@@ -8,6 +8,7 @@ shader_src = [
     'full_screen_triangle.vert.glsl',
     'fxaa.frag.glsl',
     'grain.frag.glsl',
+    'hdrtonemap.frag.glsl',
     'lut.frag.glsl',
     'nis.frag.glsl',
     'rcas.frag.glsl',

@@ -1,7 +1,9 @@
 #include "screenshot.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cmath>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -18,6 +20,9 @@
 #include "pixels.hpp"
 
 #include "stb_image_write.h"
+
+// stb_image_write's deflate, for the 16 bit PNGs it can't write itself
+extern "C" unsigned char* stbi_zlib_compress(unsigned char* data, int data_len, int* out_len, int quality);
 
 namespace vkPost
 {
@@ -69,6 +74,7 @@ namespace vkPost
             VkFormat             format;
             VkColorSpaceKHR      colorSpace;
             std::string          path;
+            bool                 hdrFile; // an HDR frame is also saved as an HDR PNG (..._hdr.png)
         };
 
         class Writer
@@ -144,6 +150,21 @@ namespace vkPost
 
                     std::string          message;
                     std::vector<uint8_t> rgb;
+                    // the HDR PNG first, from the raw pixels
+                    std::string hdrName, hdrError;
+                    if (job.hdrFile)
+                    {
+                        std::vector<uint16_t> hdr;
+                        float                 maxContentLight = 0.0f, maxFrameAverageLight = 0.0f;
+                        if (convertToHdr10Rgb16(
+                                job.pixels.data(), job.width, job.height, job.format, job.colorSpace, hdr, maxContentLight, maxFrameAverageLight))
+                        {
+                            const std::string hdrPath = job.path.substr(0, job.path.size() - 4) + "_hdr.png";
+                            hdrError                  = writeHdr10Png(hdrPath, hdr, job.width, job.height, maxContentLight, maxFrameAverageLight);
+                            if (hdrError.empty())
+                                hdrName = std::filesystem::path(hdrPath).filename().string();
+                        }
+                    }
                     if (!convertToRgb8(job.pixels.data(), job.width, job.height, job.format, job.colorSpace, rgb))
                     {
                         message = "screenshot failed: unsupported format " + std::to_string(job.format);
@@ -156,7 +177,10 @@ namespace vkPost
                         {
                             // file name first, the directory can be long and is cut off on screen
                             auto path = std::filesystem::path(job.path);
-                            message   = "screenshot saved: " + path.filename().string() + "\nin " + path.parent_path().string();
+                            message   = "screenshot saved: " + path.filename().string() + (hdrName.empty() ? "" : " and " + hdrName) + "\nin "
+                                      + path.parent_path().string();
+                            if (!hdrError.empty())
+                                message += "\nthe HDR PNG failed: " + hdrError;
                         }
                         else
                         {
@@ -260,11 +284,112 @@ namespace vkPost
         return std::string();
     }
 
+    namespace
+    {
+        uint32_t crc32(const uint8_t* data, size_t size, uint32_t crc = 0)
+        {
+            static uint32_t table[256];
+            static bool     ready = [] {
+                for (uint32_t n = 0; n < 256; n++)
+                {
+                    uint32_t c = n;
+                    for (int k = 0; k < 8; k++)
+                        c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+                    table[n] = c;
+                }
+                return true;
+            }();
+            (void) ready;
+            crc = ~crc;
+            for (size_t i = 0; i < size; i++)
+                crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+            return ~crc;
+        }
+
+        void putBigEndian(std::vector<uint8_t>& out, uint32_t value)
+        {
+            for (int shift = 24; shift >= 0; shift -= 8)
+                out.push_back(uint8_t(value >> shift));
+        }
+
+        void putChunk(std::vector<uint8_t>& out, const char type[4], const std::vector<uint8_t>& data)
+        {
+            putBigEndian(out, uint32_t(data.size()));
+            const size_t start = out.size();
+            out.insert(out.end(), type, type + 4);
+            out.insert(out.end(), data.begin(), data.end());
+            putBigEndian(out, crc32(&out[start], out.size() - start));
+        }
+    } // namespace
+
+    std::string writeHdr10Png(
+        const std::string& path, const std::vector<uint16_t>& rgb, uint32_t width, uint32_t height, float maxContentLight, float maxFrameAverageLight)
+    {
+        if (rgb.size() != size_t(width) * height * 3 || width == 0 || height == 0)
+            return "no pixels";
+        // rows with the "up" filter: the difference to the row above compresses better than the values themselves
+        const size_t         rowBytes = size_t(width) * 6;
+        std::vector<uint8_t> raw((rowBytes + 1) * height);
+        std::vector<uint8_t> row(rowBytes), above(rowBytes, 0);
+        for (uint32_t y = 0; y < height; y++)
+        {
+            for (size_t x = 0; x < size_t(width) * 3; x++)
+            {
+                row[x * 2]     = uint8_t(rgb[size_t(y) * width * 3 + x] >> 8);
+                row[x * 2 + 1] = uint8_t(rgb[size_t(y) * width * 3 + x]);
+            }
+            uint8_t* out = &raw[y * (rowBytes + 1)];
+            out[0]       = 2;
+            for (size_t i = 0; i < rowBytes; i++)
+                out[1 + i] = uint8_t(row[i] - above[i]);
+            above.swap(row);
+        }
+        int            compressedSize = 0;
+        unsigned char* compressed     = stbi_zlib_compress(raw.data(), int(raw.size()), &compressedSize, 6);
+        if (!compressed)
+            return "can't compress";
+
+        std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+        std::vector<uint8_t> header;
+        putBigEndian(header, width);
+        putBigEndian(header, height);
+        header.insert(header.end(), {16, 2, 0, 0, 0}); // 16 bit RGB, deflate, no interlacing
+        putChunk(png, "IHDR", header);
+        // cICP: BT.2020 primaries (9), PQ (16), RGB (0), full range: what HDR viewers and browsers go by
+        putChunk(png, "cICP", {9, 16, 0, 1});
+        // cLLi: the content light level, in 0.0001 cd/m2
+        std::vector<uint8_t> light;
+        putBigEndian(light, uint32_t(std::lround(std::clamp(maxContentLight, 0.0f, 10000.0f) * 10000.0f)));
+        putBigEndian(light, uint32_t(std::lround(std::clamp(maxFrameAverageLight, 0.0f, 10000.0f) * 10000.0f)));
+        putChunk(png, "cLLi", light);
+        putChunk(png, "IDAT", std::vector<uint8_t>(compressed, compressed + compressedSize));
+        std::free(compressed);
+        putChunk(png, "IEND", {});
+
+        std::error_code error;
+        auto            parent = std::filesystem::path(path).parent_path();
+        if (!parent.empty())
+            std::filesystem::create_directories(parent, error);
+        const std::string tmp  = path + ".tmp";
+        FILE*             file = std::fopen(tmp.c_str(), "wb");
+        if (!file)
+            return "can't write " + tmp + ": " + std::strerror(errno);
+        bool ok = std::fwrite(png.data(), 1, png.size(), file) == png.size();
+        ok      = std::fclose(file) == 0 && ok;
+        if (!ok || std::rename(tmp.c_str(), path.c_str()) != 0)
+        {
+            std::remove(tmp.c_str());
+            return "can't write " + path;
+        }
+        return std::string();
+    }
+
     namespace ScreenshotWriter
     {
-        void queue(std::vector<uint8_t> pixels, uint32_t width, uint32_t height, VkFormat format, VkColorSpaceKHR colorSpace, std::string path)
+        void queue(
+            std::vector<uint8_t> pixels, uint32_t width, uint32_t height, VkFormat format, VkColorSpaceKHR colorSpace, std::string path, bool hdrFile)
         {
-            writer().queue(Job{std::move(pixels), width, height, format, colorSpace, std::move(path)});
+            writer().queue(Job{std::move(pixels), width, height, format, colorSpace, std::move(path), hdrFile});
         }
 
         std::vector<std::string> takeResults()

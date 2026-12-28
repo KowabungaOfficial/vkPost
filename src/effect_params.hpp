@@ -40,6 +40,9 @@ namespace vkPost
     // colorblindType (protanopia, deuteranopia, tritanopia, achromatopsia), colorblindMode (correct, simulate),
     // colorblindStrength; encoding: 0 SDR, 1 scRGB, 2 HDR10
     SpecConstants colorblindConstants(Config* config, int encoding);
+    // hdrPeakBrightness, hdrGamePeak, hdrBlackLevel, hdrSaturation, hdrBrightness; encoding: 0 SDR (passed on as it
+    // is), 1 scRGB, 2 HDR10
+    SpecConstants hdrToneMapConstants(Config* config, int encoding);
     // the index of a colorblindType name (also protan, deutan, tritan, protanomaly, ..., or 0 to 3), -1 if unknown
     int parseColorblindType(std::string type);
 
