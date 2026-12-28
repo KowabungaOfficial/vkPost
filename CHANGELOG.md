@@ -12,6 +12,7 @@
 - A setting set back to its value from before the change (Backspace on a default, Right and then Left) stayed marked as changed and was saved. Now it doesn't count as a change
 - `vkpost set` checks a built-in effect's option also when that effect isn't in use, so `vkpost set casSharpness=nonsense` can't be saved into the config. Numbers with something after them (`0.5x`) aren't numbers there either, as in the config, and `vkpost set =1` says it has no key
 - A save was in the log twice, once as "saved 1 settings"
+- `vkpost settings` showed a game that was just closing as " (pid ):" with no settings
 
 ### Tests
 - A fuzzer for the on-screen text and its markup, the menu with labels and tooltips from shaders, values typed in, and saving into config files (which has to read back what it wrote), also in CI
