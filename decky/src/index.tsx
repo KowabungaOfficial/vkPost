@@ -63,7 +63,7 @@ function configNumber(value: number): string {
 function SettingSliders({ setting, onSet }: { setting: Setting; onSet: (key: string, value: string) => void }) {
   const [values, setValues] = useState<number[]>(setting.values);
   const lastChange = useRef(0);
-  const timer = useRef<number | undefined>();
+  const timer = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (Date.now() - lastChange.current > 2000) setValues(setting.values);
   }, [setting.value]);
