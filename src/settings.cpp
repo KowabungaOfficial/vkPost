@@ -99,7 +99,7 @@ namespace vkPost
                 {generalSettingsGroup, "fpsLimitMethod", T::Choice, 0, 0, 1, 1, {"late", "early"}},
                 {generalSettingsGroup, "maxFrameLatency", T::Int, 0, 0, 3, 1, {}},
                 {generalSettingsGroup, "depthCapture", T::Bool, 0, 0, 1, 1, {}},
-                {generalSettingsGroup, "upscale", T::Choice, 0, 0, 4, 1, {"off", "fsr", "sharp", "integer", "bilinear"}},
+                {generalSettingsGroup, "upscale", T::Choice, 0, 0, 5, 1, {"off", "fsr", "nis", "sharp", "integer", "bilinear"}},
                 {generalSettingsGroup, "renderScale", T::Float, 0.75, 0.25, 1.0, 0.05, {}},
                 {generalSettingsGroup, "upscaleSharpness", T::Float, 0.8, 0.0, 1.0, 0.05, {}},
                 {generalSettingsGroup, "frameGeneration", T::Bool, 0, 0, 1, 1, {}},

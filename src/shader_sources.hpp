@@ -29,6 +29,10 @@ namespace vkPost
 #include "crtbeam.frag.h"
     };
 
+    const std::vector<uint32_t> nisscale_frag = {
+#include "nisscale.frag.h"
+    };
+
     const std::vector<uint32_t> upscale_frag = {
 #include "upscale.frag.h"
     };

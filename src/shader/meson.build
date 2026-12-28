@@ -11,6 +11,7 @@ shader_src = [
     'hdrtonemap.frag.glsl',
     'easu.frag.glsl',
     'upscale.frag.glsl',
+    'nisscale.frag.glsl',
     'crtbeam.frag.glsl',
     'lut.frag.glsl',
     'nis.frag.glsl',

@@ -393,6 +393,7 @@ EOF
         fi
     }
     run_upscale "upscale-fsr" "effects=cas;upscale=fsr;renderScale=0.5;screenshotAtFrame=50" 640x480 frames 60
+    run_upscale "upscale-nis" "effects=cas;upscale=nis;renderScale=0.6;upscaleSharpness=0.7;screenshotAtFrame=50" 640x480 frames 60
     run_upscale "upscale-fsr-no-rcas" "effects=smaa;upscale=fsr;upscaleSharpness=0;renderScale=0.67;screenshotAtFrame=50" 640x480 frames 60
     run_upscale "upscale-integer" "effects=cas;upscale=integer;renderResolution=300x200;screenshotAtFrame=50" 640x480:black-corner frames 60
     run_upscale "upscale-sharp-overlay" "effects=none;upscale=sharp;renderScale=0.4;screenshotAtFrame=50;screenshotOriginal=on;splitViewOnLaunch=on;osdOnLaunch=on" \

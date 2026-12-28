@@ -137,9 +137,14 @@ namespace vkPost
 
     SpecConstants nisConstants(Config* config, int encoding)
     {
+        return nisConstantsFor(config->getOption<float>("nisSharpness", 0.5f), encoding);
+    }
+
+    SpecConstants nisConstantsFor(float sharpness, int encoding)
+    {
         // NVScalerUpdateConfig of NIS_Config.h (NVIDIA Image Scaling SDK v1.0.3)
-        const float sharpness = std::clamp(config->getOption<float>("nisSharpness", 0.5f), 0.0f, 1.0f);
-        const bool  hdr       = encoding != 0;
+        sharpness       = std::clamp(sharpness, 0.0f, 1.0f);
+        const bool  hdr = encoding != 0;
         const float slider    = sharpness - 0.5f;
         const float maxScale  = slider >= 0.0f ? 1.25f : 1.75f;
         const float minScale  = slider >= 0.0f ? 1.25f : 1.0f;

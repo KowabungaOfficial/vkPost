@@ -21,6 +21,8 @@ namespace vkPost
             return UpscaleMode::Off;
         if (lower == "fsr" || lower == "fsr1" || lower == "easu" || lower == "on")
             return UpscaleMode::Fsr;
+        if (lower == "nis")
+            return UpscaleMode::Nis;
         if (lower == "sharp" || lower == "sharp-bilinear" || lower == "sharpbilinear")
             return UpscaleMode::Sharp;
         if (lower == "integer" || lower == "int" || lower == "nearest")
@@ -28,7 +30,7 @@ namespace vkPost
         if (lower == "bilinear" || lower == "linear")
             return UpscaleMode::Bilinear;
         if (error)
-            *error = "upscale: unknown upscaler \"" + value + "\" (fsr, sharp, integer, bilinear or off)";
+            *error = "upscale: unknown upscaler \"" + value + "\" (fsr, nis, sharp, integer, bilinear or off)";
         return UpscaleMode::Off;
     }
 
@@ -86,7 +88,7 @@ namespace vkPost
                                  std::vector<VkImage>            outputImages,
                                  const VkSwapchainCreateInfoKHR& swapchainCreateInfo,
                                  Config*                         pConfig,
-                                 bool                            scrgb,
+                                 int                             encoding,
                                  std::shared_ptr<Effect>         before) : pLogicalDevice(pLogicalDevice), before(std::move(before))
     {
         if (mode == UpscaleMode::Fsr)
@@ -109,10 +111,20 @@ namespace vkPost
                 SpecConstants rcas;
                 rcas.addFloat(sharpness);
                 rcas.addBool(false);
-                rcas.addInt(scrgb ? 1 : 0);
+                rcas.addInt(encoding == 1 ? 1 : 0);
                 passes.push_back(
                     std::make_shared<FragmentEffect>(pLogicalDevice, format, outputExtent, fullImages, outputImages, pConfig, rcas_frag, rcas));
             }
+        }
+        else if (mode == UpscaleMode::Nis)
+        {
+            SpecConstants constants = nisConstantsFor(pConfig->getOption<float>("upscaleSharpness", 0.5f), encoding);
+            constants.addFloat(float(inputExtent.width));
+            constants.addFloat(float(inputExtent.height));
+            constants.addFloat(float(outputExtent.width));
+            constants.addFloat(float(outputExtent.height));
+            passes.push_back(
+                std::make_shared<FragmentEffect>(pLogicalDevice, format, outputExtent, inputImages, outputImages, pConfig, nisscale_frag, constants));
         }
         else
         {

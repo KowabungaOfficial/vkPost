@@ -118,7 +118,7 @@ VKPOST_LOG_LEVEL=info run_cube extra-crt "effects=cas;crtBeam=on;crtBeamFrames=3
 VKPOST_LOG_LEVEL=info run_cube extra-framegen "effects=cas;frameGeneration=on" "frame generation (2x"
 
 # upscaling: vkcube takes the smaller window size vkPost tells it (X11), the screenshot has the window's size
-for mode in fsr sharp integer bilinear; do
+for mode in fsr nis sharp integer bilinear; do
     VKPOST_LOG_LEVEL=info run_cube "upscale-$mode" "effects=cas;upscale=$mode;renderScale=0.5;screenshotAtFrame=10;screenshotDir=$WORK/upscale-$mode" \
         "upscale: the game renders at"
     size="$(python3 -c 'import sys,os; from PIL import Image; d=sys.argv[1]; f=sorted(os.listdir(d)); print("%dx%d" % Image.open(os.path.join(d, f[-1])).size if f else "none")' "$WORK/upscale-$mode" 2>/dev/null)"

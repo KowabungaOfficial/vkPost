@@ -556,7 +556,9 @@ namespace vkPost
                                                toSwapchain ? pLogicalSwapchain->images : chainTarget(pLogicalSwapchain),
                                                pLogicalSwapchain->swapchainCreateInfo,
                                                pConfig.get(),
-                                               isFloatFormat(pLogicalSwapchain->outputFormat),
+                                               isFloatFormat(pLogicalSwapchain->outputFormat)                               ? 1
+                                               : pLogicalSwapchain->outputColorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT ? 2
+                                                                                                                       : 0,
                                                before);
     }
 

@@ -13,11 +13,12 @@
 
 namespace vkPost
 {
-    // upscale = fsr | sharp | integer | bilinear: 0 when off or unknown (error: what was wrong)
+    // upscale = fsr | nis | sharp | integer | bilinear: Off when off or unknown (error: what was wrong)
     enum class UpscaleMode
     {
         Off,
         Fsr,
+        Nis,
         Sharp,
         Integer,
         Bilinear,
@@ -31,7 +32,8 @@ namespace vkPost
 
     // The last pass with upscaling: the picture the game rendered (and the effects processed) at its smaller size into the
     // swapchain image of the window's size. FSR is EASU into an image of the window's size and then RCAS (upscaleSharpness,
-    // 0 for none) into the swapchain image. before: a pass that runs first (Auto HDR's into the small images it reads).
+    // 0 for none) into the swapchain image; NIS is NVIDIA Image Scaling's upscaler with its sharpening (upscaleSharpness).
+    // before: a pass that runs first (Auto HDR's into the small images it reads). encoding: 0 SDR, 1 scRGB, 2 HDR10.
     class UpscaleEffect : public Effect
     {
     public:
@@ -44,7 +46,7 @@ namespace vkPost
                       std::vector<VkImage>            outputImages,
                       const VkSwapchainCreateInfoKHR& swapchainCreateInfo,
                       Config*                         pConfig,
-                      bool                            scrgb,
+                      int                             encoding,
                       std::shared_ptr<Effect>         before = nullptr);
         ~UpscaleEffect();
 
