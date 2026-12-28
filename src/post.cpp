@@ -44,6 +44,7 @@
 #include "config_paths.hpp"
 
 #include "effect.hpp"
+#include "effect_retroarch.hpp"
 #include "effect_fxaa.hpp"
 #include "effect_cas.hpp"
 #include "effect_dls.hpp"
@@ -189,6 +190,17 @@ namespace vkPost
                                                     config,
                                                     pLogicalSwapchain->swapchainCreateInfo.imageColorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT);
 
+        if (isRetroArchEffect(config, effectName))
+            return std::make_shared<RetroArchEffect>(pLogicalDevice,
+                                                     pLogicalSwapchain->format,
+                                                     extent,
+                                                     inputImages,
+                                                     outputImages,
+                                                     config,
+                                                     effectName,
+                                                     pLogicalSwapchain->swapchainCreateInfo.imageColorSpace,
+                                                     pLogicalSwapchain->imageCount);
+
         return std::make_shared<ReshadeEffect>(pLogicalDevice,
                                                pLogicalSwapchain->format,
                                                extent,
@@ -264,6 +276,28 @@ namespace vkPost
                             pLogicalSwapchain->commandBuffersEffect,
                             pLogicalSwapchain->timestampPool);
         Logger::debug("wrote effect command buffers");
+    }
+
+    // The effect command buffer of one image recorded again, for effects that record every frame (RetroArch shaders);
+    // its last submission is done, the other images' may still run
+    void rerecordEffectCommandBuffer(LogicalSwapchain* pLogicalSwapchain, uint32_t index)
+    {
+        LogicalDevice* pLogicalDevice = pLogicalSwapchain->pLogicalDevice;
+        pLogicalDevice->vkd.FreeCommandBuffers(pLogicalDevice->device, pLogicalDevice->commandPool, 1, &pLogicalSwapchain->commandBuffersEffect[index]);
+        pLogicalSwapchain->commandBuffersEffect[index] = allocateCommandBuffer(pLogicalDevice, 1)[0];
+        VkImage     depthImage;
+        VkImageView depthImageView;
+        VkFormat    depthFormat;
+        getCurrentDepth(pLogicalDevice, depthImage, depthImageView, depthFormat);
+        writeCommandBuffers(pLogicalDevice,
+                            pLogicalSwapchain->effects,
+                            depthImage,
+                            depthImageView,
+                            depthFormat,
+                            {pLogicalSwapchain->commandBuffersEffect[index]},
+                            pLogicalSwapchain->timestampPool,
+                            index,
+                            false);
     }
 
     // The GPU time of each effect from the last submission of image index (whose fence was waited for), for the on-screen
@@ -437,6 +471,9 @@ namespace vkPost
         {
             const std::string& name = pLogicalSwapchain->effectNames[i];
             if (std::find(names.begin(), names.end(), name) == names.end())
+                continue;
+            // RetroArch parameters change without building the effect again
+            if (pLogicalSwapchain->effects[i]->updateSettings(pConfig.get()))
                 continue;
             auto& errors = pLogicalSwapchain->effectErrors;
             errors.erase(std::remove_if(errors.begin(), errors.end(), [&](const std::string& e) { return e.rfind(name + ": ", 0) == 0; }), errors.end());
@@ -1260,6 +1297,12 @@ namespace vkPost
             }
 
             const bool effectsActive = control.effectsActive();
+            // RetroArch shaders record their commands for each frame
+            if (effectsActive
+                && std::any_of(pLogicalSwapchain->effects.begin(), pLogicalSwapchain->effects.end(), [](const auto& e) { return e->recordsEveryFrame(); }))
+            {
+                rerecordEffectCommandBuffer(pLogicalSwapchain, index);
+            }
             if (i == 0 && control.showTimings)
             {
                 readEffectTimes(pLogicalSwapchain, index, effectsActive);

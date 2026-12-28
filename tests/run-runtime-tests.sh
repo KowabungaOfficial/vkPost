@@ -279,6 +279,115 @@ if [ -n "${RESHADE_SHADERS:-}" ]; then
     done
 fi
 
+# whether librashader is installed, for the RetroArch shader tests; LIBRASHADER_REQUIRED=1 fails them without it
+librashader_installed() {
+    local dir
+    for dir in ${LD_LIBRARY_PATH//:/ }; do
+        ls "$dir"/librashader.so* >/dev/null 2>&1 && return 0
+    done
+    ldconfig -p 2>/dev/null | grep -q 'librashader\.so'
+}
+
+# retroarch_color <name> <VKPOST_CONFIG> <expected r,g,b>: a screenshot at the eighth frame has that color (within 3)
+retroarch_color() {
+    local name="$1" config="$2" expected="$3"
+    local log="$WORK/$name.log" shots="$WORK/$name-shots" color=""
+    VKPOST_CONFIG="$config;screenshotDir=$shots;screenshotAtFrame=8" timeout 120 vkcube --c 14 --width 160 --height 120 >"$log" 2>&1
+    local code=$?
+    local shot
+    shot="$(ls "$shots"/*.png 2>/dev/null | head -n1)"
+    [ -n "$shot" ] && color="$(convert "$shot" -colorspace sRGB -format '%[fx:int(255*mean.r+0.5)],%[fx:int(255*mean.g+0.5)],%[fx:int(255*mean.b+0.5)]' info:)"
+    if awk -v a="$color" -v b="$expected" 'BEGIN { if (split(a, x, ",") != 3) exit 1; split(b, y, ","); for (i = 1; i <= 3; i++) { d = x[i] - y[i]; if (d < -3 || d > 3) exit 1 } }'; then
+        check_log "$name" "$code" "$log"
+    else
+        echo "FAIL  $name: expected $expected, got '$color'"
+        FAILED=$((FAILED + 1))
+        FAILED_NAMES+=("$name")
+    fi
+}
+
+RETROARCH="$SRC_DIR/tests/shaders/retroarch"
+if librashader_installed && command -v convert >/dev/null; then
+    echo "== RetroArch shader presets (librashader)"
+    run_cube retroarch-invert "effects=crt;crt=$RETROARCH/invert.slangp"
+    run_cube retroarch-two-passes "effects=crt:cas;crt=$RETROARCH/two-passes.slangp"
+    run_cube retroarch-with-depth "effects=smaa:crt;crt=$RETROARCH/two-passes.slangp;smaaEdgeDetection=depth;depthCapture=on"
+    VKPOST_DISABLE_MUTABLE_FORMAT=1 run_cube retroarch-no-mutable "effects=crt;crt=$RETROARCH/invert.slangp"
+    run_cube retroarch-shader-path "effects=crt;crt=invert.slangp;retroarchShaderPath=/nonexistent:$RETROARCH"
+    # fill.slangp fills the picture with the color its parameters say (gray), or with its texture's (magenta);
+    # the texture is destroyed with the chain (librashader leaves it, the validation layer reports it at vkDestroyDevice)
+    retroarch_color retroarch-fill "effects=crt;crt=$RETROARCH/fill.slangp" "128,128,128"
+    retroarch_color retroarch-parameters "effects=crt;crt=$RETROARCH/fill.slangp;crt.FILL_RED=1;crt.FILL_GREEN=0;crt.FILL_BLUE=0" "255,0,0"
+    retroarch_color retroarch-parameters-plain "effects=crt;crt=$RETROARCH/fill.slangp;crt.FILL_RED=0;FILL_GREEN=1;crt.FILL_BLUE=1" "0,255,255"
+    retroarch_color retroarch-texture "effects=crt;crt=$RETROARCH/fill.slangp;crt.FILL_FROM_LUT=1" "255,0,255"
+    # what can't work is skipped with a message
+    run_cube retroarch-missing-preset "effects=crt:cas;crt=nowhere/none.slangp" "RetroArch shader preset nowhere/none.slangp not found"
+    printf 'shaders = 1\nshader0 = missing.slang\n' >"$WORK/broken.slangp"
+    run_cube retroarch-broken-preset "effects=crt;crt=$WORK/broken.slangp" 'effect "crt" could not be loaded'
+    if ! ldconfig -p 2>/dev/null | grep -q 'librashader\.so'; then
+        LD_LIBRARY_PATH="" run_cube retroarch-no-library "effects=crt;crt=$RETROARCH/invert.slangp" "RetroArch shaders need librashader, which isn't installed"
+    fi
+
+    # parameters changed while the game runs
+    if [ -f "$BUILD_DIR/src/vkpost" ]; then
+        log="$WORK/retroarch-live.log"
+        shots="$WORK/retroarch-live-shots"
+        mkdir -p "$shots"
+        export XDG_CACHE_HOME="$WORK/retroarch-cache"
+        VKPOST_CONFIG="effects=crt;crt=$RETROARCH/fill.slangp;screenshotDir=$shots" VKPOST_CONFIG_FILE="" \
+            timeout 60 vkcube --width 160 --height 120 >"$log" 2>&1 &
+        CUBE_PID=$!
+        sleep 4
+        problems=""
+        live_color() {
+            local before after
+            before="$(ls "$shots" | wc -l)"
+            sh "$BUILD_DIR/src/vkpost" screenshot >>"$WORK/retroarch-live-cli.log" 2>&1
+            for _ in $(seq 50); do
+                after="$(ls "$shots" | wc -l)"
+                [ "$after" -gt "$before" ] && break
+                sleep 0.1
+            done
+            sleep 0.3
+            convert "$shots/$(ls -t "$shots" | head -n1)" -colorspace sRGB -format '%[fx:int(255*mean.r+0.5)],%[fx:int(255*mean.g+0.5)],%[fx:int(255*mean.b+0.5)]' info: 2>/dev/null
+        }
+        color="$(live_color)"
+        case "$color" in 12[5-9],12[5-9],12[5-9] | 13[01],13[01],13[01]) ;; *) problems+="at first the screenshot is '$color'; " ;; esac
+        sh "$BUILD_DIR/src/vkpost" set crt.FILL_BLUE=1 >>"$WORK/retroarch-live-cli.log" 2>&1 || problems+="set failed; "
+        sleep 0.5
+        color="$(live_color)"
+        case "$color" in 12[5-9],12[5-9],25[2-5] | 13[01],13[01],25[2-5]) ;; *) problems+="after vkpost set crt.FILL_BLUE=1 the screenshot is '$color'; " ;; esac
+        sh "$BUILD_DIR/src/vkpost" settings | grep -q "crt.FILL_BLUE = 1 .*\[changed, not saved\]" ||
+            problems+="vkpost settings: $(sh "$BUILD_DIR/src/vkpost" settings 2>&1 | tr '\n' ' '); "
+        sh "$BUILD_DIR/src/vkpost" reset >>"$WORK/retroarch-live-cli.log" 2>&1
+        sleep 0.5
+        color="$(live_color)"
+        case "$color" in 12[5-9],12[5-9],12[5-9] | 13[01],13[01],13[01]) ;; *) problems+="after vkpost reset the screenshot is '$color'; " ;; esac
+        kill "$CUBE_PID" 2>/dev/null
+        wait "$CUBE_PID" 2>/dev/null
+        unset XDG_CACHE_HOME
+        if [ -n "$problems" ]; then
+            echo "FAIL  retroarch-live: $problems"
+            FAILED=$((FAILED + 1))
+            FAILED_NAMES+=("retroarch-live")
+        else
+            check_log retroarch-live 0 "$log"
+        fi
+    fi
+
+    # real presets, when RETROARCH_SLANG_SHADERS names a copy of https://github.com/libretro/slang-shaders
+    for preset in crt/crt-royale.slangp crt/crt-lottes.slangp crt/zfast-crt.slangp crt/crt-geom.slangp ntsc/ntsc-256px-svideo.slangp; do
+        [ -n "${RETROARCH_SLANG_SHADERS:-}" ] && [ -f "$RETROARCH_SLANG_SHADERS/$preset" ] || continue
+        run_cube "retroarch-$(basename "$preset" .slangp)" "effects=crt;crt=$preset;retroarchShaderPath=$RETROARCH_SLANG_SHADERS"
+    done
+elif [ -n "${LIBRASHADER_REQUIRED:-}" ]; then
+    echo "FAIL  retroarch: librashader not found (LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-})"
+    FAILED=$((FAILED + 1))
+    FAILED_NAMES+=("retroarch")
+else
+    echo "== skipping RetroArch shader tests (librashader isn't installed)"
+fi
+
 if command -v xdotool >/dev/null && command -v import >/dev/null && command -v xwininfo >/dev/null; then
     echo "== interactive: image output, toggle key, live reload, resize"
 

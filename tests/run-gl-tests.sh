@@ -72,6 +72,15 @@ fail() {
     FAILED_NAMES+=("$1")
 }
 
+# whether librashader is installed, for the RetroArch shader tests; LIBRASHADER_REQUIRED=1 fails them without it
+librashader_installed() {
+    local dir
+    for dir in ${LD_LIBRARY_PATH//:/ }; do
+        ls "$dir"/librashader.so* >/dev/null 2>&1 && return 0
+    done
+    ldconfig -p 2>/dev/null | grep -q 'librashader\.so'
+}
+
 # within 3 of each component: "r,g,b" "r,g,b"
 color_near() {
     awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, ","); split(b, y, ","); for (i = 1; i <= 3; i++) { d = x[i] - y[i]; if (d < -3 || d > 3) exit 1 } exit 0 }'
@@ -360,6 +369,26 @@ VKPOST_GL_HIDE_EXTENSIONS="$ES_BARE" run_app es-bare-storage-r8 "effects=fx;fx=N
     "in a format that this OpenGL ES driver can't store to" -- --api egl --profile es
 VKPOST_GL_HIDE_EXTENSIONS="$ES_BARE" run_app es-bare-gpu-times "effects=cas;showTimings=on" "$RED" "$BLUE" "" -- --api egl --profile es
 
+echo "== programs that draw only what changed (buffer age, like browsers and compositors)"
+# the effects would be put on the picture again and again (half the saturation every frame); the buffer age is 0 with
+# them, so the program draws everything, and the real age without them
+for variant in "egl:--api egl" "egl-es:--api egl --profile es" "egl-compat:--api egl --profile compat"; do
+    name="${variant%%:*}"
+    read -r -a options <<<"${variant#*:}"
+    run_app "buffer-age-$name" "effects=color;colorSaturation=0.5" "144,67,67" "57,57,133" "" -- --partial --frames 8 "${options[@]}"
+    if ! grep -q '^buffer age 0$' "$WORK/buffer-age-$name.log"; then
+        if grep -q 'buffer age unsupported' "$WORK/buffer-age-$name.log"; then
+            echo "      (this driver has no buffer age)"
+        else
+            fail "buffer-age-$name-reported" "$(grep '^buffer age' "$WORK/buffer-age-$name.log")"
+        fi
+    fi
+done
+run_app buffer-age-bypassed "effects=color;colorSaturation=0.5;bypass=on" "$RED" "$BLUE" "" -- --partial --frames 8 --api egl
+if grep -q '^buffer age 0$' "$WORK/buffer-age-bypassed.log"; then
+    fail buffer-age-bypassed-real "the buffer age is 0 with vkPost bypassed"
+fi
+
 echo "== controls"
 # png_pixel <file> <x> <y>: "r,g,b"
 png_pixel() {
@@ -568,6 +597,62 @@ grep -q "^colorSaturation = 0$" "$SETTINGS_CONF" || problems+="the config is now
 grep -q "> colorSaturation" "$WORK/settings-menu.log" || problems+="the menu didn't show colorSaturation selected; "
 color_near "$(awk '/^pixel top/ { print $3 }' "$WORK/settings-menu.log")" "$GRAY_TOP" || problems+="not gray at the end; "
 if [ -z "$problems" ]; then pass settings-menu; else fail settings-menu "$problems"; fi
+
+echo "== RetroArch shader presets (librashader)"
+RETROARCH="$SRC_DIR/tests/shaders/retroarch"
+if librashader_installed; then
+    # invert.slangp inverts the picture; two-passes.slangp copies it at half the size, then mixes it halfway with its inverse
+    run_app retroarch-invert "effects=crt;crt=$RETROARCH/invert.slangp" "51,204,204" "204,204,51" ""
+    run_app retroarch-invert-compat "effects=crt;crt=$RETROARCH/invert.slangp" "51,204,204" "204,204,51" "" -- --profile compat
+    run_app retroarch-invert-egl "effects=crt;crt=$RETROARCH/invert.slangp" "51,204,204" "204,204,51" "" -- --api egl
+    run_app retroarch-invert-legacy "effects=crt;crt=$RETROARCH/invert.slangp" "51,204,204" "204,204,51" "" -- --profile legacy
+    run_app retroarch-invert-fbo-bound "effects=crt;crt=$RETROARCH/invert.slangp" "51,204,204" "204,204,51" "" -- --fbo
+    run_app retroarch-two-passes "effects=crt;crt=$RETROARCH/two-passes.slangp" "128,128,128" "128,128,128" ""
+    run_app retroarch-in-a-chain "effects=crt:color;crt=$RETROARCH/invert.slangp;colorSaturation=0" "171,171,171" "193,193,193" ""
+    # a preset named relative to retroarchShaderPath
+    run_app retroarch-shader-path "effects=crt;crt=invert.slangp;retroarchShaderPath=/nonexistent:$RETROARCH" "51,204,204" "204,204,51" ""
+    # fill.slangp fills the picture with the color its parameters say (gray), or with its texture's (magenta)
+    run_app retroarch-parameters "effects=crt;crt=$RETROARCH/fill.slangp;crt.FILL_RED=1;crt.FILL_GREEN=0;crt.FILL_BLUE=0" "255,0,0" "255,0,0" ""
+    run_app retroarch-parameters-plain "effects=crt;crt=$RETROARCH/fill.slangp;crt.FILL_RED=0;FILL_GREEN=1;crt.FILL_BLUE=1" "0,255,255" "0,255,255" ""
+    # a resize builds the chain again: what librashader left of the old one (its texture, programs, buffers) is deleted
+    VKPOST_LOG_LEVEL=debug run_app retroarch-texture-resize "effects=crt;crt=$RETROARCH/fill.slangp;crt.FILL_FROM_LUT=1" "255,0,255" "255,0,255" \
+        "OpenGL objects librashader left" -- --resize-at 3 --frames 8
+    # what can't work is skipped with a message, the game goes on with the other effects
+    run_app retroarch-es "effects=crt;crt=$RETROARCH/invert.slangp" "$RED" "$BLUE" "RetroArch shaders don't work in OpenGL ES games" -- --api egl --profile es
+    run_app retroarch-missing-preset "effects=crt:color;crt=nowhere/none.slangp;colorSaturation=0" "$GRAY_TOP" "$GRAY_BOTTOM" \
+        "RetroArch shader preset nowhere/none.slangp not found"
+    printf 'shaders = 1\nshader0 = missing.slang\n' >"$WORK/broken.slangp"
+    run_app retroarch-broken-preset "effects=crt;crt=$WORK/broken.slangp" "$RED" "$BLUE" 'effect "crt" could not be loaded'
+    if ! ldconfig -p 2>/dev/null | grep -q 'librashader\.so'; then
+        LD_LIBRARY_PATH="" run_app retroarch-no-library "effects=crt;crt=$RETROARCH/invert.slangp" "$RED" "$BLUE" \
+            "RetroArch shaders need librashader, which isn't installed"
+    fi
+
+    # parameters changed while the game runs: vkpost set, settings, reset
+    interactive retroarch-live "effects=crt;crt=$RETROARCH/fill.slangp" --frames 120
+    problems=""
+    sh "$LAUNCHER" set crt.FILL_RED=0 >>"$WORK/retroarch-live-cli.log" 2>&1 || problems+="set failed; "
+    sh "$LAUNCHER" settings 2>&1 | grep -q "crt.FILL_RED = 0 .*\[changed, not saved\]" ||
+        problems+="vkpost settings: $(sh "$LAUNCHER" settings 2>&1 | tr '\n' ' '); "
+    sh "$LAUNCHER" set crt.FILL_BLUE=1 >>"$WORK/retroarch-live-cli.log" 2>&1 || problems+="set failed; "
+    sh "$LAUNCHER" set crt.FILL_GREEN=nonsense >>"$WORK/retroarch-live-cli.log" 2>&1
+    finish
+    problems+="$(check_run retroarch-live "$CODE" "$WORK/retroarch-live.log" "isn't a value for crt.FILL_GREEN")"
+    color_near "$(awk '/^pixel top/ { print $3 }' "$WORK/retroarch-live.log")" "0,128,255" ||
+        problems+="the color at the end is $(awk '/^pixel top/ { print $3 }' "$WORK/retroarch-live.log"); "
+    if [ -z "$problems" ]; then pass retroarch-live; else fail retroarch-live "$problems"; fi
+
+    # real presets, when RETROARCH_SLANG_SHADERS names a copy of https://github.com/libretro/slang-shaders
+    for preset in crt/crt-royale.slangp crt/crt-lottes.slangp crt/zfast-crt.slangp crt/crt-geom.slangp ntsc/ntsc-256px-svideo.slangp; do
+        [ -n "${RETROARCH_SLANG_SHADERS:-}" ] && [ -f "$RETROARCH_SLANG_SHADERS/$preset" ] || continue
+        name="$(basename "$preset" .slangp)"
+        run_app "retroarch-$name" "effects=crt;crt=$preset;retroarchShaderPath=$RETROARCH_SLANG_SHADERS" "" "" ""
+    done
+elif [ -n "${LIBRASHADER_REQUIRED:-}" ]; then
+    fail retroarch "librashader not found (LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-})"
+else
+    echo "SKIP  RetroArch shaders (librashader isn't installed)"
+fi
 
 # remoteControl = off: no folder
 VKPOST_CONFIG_FILE="$WORK/control.conf" VKPOST_CONFIG="remoteControl=off" LD_PRELOAD="$PRELOAD" timeout 120 "$APP" --frames 6 \

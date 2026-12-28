@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cmath>
 #include "gl_shader_sources.hpp"
+#include "retroarch_common.hpp"
 
 #include "config.hpp"
 #include "effect_params.hpp"
@@ -24,6 +25,7 @@ namespace vkPost::gl
 {
     std::unique_ptr<Effect>
     createReshadeEffect(Device& device, Config* config, const std::string& name, uint32_t width, uint32_t height, GLenum format);
+    std::unique_ptr<Effect> createRetroArchEffect(Device& device, Config* config, const std::string& name, GLenum format);
 
     Image createImage(Device& device, GLenum format, uint32_t width, uint32_t height, uint32_t levels)
     {
@@ -649,6 +651,8 @@ namespace vkPost::gl
             return std::make_unique<LutEffect>(device, loadLut(config), hdr, bits);
         if (name == "smaa")
             return std::make_unique<SmaaEffect>(device, config, width, height, hdr);
+        if (isRetroArchEffect(config, effectName))
+            return createRetroArchEffect(device, config, effectName, format);
         return createReshadeEffect(device, config, effectName, width, height, format);
     }
 } // namespace vkPost::gl

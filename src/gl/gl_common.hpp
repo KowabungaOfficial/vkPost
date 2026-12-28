@@ -48,6 +48,7 @@ namespace vkPost::gl
         GLuint      emptyVao      = 0; // full-screen triangles are made from gl_VertexID
         GLuint      linearSampler = 0; // linear, clamp to edge, no mip maps: the sampler of the built-in effects
         GLuint      framebuffer   = 0; // a framebuffer for the effects' passes
+        Functions::GetProcAddress getProcAddress = nullptr; // the application's, for libraries that load OpenGL themselves
 
         Functions& operator*()
         {
@@ -93,6 +94,11 @@ namespace vkPost::gl
 
         // the settings of a ReShade or RetroArch shader, for the settings menu (built-in effects' come from the config)
         virtual const std::vector<Setting>* settings() const { return nullptr; }
+        // takes the config's new settings without being built again (RetroArch parameters); false: build it again
+        virtual bool updateSettings(Config* /*config*/) { return false; }
+
+        // the texture units the effect binds, whose bindings the runtime restores (it restores 16 anyway)
+        virtual int textureUnits() const { return 0; }
     };
 
     // sRGB encoding of writes into sRGB images: switched on desktop OpenGL, always on in OpenGL ES (and kept on there)

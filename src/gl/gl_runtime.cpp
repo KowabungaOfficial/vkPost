@@ -181,7 +181,8 @@ void main()
             }
             gl.GetIntegerv(GL_MAJOR_VERSION, &state.device.major);
             gl.GetIntegerv(GL_MINOR_VERSION, &state.device.minor);
-            state.device.es = es;
+            state.device.es             = es;
+            state.device.getProcAddress = getProcAddress;
             if (es)
             {
                 // OpenGL ES 3.2 has what vkPost uses of OpenGL 4.3, partly as extensions (the addresses can exist without
@@ -382,6 +383,9 @@ void main()
             for (auto& effect : state.effects)
             {
                 if (std::find(names.begin(), names.end(), effect.name) == names.end())
+                    continue;
+                // RetroArch parameters change without building the effect again
+                if (effect.effect->updateSettings(config.get()))
                     continue;
                 effect.effect->destroy(state.device);
                 effect.effect.reset();
@@ -632,12 +636,13 @@ void main()
         void render(ContextState& state, uint32_t width, uint32_t height)
         {
             Functions& gl = *state.device;
-            int imageUnits = 0;
+            int imageUnits = 0, textureUnitsUsed = textureUnits;
             for (const auto& named : state.effects)
             {
-                imageUnits = std::max(imageUnits, named.effect ? named.effect->imageUnits() : 0);
+                imageUnits       = std::max(imageUnits, named.effect ? named.effect->imageUnits() : 0);
+                textureUnitsUsed = std::max(textureUnitsUsed, named.effect ? named.effect->textureUnits() : 0);
             }
-            state.state.capture(gl, state.device.compatibility, textureUnits, imageUnits);
+            state.state.capture(gl, state.device.compatibility, textureUnitsUsed, imageUnits);
             state.state.setDefaults(gl);
             try
             {

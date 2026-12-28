@@ -77,18 +77,55 @@ jobs:
           sh build/src/vkpost shaders remove --dir /tmp/shaders-remove qUINT
           [ -d /tmp/shaders-remove/reshade-shaders/Shaders ] && [ ! -e /tmp/shaders-remove/qUINT ]
 
+      - name: librashader, from the cache
+        # for the RetroArch shader tests; built from a pinned commit, kept in the cache per commit and architecture
+        id: librashader
+        uses: actions/cache@v6
+        with:
+          path: /tmp/librashader
+          key: librashader-9d0116f86aadb866b0275b19a9fe48ee29b165e7-${{ runner.arch }}-ubuntu-26.04
+
+      - name: Build librashader
+        if: steps.librashader.outputs.cache-hit != 'true'
+        run: |
+          command -v cargo >/dev/null || { curl --proto '=https' -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; . "$HOME/.cargo/env"; }
+          git clone --filter=blob:none https://github.com/SnowflakePowered/librashader /tmp/librashader-src
+          git -C /tmp/librashader-src checkout --detach 9d0116f86aadb866b0275b19a9fe48ee29b165e7
+          (cd /tmp/librashader-src && cargo run -p librashader-build-script -- --profile release)
+          mkdir -p /tmp/librashader
+          cp /tmp/librashader-src/target/release/librashader.so /tmp/librashader/
+
+      - name: Get RetroArch's slang shaders (the folders of the presets the tests run)
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/libretro/slang-shaders /tmp/slang-shaders
+          git -C /tmp/slang-shaders sparse-checkout set crt include misc ntsc blurs
+          git -C /tmp/slang-shaders checkout --detach 16d0b66f03744185bdeb674e068f7702047942e6
+
       - name: Stress tests
+        env:
+          LD_LIBRARY_PATH: /tmp/librashader
+          LIBRASHADER_REQUIRED: 1
+          RETROARCH_SLANG_SHADERS: /tmp/slang-shaders
         run: tests/run-stress-tests.sh build
 
       - name: Runtime tests
         env:
           RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR:/tmp/shaders/crt-royale
+          LD_LIBRARY_PATH: /tmp/librashader
+          LIBRASHADER_REQUIRED: 1
+          RETROARCH_SLANG_SHADERS: /tmp/slang-shaders
         run: tests/run-runtime-tests.sh build
 
       - name: OpenGL tests
         env:
           RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR:/tmp/shaders/crt-royale
+          LD_LIBRARY_PATH: /tmp/librashader
+          LIBRASHADER_REQUIRED: 1
+          RETROARCH_SLANG_SHADERS: /tmp/slang-shaders
         run: tests/run-gl-tests.sh build
+
+      - name: Web browsers (the runner's Firefox and Chrome)
+        run: tests/run-browser-tests.sh build
 
       - name: The portable installer (odd home folders, AppImage environment, no /bin/true, sh, uninstall)
         run: tests/test-install.sh build
@@ -101,6 +138,7 @@ jobs:
           path: |
             /tmp/vkpost-runtime-*/
             /tmp/vkpost-gl-tests-*/
+            /tmp/vkpost-browser-tests-*/
           if-no-files-found: ignore
 
   test-arm64:
@@ -132,17 +170,51 @@ jobs:
       - name: Get ReShade shaders
         run: sh build/src/vkpost shaders install --dir /tmp/shaders
 
+      - name: librashader, from the cache
+        # for the RetroArch shader tests; built from a pinned commit, kept in the cache per commit and architecture
+        id: librashader
+        uses: actions/cache@v6
+        with:
+          path: /tmp/librashader
+          key: librashader-9d0116f86aadb866b0275b19a9fe48ee29b165e7-${{ runner.arch }}-ubuntu-26.04
+
+      - name: Build librashader
+        if: steps.librashader.outputs.cache-hit != 'true'
+        run: |
+          command -v cargo >/dev/null || { curl --proto '=https' -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; . "$HOME/.cargo/env"; }
+          git clone --filter=blob:none https://github.com/SnowflakePowered/librashader /tmp/librashader-src
+          git -C /tmp/librashader-src checkout --detach 9d0116f86aadb866b0275b19a9fe48ee29b165e7
+          (cd /tmp/librashader-src && cargo run -p librashader-build-script -- --profile release)
+          mkdir -p /tmp/librashader
+          cp /tmp/librashader-src/target/release/librashader.so /tmp/librashader/
+
+      - name: Get RetroArch's slang shaders (the folders of the presets the tests run)
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/libretro/slang-shaders /tmp/slang-shaders
+          git -C /tmp/slang-shaders sparse-checkout set crt include misc ntsc blurs
+          git -C /tmp/slang-shaders checkout --detach 16d0b66f03744185bdeb674e068f7702047942e6
+
       - name: Stress tests
+        env:
+          LD_LIBRARY_PATH: /tmp/librashader
+          LIBRASHADER_REQUIRED: 1
+          RETROARCH_SLANG_SHADERS: /tmp/slang-shaders
         run: tests/run-stress-tests.sh build
 
       - name: Runtime tests
         env:
           RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR:/tmp/shaders/crt-royale
+          LD_LIBRARY_PATH: /tmp/librashader
+          LIBRASHADER_REQUIRED: 1
+          RETROARCH_SLANG_SHADERS: /tmp/slang-shaders
         run: tests/run-runtime-tests.sh build
 
       - name: OpenGL tests
         env:
           RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR:/tmp/shaders/crt-royale
+          LD_LIBRARY_PATH: /tmp/librashader
+          LIBRASHADER_REQUIRED: 1
+          RETROARCH_SLANG_SHADERS: /tmp/slang-shaders
         run: tests/run-gl-tests.sh build
 
       - name: The portable installer (odd home folders, AppImage environment, no /bin/true, sh, uninstall)
@@ -186,10 +258,34 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: meson test -C build --print-errorlogs
 
+      - name: librashader, from the cache
+        # for the RetroArch shader tests; built from a pinned commit, kept in the cache per commit and architecture
+        id: librashader
+        uses: actions/cache@v6
+        with:
+          path: /tmp/librashader
+          key: librashader-9d0116f86aadb866b0275b19a9fe48ee29b165e7-${{ runner.arch }}-ubuntu-26.04
+
+      - name: Build librashader
+        if: steps.librashader.outputs.cache-hit != 'true'
+        run: |
+          command -v cargo >/dev/null || { curl --proto '=https' -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; . "$HOME/.cargo/env"; }
+          git clone --filter=blob:none https://github.com/SnowflakePowered/librashader /tmp/librashader-src
+          git -C /tmp/librashader-src checkout --detach 9d0116f86aadb866b0275b19a9fe48ee29b165e7
+          (cd /tmp/librashader-src && cargo run -p librashader-build-script -- --profile release)
+          mkdir -p /tmp/librashader
+          cp /tmp/librashader-src/target/release/librashader.so /tmp/librashader/
+
       - name: Stress tests
+        env:
+          LD_LIBRARY_PATH: /tmp/librashader
+          LIBRASHADER_REQUIRED: 1
         run: tests/run-stress-tests.sh build
 
       - name: Runtime tests
+        env:
+          LD_LIBRARY_PATH: /tmp/librashader
+          LIBRASHADER_REQUIRED: 1
         run: |
           # vkcube isn't built with the sanitizers, their runtimes have to be loaded first
           mkdir -p /tmp/sanitizer-bin
@@ -206,6 +302,8 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          LD_LIBRARY_PATH: /tmp/librashader
+          LIBRASHADER_REQUIRED: 1
         run: |
           # the test programs aren't built with the sanitizers, their runtimes have to be loaded first
           SANITIZER_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)" tests/run-gl-tests.sh build

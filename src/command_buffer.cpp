@@ -32,7 +32,9 @@ namespace vkPost
                              VkImageView                                    depthImageView,
                              VkFormat                                       depthFormat,
                              std::vector<VkCommandBuffer>                   commandBuffers,
-                             VkQueryPool                                    timestamps)
+                             VkQueryPool                                    timestamps,
+                             uint32_t                                       firstImage,
+                             bool                                           giveDepth)
     {
         VkCommandBufferBeginInfo beginInfo = {};
 
@@ -43,7 +45,8 @@ namespace vkPost
 
         for (auto& effect : effects)
         {
-            effect->useDepthImage(depthImageView);
+            if (giveDepth)
+                effect->useDepthImage(depthImageView);
         }
 
         for (uint32_t i = 0; i < commandBuffers.size(); i++)
@@ -84,7 +87,7 @@ namespace vkPost
                                                        &memoryBarrier);
             }
 
-            const uint32_t firstTimestamp = i * static_cast<uint32_t>(effects.size() + 1);
+            const uint32_t firstTimestamp = (firstImage + i) * static_cast<uint32_t>(effects.size() + 1);
             if (timestamps != VK_NULL_HANDLE)
             {
                 pLogicalDevice->vkd.CmdResetQueryPool(commandBuffers[i], timestamps, firstTimestamp, static_cast<uint32_t>(effects.size() + 1));
@@ -93,7 +96,7 @@ namespace vkPost
             for (uint32_t j = 0; j < effects.size(); j++)
             {
                 Logger::debug("before applying effect " + convertToString(effects[j]));
-                effects[j]->applyEffect(i, commandBuffers[i]);
+                effects[j]->applyEffect(firstImage + i, commandBuffers[i]);
                 if (timestamps != VK_NULL_HANDLE)
                 {
                     // when everything before is done: the end of the effect (the effects wait for each other)

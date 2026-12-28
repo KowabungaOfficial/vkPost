@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -517,7 +518,16 @@ namespace
             std::fprintf(stderr, "reload needs VKPOST_CONFIG_FILE\n");
             return 2;
         }
-        const char* chains[] = {"cas", "smaa:cas", "none", "fxaa:deband:color", "dls", "lut", "color:cas:smaa:fxaa"};
+        std::vector<std::string> chains = {"cas", "smaa:cas", "none", "fxaa:deband:color", "dls", "lut", "color:cas:smaa:fxaa"};
+        // VKPOST_STRESS_CHAINS: other chains, separated by |; VKPOST_STRESS_OPTIONS: lines for every config written
+        if (const char* list = std::getenv("VKPOST_STRESS_CHAINS"))
+        {
+            chains.clear();
+            std::stringstream stream(list);
+            for (std::string chain; std::getline(stream, chain, '|');)
+                chains.push_back(chain);
+        }
+        const char* options = std::getenv("VKPOST_STRESS_OPTIONS");
 
         Context   c = init();
         Device    d;
@@ -536,7 +546,9 @@ namespace
                 std::string tmp = std::string(path) + ".tmp";
                 {
                     std::ofstream out(tmp);
-                    out << "effects = " << chains[written % 7] << "\ncasSharpness = 0." << written % 10 << "\n";
+                    out << "effects = " << chains[written % chains.size()] << "\ncasSharpness = 0." << written % 10 << "\n";
+                    if (options)
+                        out << options << "\n";
                 }
                 std::rename(tmp.c_str(), path);
                 written++;
