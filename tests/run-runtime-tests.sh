@@ -944,9 +944,10 @@ PYEOF
         hdr_cube autohdr-effects-off "effects=autohdr;enableOnLaunch=off" 5 7 100 200
         hdr_cube autohdr-split "effects=taa:autohdr;splitView=on;screenshotAtFrame=20;screenshotOriginal=on;screenshotDir=$WORK/hdr-shots" 5 7 100 1000
         ls "$WORK"/hdr-shots/*_original.png >/dev/null 2>&1 || { echo "FAIL  autohdr-screenshots: no screenshot"; FAILED=$((FAILED + 1)); FAILED_NAMES+=("autohdr-screenshots"); }
-        # turned on and off while the game runs: it is asked to make its swapchain again each time
+        # turned on and off while the game runs: it is asked to make its swapchain again each time (the test program is
+        # built with the sanitizers in a sanitizer build: the driver's threads leave allocations that aren't vkPost's)
         log="$WORK/autohdr-switch.log"
-        DISPLAY="$HDR_DISPLAY" VK_ADD_LAYER_PATH="$WORK/hdr-layer" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation:VK_LAYER_VKPOST_test_fake_hdr \
+        ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0:halt_on_error=1}" DISPLAY="$HDR_DISPLAY" VK_ADD_LAYER_PATH="$WORK/hdr-layer" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation:VK_LAYER_VKPOST_test_fake_hdr \
             VKPOST_LOG_LEVEL=info VKPOST_CONFIG_FILE="$WORK/switch.conf" timeout 120 "$BUILD_DIR/tests/vkpost-autohdr-switch-test" "$WORK/switch.conf" >"$log" 2>&1
         code=$?
         if [ "$code" -ne 0 ] || [ "$(grep -c 'autohdr: the window switches to HDR\|autohdr off: the window goes back to SDR' "$log")" -lt 2 ]; then
