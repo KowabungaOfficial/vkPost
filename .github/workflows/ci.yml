@@ -30,7 +30,7 @@ jobs:
             meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
             libwayland-dev libxkbcommon-dev libstb-dev clang \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
-            xvfb xdotool x11-utils imagemagick locales sway wtype grim python3-numpy python3-pil \
+            xvfb xdotool x11-utils x11-apps imagemagick locales sway wtype grim python3-numpy python3-pil \
             libgl-dev libegl-dev libsdl2-dev libgl1-mesa-dri libegl-mesa0 mesa-utils picom
           # the unit tests check that number parsing ignores a comma decimal separator locale
           sudo locale-gen de_DE.UTF-8
@@ -158,7 +158,7 @@ jobs:
             meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
             libwayland-dev libxkbcommon-dev libstb-dev \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
-            xvfb xdotool x11-utils imagemagick locales sway wtype grim python3-numpy python3-pil \
+            xvfb xdotool x11-utils x11-apps imagemagick locales sway wtype grim python3-numpy python3-pil \
             libgl-dev libegl-dev libsdl2-dev libgl1-mesa-dri libegl-mesa0 mesa-utils
           sudo locale-gen de_DE.UTF-8
 
@@ -246,7 +246,7 @@ jobs:
             meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
             libwayland-dev libxkbcommon-dev clang libclang-rt-dev \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
-            xvfb xdotool x11-utils imagemagick locales sway wtype grim python3-numpy python3-pil \
+            xvfb xdotool x11-utils x11-apps imagemagick locales sway wtype grim python3-numpy python3-pil \
             libgl-dev libegl-dev libsdl2-dev libgl1-mesa-dri libegl-mesa0 mesa-utils
           sudo locale-gen de_DE.UTF-8
 

@@ -147,7 +147,7 @@ EOF
         fail "x11: picom" "colored pixels (per mille) before $before, on $on, off $off; $(tr '\n' ' ' <"$WORK/x11.log")"
     fi
 else
-    echo "SKIP  x11 with picom (picom, Xvfb, vkcube or xwd missing)"
+    echo "SKIP  x11 with picom (picom, Xvfb, vkcube or xwd (x11-apps) missing)"
 fi
 
 echo

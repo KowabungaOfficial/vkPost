@@ -959,7 +959,7 @@ PYEOF
         kill "$HDR_XVFB" 2>/dev/null
     fi
 else
-    echo "== skipping the Auto HDR tests (needs the test layer of the build, xwd and python3)"
+    echo "== skipping the Auto HDR tests (needs the test layer of the build, xwd from x11-apps and python3)"
 fi
 
 echo
