@@ -31,7 +31,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libstb-dev clang \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
             xvfb xdotool x11-utils imagemagick locales sway wtype grim python3-numpy python3-pil \
-            libgl-dev libegl-dev libsdl2-dev libgl1-mesa-dri libegl-mesa0 mesa-utils
+            libgl-dev libegl-dev libsdl2-dev libgl1-mesa-dri libegl-mesa0 mesa-utils picom
           # the unit tests check that number parsing ignores a comma decimal separator locale
           sudo locale-gen de_DE.UTF-8
 
@@ -123,6 +123,9 @@ jobs:
           LIBRASHADER_REQUIRED: 1
           RETROARCH_SLANG_SHADERS: /tmp/slang-shaders
         run: tests/run-gl-tests.sh build
+
+      - name: Desktop effects (Hyprland, KDE Plasma and GNOME with stand-ins, picom on X11)
+        run: tests/run-desktop-tests.sh build
 
       - name: Web browsers (the runner's Firefox and Chrome)
         run: tests/run-browser-tests.sh build

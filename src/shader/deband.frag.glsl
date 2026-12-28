@@ -21,150 +21,114 @@
  * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
+ *
+ * Modified and optimized for ReShade by JPulowski
+ * https://reshade.me/forum/shader-presentation/768-deband
+ *
+ * Do not distribute without giving credit to the original author(s).
+ *
+ * vkPost: the banding detection of Deband.fx 3.1 (crosire/reshade-shaders, by JPulowski: a modified standard deviation
+ * and the Weber ratio of the samples around a pixel), with a soft decision instead of an on/off one (no visible border
+ * where debanding starts), several rings of samples for wide bands, a random number per pixel position (no pattern),
+ * and dithering of only the pixels that were changed, at the bits of the swapchain.
  */
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
 layout(set=0, binding=0) uniform sampler2D img;
 
-layout(constant_id = 0) const float screenWidth = 1920;
+layout(constant_id = 0) const float screenWidth  = 1920;
 layout(constant_id = 1) const float screenHeight = 1080;
-layout(constant_id = 2) const float reverseScreenWidth = 1.0/1920.0;
-layout(constant_id = 3) const float reverseScreenHeight = 1.0/1080.0;
-layout(constant_id = 4) const float debandAvgdiff = 3.4;
-layout(constant_id = 5) const float debandMaxdiff = 6.8;
-layout(constant_id = 6) const float debandMiddiff = 3.3;
-layout(constant_id = 7) const float range = 16.0;
-layout(constant_id = 8) const int   iterations = 4;
-layout(constant_id = 9) const int   colorEncoding = 0;
-layout(constant_id = 10) const int  ditherBits = 8; // of the swapchain: 8, or 10 for 10-bit and HDR
+// how much the samples around a pixel may differ from it (their standard deviation) for it to be in a flat area with
+// bands, in steps of 8 bits (1/255 of the range)
+layout(constant_id = 2) const float threshold  = 2.0;
+// the Weber ratio limit: how much the samples may differ relative to their brightness
+layout(constant_id = 3) const float weberLimit = 0.05;
+// the farthest a sample is, in pixels: wider bands need more
+layout(constant_id = 4) const float range      = 16.0;
+// rings of samples, each farther out (1 .. 4)
+layout(constant_id = 5) const int   iterations = 2;
+layout(constant_id = 6) const int   colorEncoding = 0;
+layout(constant_id = 7) const int   ditherBits = 8; // of the swapchain: 8, or 10 for 10-bit and HDR
 #include "hdr.h"
 
 layout(location = 0) in vec2 texcoord;
 layout(location = 0) out vec4 fragColor;
 
-#define textureLod0Offset(img, coord, offset) textureLodOffset(img, coord, 0.0f, offset)
-#define textureLod0(img, coord) toSignal(textureLod(img, coord, 0.0f))
-
-float rand(float x)
+// a hash of a pixel position: uniform in [0, 1), no pattern (Deband.fx's hash of the texture coordinate repeated in the
+// top left corner)
+float hash(uvec3 v)
 {
-    return fract(x / 41.0);
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return float(v.x) * (1.0 / 4294967296.0);
 }
 
-float permute(float x)
+vec3 sampleAt(vec2 coord)
 {
-    return mod(((34.0 * x + 1.0) * x), 289.0);
-}
-
-void analyze_pixels(vec3 ori, sampler2D tex, vec2 texcoord, vec2 _range, vec2 dir, out vec3 ref_avg, out vec3 ref_avg_diff, out vec3 ref_max_diff, out vec3 ref_mid_diff1, out vec3 ref_mid_diff2)
-{
-    // Sample at quarter-turn intervals around the source pixel
-
-    // South-east
-    vec3 ref = textureLod0(tex, texcoord + _range * dir).rgb;
-    vec3 diff = abs(ori - ref);
-    ref_max_diff = diff;
-    ref_avg = ref;
-    ref_mid_diff1 = ref;
-
-    // North-west
-    ref = textureLod0(tex, texcoord + _range * -dir).rgb;
-    diff = abs(ori - ref);
-    ref_max_diff = max(ref_max_diff, diff);
-    ref_avg += ref;
-    ref_mid_diff1 = abs(((ref_mid_diff1 + ref) * 0.5) - ori);
-
-    // North-east
-    ref = textureLod0(tex, texcoord + _range * vec2(-dir.y, dir.x)).rgb;
-    diff = abs(ori - ref);
-    ref_max_diff = max(ref_max_diff, diff);
-    ref_avg += ref;
-    ref_mid_diff2 = ref;
-
-    // South-west
-    ref = textureLod0(tex, texcoord + _range * vec2( dir.y, -dir.x)).rgb;
-    diff = abs(ori - ref);
-    ref_max_diff = max(ref_max_diff, diff);
-    ref_avg += ref;
-    ref_mid_diff2 = abs(((ref_mid_diff2 + ref) * 0.5) - ori);
-
-    ref_avg *= 0.25; // Normalize avg
-    ref_avg_diff = abs(ori - ref_avg);
+    return toSignal(textureLod(img, coord, 0.0).rgb);
 }
 
 void main()
 {
-    // Normalize
-    float avgdiff = debandAvgdiff / 255.0;
-    float maxdiff = debandMaxdiff / 55.0;
-    float middiff = debandMiddiff / 255.0;
-    
-    const int drandom = 436;//TODO very random 
+    vec4  original = textureLod(img, texcoord, 0.0);
+    vec3  ori      = toSignal(original.rgb);
+    uvec2 pixel    = uvec2(gl_FragCoord.xy);
+    vec2  texel    = vec2(1.0 / screenWidth, 1.0 / screenHeight);
+    float t1       = threshold / 255.0;
 
-    // Initialize the PRNG by hashing the position + a random uniform
-    float h = permute(permute(permute(texcoord.x) + texcoord.y) + float(drandom) / 32767.0);
+    vec3 result  = ori;
+    vec3 changed = vec3(0.0);
+    for (int i = 1; i <= iterations; i++)
+    {
+        // a random direction, and a distance in the ring of this iteration
+        float angle = hash(uvec3(pixel, uint(i) * 2u)) * 6.2831853;
+        float dist  = range * (float(i) - hash(uvec3(pixel, uint(i) * 2u + 1u))) / float(iterations);
+        vec2  o     = vec2(cos(angle), sin(angle)) * max(dist, 1.0) * texel;
 
-    vec3 ref_avg; // Average of 4 reference pixels
-    vec3 ref_avg_diff; // The difference between the average of 4 reference pixels and the original pixel
-    vec3 ref_max_diff; // The maximum difference between one of the 4 reference pixels and the original pixel
-    vec3 ref_mid_diff1; // The difference between the average of SE and NW reference pixels and the original pixel
-    vec3 ref_mid_diff2; // The difference between the average of NE and SW reference pixels and the original pixel
+        // samples at quarter turns around the pixel
+        vec3 ref[4];
+        ref[0] = sampleAt(texcoord + o);
+        ref[1] = sampleAt(texcoord - o);
+        ref[2] = sampleAt(texcoord + vec2(-o.y, o.x));
+        ref[3] = sampleAt(texcoord + vec2(o.y, -o.x));
 
-    vec4 ori_alpha = textureLod0(img, texcoord); // Original pixel
-    vec3 ori = ori_alpha.rgb;
-    vec3 res; // Final pixel
+        // the Weber ratio: the mean deviation of the five relative to their brightness (at least 10%, so that dark
+        // gradients, where banding shows the most, still count as flat)
+        vec3 mean = (result + ref[0] + ref[1] + ref[2] + ref[3]) * 0.2;
+        vec3       k    = abs(result - mean);
+        for (int j = 0; j < 4; j++)
+            k += abs(ref[j] - mean);
+        k = k * 0.2 / max(mean, vec3(0.1));
 
-    // Compute a random angle
-    float dir  = rand(permute(h)) * 6.2831853;
-    vec2 o = vec2(cos(dir), sin(dir));
+        // the standard deviation of the samples from the pixel
+        vec3 sd = vec3(0.0);
+        for (int j = 0; j < 4; j++)
+            sd += (ref[j] - result) * (ref[j] - result);
+        sd = sqrt(sd * 0.25);
 
-    for (int i = 1; i <= iterations; ++i) {
-        // Compute a random distance
-        float dist = rand(h) * range * float(i);
-        vec2 pt = dist * vec2(reverseScreenWidth, reverseScreenHeight);
-
-        analyze_pixels(ori, img, texcoord, pt, o,
-                       ref_avg,
-                       ref_avg_diff,
-                       ref_max_diff,
-                       ref_mid_diff1,
-                       ref_mid_diff2);
-
-        vec3 ref_avg_diff_threshold = vec3(avgdiff * float(i));
-        vec3 ref_max_diff_threshold = vec3(maxdiff * float(i));
-        vec3 ref_mid_diff_threshold = vec3(middiff * float(i));
-        
-
-        // Fuzzy logic based pixel selection
-        vec3 factor = pow(clamp(3.0 * (1.0 - ref_avg_diff  / ref_avg_diff_threshold), 0.0, 1.0) *
-                          clamp(3.0 * (1.0 - ref_max_diff  / ref_max_diff_threshold), 0.0, 1.0) *
-                          clamp(3.0 * (1.0 - ref_mid_diff1 / ref_mid_diff_threshold), 0.0, 1.0) *
-                          clamp(3.0 * (1.0 - ref_mid_diff2 / ref_mid_diff_threshold), 0.0, 1.0), vec3(0.1));
-
-        res = mix(ori, ref_avg, factor);
-
-        h = permute(h);
+        // 1 well within the limits, 0 beyond them, smooth in between
+        vec3 flatness = (1.0 - smoothstep(vec3(0.5 * t1), vec3(t1), sd)) * (1.0 - smoothstep(vec3(0.5 * weberLimit), vec3(weberLimit), k));
+        vec3 average  = (ref[0] + ref[1] + ref[2] + ref[3]) * 0.25;
+        result  = mix(result, average, flatness);
+        changed = max(changed, flatness);
     }
 
-	const float dither_bit = float(ditherBits); //Number of bits per channel of the swapchain
+    // dithering of the changed pixels to the steps of the swapchain: the result has finer steps than it can show, and
+    // dithering turns them into a fine noise instead of new bands. Triangular noise of two steps, a different one for
+    // each channel.
+    float step = 1.0 / (exp2(float(ditherBits)) - 1.0);
+    vec3  noise = vec3(hash(uvec3(pixel, 16u)) + hash(uvec3(pixel, 17u)),
+                             hash(uvec3(pixel, 18u)) + hash(uvec3(pixel, 19u)),
+                             hash(uvec3(pixel, 20u)) + hash(uvec3(pixel, 21u))) - 1.0;
+    // float images (scRGB) have finer steps than the 10 bits of the signal: less noise is enough there
+    result += noise * step * changed * (colorEncoding == 1 ? 0.5 : 1.0);
 
-	/*------------------------.
-	| :: Ordered Dithering :: |
-	'------------------------*/
-	//Calculate grid position
-	float grid_position = fract(dot(texcoord, (vec2(screenWidth, screenHeight) * vec2(1.0 / 16.0, 10.0 / 36.0)) + 0.25));
-
-	//Calculate how big the shift should be
-	float dither_shift = 0.25 * (1.0 / (pow(2.0, dither_bit) - 1.0));
-
-	//Shift the individual colors differently, thus making it even harder to see the dithering pattern
-	vec3 dither_shift_RGB = vec3(dither_shift, -dither_shift, dither_shift); //subpixel dithering
-
-	//modify shift acording to grid position.
-	dither_shift_RGB = mix(2.0 * dither_shift_RGB, -2.0 * dither_shift_RGB, grid_position); //shift acording to grid position.
-
-	//shift the color by dither_shift
-	res += dither_shift_RGB;
-
-    fragColor = vec4(fromSignal(res), ori_alpha.a);
+    fragColor = vec4(fromSignal(result), original.a);
 }

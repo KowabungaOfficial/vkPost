@@ -55,6 +55,10 @@
 #include "effect_grain.hpp"
 #include "effect_rcas.hpp"
 #include "effect_vignette.hpp"
+#include "effect_simple.hpp"
+#include "effect_autohdr.hpp"
+#include "effect_params.hpp"
+#include "shader_sources.hpp"
 #include "effect_reshade.hpp"
 #include "effect_transfer.hpp"
 
@@ -149,6 +153,93 @@ namespace vkPost
         return vkPost::getConfiguredEffects(pConfig.get());
     }
 
+    // autohdr is among the effects of the config (it is the last pass, wherever it is in the list)
+    bool autoHdrConfigured()
+    {
+        for (const auto& name : getConfiguredEffects())
+        {
+            if (builtinEffectName(pConfig.get(), name) == "autohdr")
+                return true;
+        }
+        return false;
+    }
+
+    // The HDR format and color space Auto HDR gives an SDR swapchain of the application, if the surface has one: HDR10
+    // (10-bit PQ) or scRGB (16-bit float), the one autoHdrFormat asks for first. Returns 0 for none, 1 HDR10, 2 scRGB.
+    // (whether autohdr is configured or not: the result says if it could be used for this swapchain)
+    int chooseAutoHdr(LogicalDevice* pLogicalDevice, const VkSwapchainCreateInfoKHR* pCreateInfo, VkFormat& format, VkColorSpaceKHR& colorSpace)
+    {
+        if (pCreateInfo->imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR || isFloatFormat(pCreateInfo->imageFormat))
+            return 0; // the game's swapchain is HDR already
+        if (!pLogicalDevice->vki.GetPhysicalDeviceSurfaceFormatsKHR)
+            return 0;
+        uint32_t count = 0;
+        pLogicalDevice->vki.GetPhysicalDeviceSurfaceFormatsKHR(pLogicalDevice->physicalDevice, pCreateInfo->surface, &count, nullptr);
+        std::vector<VkSurfaceFormatKHR> formats(count);
+        if (count == 0
+            || pLogicalDevice->vki.GetPhysicalDeviceSurfaceFormatsKHR(pLogicalDevice->physicalDevice, pCreateInfo->surface, &count, formats.data())
+                   < VK_SUCCESS)
+            return 0;
+        auto find = [&](int kind) {
+            for (const auto& f : formats)
+            {
+                const bool hdr10 = f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT
+                                   && (f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || f.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32);
+                const bool scrgb = f.colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT && f.format == VK_FORMAT_R16G16B16A16_SFLOAT;
+                if ((kind == 1 && hdr10) || (kind == 2 && scrgb))
+                {
+                    format     = f.format;
+                    colorSpace = f.colorSpace;
+                    return true;
+                }
+            }
+            return false;
+        };
+        const int preferred = toLowerCopy(pConfig->getOption<std::string>("autoHdrFormat", "hdr10")) == "scrgb" ? 2 : 1;
+        if (find(preferred))
+            return preferred;
+        if (find(3 - preferred))
+            return 3 - preferred;
+        return 0;
+    }
+
+    // the display's brightness for the compositor's tone mapping, from the Auto HDR settings
+    void setAutoHdrMetadata(LogicalDevice* pLogicalDevice, VkSwapchainKHR swapchain, int kind)
+    {
+        if (!pLogicalDevice->hdrMetadata || !pLogicalDevice->vkd.SetHdrMetadataEXT)
+            return;
+        const float paperWhite = std::clamp(pConfig->getOption<float>("autoHdrPaperWhite", 200.0f), 80.0f, 500.0f);
+        const float peak       = std::clamp(pConfig->getOption<float>("autoHdrPeakBrightness", 1000.0f), paperWhite, 10000.0f);
+        VkHdrMetadataEXT metadata = {};
+        metadata.sType            = VK_STRUCTURE_TYPE_HDR_METADATA_EXT;
+        if (kind == 1)
+        {
+            metadata.displayPrimaryRed   = {0.708f, 0.292f}; // BT.2020
+            metadata.displayPrimaryGreen = {0.170f, 0.797f};
+            metadata.displayPrimaryBlue  = {0.131f, 0.046f};
+        }
+        else
+        {
+            metadata.displayPrimaryRed   = {0.640f, 0.330f}; // BT.709
+            metadata.displayPrimaryGreen = {0.300f, 0.600f};
+            metadata.displayPrimaryBlue  = {0.150f, 0.060f};
+        }
+        metadata.whitePoint                = {0.3127f, 0.3290f};
+        metadata.maxLuminance              = peak;
+        metadata.minLuminance              = 0.0f;
+        metadata.maxContentLightLevel      = peak;
+        metadata.maxFrameAverageLightLevel = paperWhite;
+        pLogicalDevice->vkd.SetHdrMetadataEXT(pLogicalDevice->device, 1, &swapchain, &metadata);
+    }
+
+    // how the effects' images hold color: 0 SDR (gamma encoded), 1 scRGB (float, linear), 2 HDR10 (PQ)
+    int colorEncodingOf(const LogicalSwapchain* pLogicalSwapchain)
+    {
+        if (isFloatFormat(pLogicalSwapchain->format))
+            return 1;
+        return pLogicalSwapchain->swapchainCreateInfo.imageColorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT ? 2 : 0;
+    }
+
     std::shared_ptr<Effect> createEffect(const std::string&   effectName,
                                          LogicalSwapchain*    pLogicalSwapchain,
                                          std::vector<VkImage> inputImages,
@@ -189,6 +280,25 @@ namespace vkPost
                                                     outputImages,
                                                     config,
                                                     pLogicalSwapchain->swapchainCreateInfo.imageColorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT);
+
+        if (name == "nis")
+            return std::make_shared<FragmentEffect>(pLogicalDevice,
+                                                    unormFormat,
+                                                    extent,
+                                                    inputImages,
+                                                    outputImages,
+                                                    config,
+                                                    nis_frag,
+                                                    nisConstants(config, colorEncodingOf(pLogicalSwapchain)));
+        if (name == "colorblind")
+            return std::make_shared<FragmentEffect>(pLogicalDevice,
+                                                    unormFormat,
+                                                    extent,
+                                                    inputImages,
+                                                    outputImages,
+                                                    config,
+                                                    colorblind_frag,
+                                                    colorblindConstants(config, colorEncodingOf(pLogicalSwapchain)));
 
         if (isRetroArchEffect(config, effectName))
             return std::make_shared<RetroArchEffect>(pLogicalDevice,
@@ -358,13 +468,40 @@ namespace vkPost
             return std::vector<VkImage>(pLogicalSwapchain->intermediateImages.begin() + imageCount * set,
                                         pLogicalSwapchain->intermediateImages.begin() + imageCount * (set + 1));
         };
-        inputImages  = i == 0 ? pLogicalSwapchain->fakeImages : imageSet(i - 1);
-        outputImages = i == effectCount - 1 && pLogicalSwapchain->mutableFormat ? pLogicalSwapchain->images : imageSet(i);
+        inputImages = i == 0 ? pLogicalSwapchain->fakeImages : imageSet(i - 1);
+        // the last effect writes the swapchain image itself if it can (mutable format), unless Auto HDR's pass comes after it
+        const bool lastWritesSwapchain = pLogicalSwapchain->mutableFormat && !pLogicalSwapchain->autoHdr;
+        outputImages                   = i == effectCount - 1 && lastWritesSwapchain ? pLogicalSwapchain->images : imageSet(i);
+    }
+
+    // Auto HDR's last pass: the image after effectCount effects into the HDR swapchain image; expand false for the plain SDR
+    // picture (effects off)
+    std::shared_ptr<Effect> createAutoHdrPass(LogicalSwapchain* pLogicalSwapchain, size_t effectCount, bool expand)
+    {
+        std::vector<VkImage> processed = pLogicalSwapchain->fakeImages;
+        if (effectCount > 0)
+        {
+            std::vector<VkImage> unused;
+            chainEffectImages(pLogicalSwapchain, effectCount - 1, effectCount, unused, processed);
+        }
+        auto pass = std::make_shared<AutoHdrEffect>(pLogicalSwapchain->pLogicalDevice,
+                                                    convertToUNORM(pLogicalSwapchain->format),
+                                                    pLogicalSwapchain->outputFormat,
+                                                    pLogicalSwapchain->imageExtent,
+                                                    processed,
+                                                    pLogicalSwapchain->fakeImages,
+                                                    pLogicalSwapchain->images,
+                                                    autoHdrConstants(pConfig.get(), pLogicalSwapchain->autoHdr == 2 ? 1 : 2, expand));
+        if (expand)
+            pLogicalSwapchain->autoHdrPass = pass.get();
+        return pass;
     }
 
     // effect i of the chain; one that can't be created is a copy, and its error is recorded
     std::shared_ptr<Effect> createChainEffect(LogicalSwapchain* pLogicalSwapchain, const std::string& name, size_t i, size_t effectCount)
     {
+        if (pLogicalSwapchain->autoHdr && builtinEffectName(pConfig.get(), name) == "autohdr")
+            return createAutoHdrPass(pLogicalSwapchain, i, true); // the last one: i is the number of effects before it
         std::vector<VkImage> inputImages, outputImages;
         chainEffectImages(pLogicalSwapchain, i, effectCount, inputImages, outputImages);
         try
@@ -404,6 +541,8 @@ namespace vkPost
                 result.insert(result.end(), settings->begin(), settings->end());
             }
         }
+        for (auto& setting : generalSettings(pConfig.get()))
+            result.push_back(std::move(setting));
         return result;
     }
 
@@ -414,14 +553,36 @@ namespace vkPost
         const uint32_t imageCount     = pLogicalSwapchain->imageCount;
 
         std::vector<std::string> effectStrings = getConfiguredEffects();
-        const size_t             effectCount   = effectStrings.size();
+        // autohdr is the last pass of an HDR swapchain of Auto HDR, and nothing for an SDR one
+        bool autoHdrListed = false;
+        effectStrings.erase(std::remove_if(effectStrings.begin(),
+                                           effectStrings.end(),
+                                           [&](const std::string& e) {
+                                               const bool isAutoHdr = builtinEffectName(pConfig.get(), e) == "autohdr";
+                                               autoHdrListed |= isAutoHdr;
+                                               return isAutoHdr;
+                                           }),
+                            effectStrings.end());
+        const size_t effectCount = effectStrings.size();
+        pLogicalSwapchain->autoHdrPass = nullptr;
+        if (autoHdrListed && !pLogicalSwapchain->autoHdr && !pLogicalSwapchain->hdrAvailable)
+        {
+            pLogicalSwapchain->effectErrors.push_back(
+                "autohdr: the window can't show HDR (no HDR10 or scRGB format: turn HDR on in the desktop's display settings, or use "
+                "gamescope with --hdr-enabled), or the game is HDR already");
+        }
+        // autohdr turned on (for a window that can show HDR) or off since the swapchain was made: the game is asked to make
+        // it again
+        if ((autoHdrListed && !pLogicalSwapchain->autoHdr && pLogicalSwapchain->hdrAvailable) || (!autoHdrListed && pLogicalSwapchain->autoHdr))
+            pLogicalSwapchain->recreateRequested = true;
 
-        // images between effects; without mutable format support the last effect can't write the swapchain image directly
-        // and renders into one more set of images that is then copied
-        size_t intermediateSets = 0;
+        // images between effects; without mutable format support (or with Auto HDR's pass after them) the last effect can't
+        // write the swapchain image directly and renders into one more set of images that is then copied (or converted)
+        const bool lastWritesSwapchain = pLogicalSwapchain->mutableFormat && !pLogicalSwapchain->autoHdr;
+        size_t     intermediateSets    = 0;
         if (effectCount > 0)
         {
-            intermediateSets = effectCount - 1 + (pLogicalSwapchain->mutableFormat ? 0 : 1);
+            intermediateSets = effectCount - 1 + (lastWritesSwapchain ? 0 : 1);
         }
         pLogicalSwapchain->intermediateImages = createFakeSwapchainImages(pLogicalDevice,
                                                                           pLogicalSwapchain->swapchainCreateInfo,
@@ -440,7 +601,15 @@ namespace vkPost
             pLogicalSwapchain->effectNames.push_back(effectStrings[i]);
         }
 
-        if (effectCount == 0 || !pLogicalSwapchain->mutableFormat)
+        if (pLogicalSwapchain->autoHdr)
+        {
+            // the HDR swapchain: Auto HDR's pass, or the plain SDR picture once autohdr is off (until the game makes a new
+            // swapchain)
+            pLogicalSwapchain->effects.push_back(createAutoHdrPass(pLogicalSwapchain, effectCount, autoHdrListed));
+            if (autoHdrListed)
+                pLogicalSwapchain->effectNames.push_back("autohdr");
+        }
+        else if (effectCount == 0 || !pLogicalSwapchain->mutableFormat)
         {
             std::vector<VkImage> lastImages = effectCount == 0 ? pLogicalSwapchain->fakeImages : imageSet(intermediateSets - 1);
             pLogicalSwapchain->effects.push_back(std::make_shared<TransferEffect>(pLogicalDevice,
@@ -466,8 +635,11 @@ namespace vkPost
         LogicalDevice* pLogicalDevice = pLogicalSwapchain->pLogicalDevice;
         pLogicalDevice->uploadQueue   = uploadQueue;
         pLogicalSwapchain->waitForSubmissions();
-        const size_t effectCount = pLogicalSwapchain->effectNames.size();
-        for (size_t i = 0; i < effectCount; i++)
+        // the effects before Auto HDR's pass, which is the last name if there is one
+        const size_t names_     = pLogicalSwapchain->effectNames.size();
+        const bool   autoHdrEnd = pLogicalSwapchain->autoHdr && names_ > 0 && builtinEffectName(pConfig.get(), pLogicalSwapchain->effectNames.back()) == "autohdr";
+        const size_t effectCount = autoHdrEnd ? names_ - 1 : names_;
+        for (size_t i = 0; i < names_; i++)
         {
             const std::string& name = pLogicalSwapchain->effectNames[i];
             if (std::find(names.begin(), names.end(), name) == names.end())
@@ -630,7 +802,31 @@ namespace vkPost
         }
 
         modifiedCreateInfo.pApplicationInfo = &appInfo;
-        VkResult ret                        = createFunc(&modifiedCreateInfo, pAllocator, pInstance);
+
+        // Auto HDR needs the HDR color spaces of swapchains (VK_EXT_swapchain_colorspace). If the driver doesn't have the
+        // extension the instance is created as the application asked for it.
+        std::vector<const char*> extensions(pCreateInfo->ppEnabledExtensionNames,
+                                            pCreateInfo->ppEnabledExtensionNames + pCreateInfo->enabledExtensionCount);
+        const bool hadColorspace = std::any_of(extensions.begin(), extensions.end(), [](const char* e) {
+            return std::strcmp(e, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME) == 0;
+        });
+        if (!hadColorspace)
+        {
+            extensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+            modifiedCreateInfo.enabledExtensionCount   = static_cast<uint32_t>(extensions.size());
+            modifiedCreateInfo.ppEnabledExtensionNames = extensions.data();
+        }
+        // the layers below advance the link info: it is set back for a second try
+        VkLayerInstanceLink* nextLink = layerCreateInfo->u.pLayerInfo;
+        VkResult             ret      = createFunc(&modifiedCreateInfo, pAllocator, pInstance);
+        if (ret == VK_ERROR_EXTENSION_NOT_PRESENT && !hadColorspace)
+        {
+            Logger::debug("VK_EXT_swapchain_colorspace isn't there, the instance is created without it (no Auto HDR)");
+            layerCreateInfo->u.pLayerInfo              = nextLink;
+            modifiedCreateInfo.enabledExtensionCount   = pCreateInfo->enabledExtensionCount;
+            modifiedCreateInfo.ppEnabledExtensionNames = pCreateInfo->ppEnabledExtensionNames;
+            ret                                        = createFunc(&modifiedCreateInfo, pAllocator, pInstance);
+        }
         if (ret != VK_SUCCESS)
         {
             return ret;
@@ -749,14 +945,16 @@ namespace vkPost
         vki.EnumerateDeviceExtensionProperties(physicalDevice, nullptr, &extensionCount, extensionProperties.data());
 
         bool supportsMutableFormat = false;
+        bool supportsHdrMetadata   = false;
         for (VkExtensionProperties properties : extensionProperties)
         {
             if (properties.extensionName == std::string("VK_KHR_swapchain_mutable_format"))
             {
                 Logger::debug("device supports VK_KHR_swapchain_mutable_format");
                 supportsMutableFormat = true;
-                break;
             }
+            if (properties.extensionName == std::string(VK_EXT_HDR_METADATA_EXTENSION_NAME))
+                supportsHdrMetadata = true;
         }
         // debug switch for drivers with broken mutable format swapchains, also used to test the copy path
         const char* disableMutable = std::getenv("VKPOST_DISABLE_MUTABLE_FORMAT");
@@ -785,6 +983,11 @@ namespace vkPost
         if (deviceProps.apiVersion < VK_API_VERSION_1_2 || instanceVersionMap[GetKey(physicalDevice)] < VK_API_VERSION_1_2)
         {
             addUniqueCString(enabledExtensionNames, "VK_KHR_image_format_list");
+        }
+        if (supportsHdrMetadata)
+        {
+            // Auto HDR tells the display how bright its picture gets
+            addUniqueCString(enabledExtensionNames, VK_EXT_HDR_METADATA_EXTENSION_NAME);
         }
         modifiedCreateInfo.ppEnabledExtensionNames = enabledExtensionNames.data();
         modifiedCreateInfo.enabledExtensionCount   = enabledExtensionNames.size();
@@ -859,6 +1062,7 @@ namespace vkPost
         pLogicalDevice->queueFamilyIndex      = 0;
         pLogicalDevice->commandPool           = VK_NULL_HANDLE;
         pLogicalDevice->supportsMutableFormat = supportsMutableFormat;
+        pLogicalDevice->hdrMetadata           = supportsHdrMetadata;
 
         fillDispatchTableDevice(*pDevice, gdpa, &pLogicalDevice->vkd);
         initConfig();
@@ -1055,7 +1259,57 @@ namespace vkPost
 
         Logger::debug("format " + std::to_string(modifiedCreateInfo.imageFormat));
 
-        VkResult result = pLogicalDevice->vkd.CreateSwapchainKHR(device, &modifiedCreateInfo, pAllocator, pSwapchain);
+        // Auto HDR: an HDR swapchain for the game's SDR one. The game gets images of its format as always, the last pass
+        // of the effects writes the HDR images (no mutable format, the application's list of view formats taken out of
+        // the chain for the call).
+        VkFormat        hdrFormat     = VK_FORMAT_UNDEFINED;
+        VkColorSpaceKHR hdrColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+        int             hdrAvailable  = chooseAutoHdr(pLogicalDevice, pCreateInfo, hdrFormat, hdrColorSpace);
+        int             autoHdr       = autoHdrConfigured() ? hdrAvailable : 0;
+        VkResult        result        = VK_ERROR_INITIALIZATION_FAILED;
+        if (autoHdr)
+        {
+            VkSwapchainCreateInfoKHR hdrInfo = modifiedCreateInfo;
+            hdrInfo.pNext                    = pCreateInfo->pNext;
+            hdrInfo.imageFormat              = hdrFormat;
+            hdrInfo.imageColorSpace          = hdrColorSpace;
+            hdrInfo.flags &= ~VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR;
+            hdrInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (canReadBack ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
+            // the structure before the format list points past it while the swapchain is created
+            VkBaseOutStructure* before = reinterpret_cast<VkBaseOutStructure*>(&hdrInfo);
+            VkBaseOutStructure* list   = nullptr;
+            for (auto node = reinterpret_cast<VkBaseOutStructure*>(const_cast<void*>(hdrInfo.pNext)); node; before = node, node = node->pNext)
+            {
+                if (node->sType == VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO)
+                {
+                    list = node;
+                    break;
+                }
+            }
+            if (list)
+                before->pNext = list->pNext;
+            result = pLogicalDevice->vkd.CreateSwapchainKHR(device, &hdrInfo, pAllocator, pSwapchain);
+            if (list)
+                before->pNext = list;
+            if (result == VK_SUCCESS)
+            {
+                modifiedCreateInfo = hdrInfo;
+                modifiedCreateInfo.pNext = nullptr;
+                Logger::info(std::string("autohdr: the window gets an HDR swapchain (") + (autoHdr == 1 ? "HDR10" : "scRGB")
+                             + ") for the game's SDR picture");
+                setAutoHdrMetadata(pLogicalDevice, *pSwapchain, autoHdr);
+            }
+            else
+            {
+                Logger::warn("autohdr: an HDR swapchain could not be created (" + std::to_string(result) + "), the picture stays SDR");
+                autoHdr      = 0;
+                hdrAvailable = 0; // not again for this one
+            }
+        }
+        if (!autoHdr)
+        {
+            result = pLogicalDevice->vkd.CreateSwapchainKHR(device, &modifiedCreateInfo, pAllocator, pSwapchain);
+        }
         if (result != VK_SUCCESS)
         {
             return result;
@@ -1075,7 +1329,11 @@ namespace vkPost
             pLogicalSwapchain->queueFamilyIndices.empty() ? nullptr : pLogicalSwapchain->queueFamilyIndices.data();
         pLogicalSwapchain->swapchainCreateInfo.queueFamilyIndexCount = pLogicalSwapchain->queueFamilyIndices.size();
         pLogicalSwapchain->imageExtent                               = modifiedCreateInfo.imageExtent;
-        pLogicalSwapchain->format                                    = modifiedCreateInfo.imageFormat;
+        pLogicalSwapchain->format                                    = pCreateInfo->imageFormat;
+        pLogicalSwapchain->autoHdr                                   = autoHdr;
+        pLogicalSwapchain->hdrAvailable                              = hdrAvailable != 0;
+        pLogicalSwapchain->outputFormat                              = modifiedCreateInfo.imageFormat;
+        pLogicalSwapchain->outputColorSpace                          = modifiedCreateInfo.imageColorSpace;
         pLogicalSwapchain->mutableFormat                             = useMutableFormat;
         pLogicalSwapchain->canReadBack                               = canReadBack;
         pLogicalSwapchain->imageCount                                = 0;
@@ -1127,13 +1385,16 @@ namespace vkPost
 
         buildEffectChain(pLogicalSwapchain);
 
-        // used while effects are toggled off
-        pLogicalSwapchain->defaultTransfer        = std::make_shared<TransferEffect>(pLogicalDevice,
-                                                                              pLogicalSwapchain->format,
-                                                                              pLogicalSwapchain->imageExtent,
-                                                                              pLogicalSwapchain->fakeImages,
-                                                                              pLogicalSwapchain->images,
-                                                                              pConfig.get());
+        // used while effects are toggled off: a copy, or with Auto HDR the game's SDR picture in the HDR swapchain
+        if (pLogicalSwapchain->autoHdr)
+            pLogicalSwapchain->defaultTransfer = createAutoHdrPass(pLogicalSwapchain, 0, false);
+        else
+            pLogicalSwapchain->defaultTransfer = std::make_shared<TransferEffect>(pLogicalDevice,
+                                                                                  pLogicalSwapchain->format,
+                                                                                  pLogicalSwapchain->imageExtent,
+                                                                                  pLogicalSwapchain->fakeImages,
+                                                                                  pLogicalSwapchain->images,
+                                                                                  pConfig.get());
         pLogicalSwapchain->commandBuffersNoEffect = allocateCommandBuffer(pLogicalDevice, pLogicalSwapchain->imageCount);
 
         writeCommandBuffers(pLogicalDevice,
@@ -1290,13 +1551,17 @@ namespace vkPost
                 ASSERT_VULKAN(result);
             }
 
+            const bool effectsActive = control.effectsActive();
+            // Auto HDR's pass draws the left part of the split view itself (the overlay's copy can't: another format)
+            if (pLogicalSwapchain->autoHdrPass)
+                pLogicalSwapchain->autoHdrPass->setSplit(control.splitView && effectsActive ? std::clamp(control.splitPosition, 0.0f, 1.0f) : -1.0f);
+
             // only now the per-image data (e.g. ReShade uniforms) of this image index isn't read by the GPU anymore
             for (auto& effect : pLogicalSwapchain->effects)
             {
                 effect->updateEffect(index);
             }
 
-            const bool effectsActive = control.effectsActive();
             // RetroArch shaders record their commands for each frame
             if (effectsActive
                 && std::any_of(pLogicalSwapchain->effects.begin(), pLogicalSwapchain->effects.end(), [](const auto& e) { return e->recordsEveryFrame(); }))
@@ -1426,15 +1691,20 @@ namespace vkPost
             std::vector<uint8_t> processed, original;
             if (vr == VK_SUCCESS && screenshotSwapchain->overlay->readScreenshot(processed, control.screenshotOriginal ? &original : nullptr))
             {
+                // the screenshot is of the swapchain image, the original of the game's (another format with Auto HDR)
                 const VkExtent2D  extent     = screenshotSwapchain->imageExtent;
-                const VkFormat    format     = screenshotSwapchain->format;
-                const auto        colorSpace = screenshotSwapchain->swapchainCreateInfo.imageColorSpace;
                 const std::string base       = makeScreenshotPath(control.screenshotDir, pConfig->getAppName(), "");
-                ScreenshotWriter::queue(std::move(processed), extent.width, extent.height, format, colorSpace, base);
+                ScreenshotWriter::queue(
+                    std::move(processed), extent.width, extent.height, screenshotSwapchain->outputFormat, screenshotSwapchain->outputColorSpace, base);
                 if (!original.empty())
                 {
                     std::string originalPath = base.substr(0, base.size() - 4) + "_original.png";
-                    ScreenshotWriter::queue(std::move(original), extent.width, extent.height, format, colorSpace, originalPath);
+                    ScreenshotWriter::queue(std::move(original),
+                                            extent.width,
+                                            extent.height,
+                                            screenshotSwapchain->format,
+                                            screenshotSwapchain->swapchainCreateInfo.imageColorSpace,
+                                            originalPath);
                 }
             }
             if (vr != VK_SUCCESS)
@@ -1450,7 +1720,31 @@ namespace vkPost
         // vkQueuePresentKHR can block for a long time with vsync, don't keep other threads waiting meanwhile
         lock.unlock();
 
-        return pLogicalDevice->vkd.QueuePresentKHR(queue, &presentInfo);
+        // fpsLimit: the frame waits before it is shown (late) or the game before it renders the next one (early)
+        const bool early = control.limiter.early();
+        if (!early)
+            control.limiter.wait();
+        VkResult presented = pLogicalDevice->vkd.QueuePresentKHR(queue, &presentInfo);
+        if (early)
+            control.limiter.wait();
+        // autohdr was turned on or off: the swapchain that fits is made when the game creates its swapchain again, which it
+        // does for VK_SUBOPTIMAL_KHR (the frame was shown)
+        if (presented == VK_SUCCESS)
+        {
+            // the swapchains are looked up again: another thread may have destroyed one meanwhile
+            std::lock_guard<std::mutex> relock(globalLock);
+            for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++)
+            {
+                LogicalSwapchain* pLogicalSwapchain = findSwapchain(pPresentInfo->pSwapchains[i]);
+                if (pLogicalSwapchain && pLogicalSwapchain->recreateRequested)
+                {
+                    pLogicalSwapchain->recreateRequested = false;
+                    notify(pLogicalSwapchain->autoHdr ? "autohdr off: the window goes back to SDR" : "autohdr: the window switches to HDR");
+                    presented = VK_SUBOPTIMAL_KHR;
+                }
+            }
+        }
+        return presented;
     }
 
     VKAPI_ATTR void VKAPI_CALL vkPost_DestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, const VkAllocationCallbacks* pAllocator)

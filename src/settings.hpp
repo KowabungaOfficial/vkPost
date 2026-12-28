@@ -46,6 +46,10 @@ namespace vkPost
         bool isDefault() const;
     };
 
+    // the group of the menu with vkPost's own options that change while the game runs (fpsLimit), after the effects'
+    inline const char* const generalSettingsGroup = "vkPost";
+    std::vector<Setting> generalSettings(Config* config);
+
     // the settings of a built-in effect ("cas", "smaa", ...), with their values from the config; entry is the name in
     // "effects" (the same unless the config gives a built-in effect a name of its own)
     std::vector<Setting> builtinSettings(Config* config, const std::string& entry, const std::string& builtin);

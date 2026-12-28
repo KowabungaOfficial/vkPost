@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "frame_limiter.hpp"
 #include "keyboard_input.hpp"
 #include "remote_control.hpp"
 #include "settings.hpp"
@@ -122,7 +123,12 @@ namespace vkPost
         uint64_t              frameCount    = 0;
         std::vector<uint64_t> screenshotFrames; // automatic screenshots, e.g. for comparing presets in scripts
 
+        // fpsLimit, fpsLimitMethod: the present calls wait with limiter.wait()
+        FrameLimiter limiter;
+
         void applyConfig(Config* config);
+        // the options of generalSettings(), applied right away (no effect is rebuilt)
+        void applyGeneralOptions(Config* config);
 
         // effects shown this frame: in hold mode holding the toggle key flips the state
         bool effectsActive() const;

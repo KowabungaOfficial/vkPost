@@ -42,7 +42,11 @@ namespace vkPost
         std::string                          technique;  // empty: the file's first technique
         std::shared_ptr<const ReshadePreset> preset;     // the preset it comes from, if any
         std::string                          presetFile; // the effect file's name as the preset has it ([section])
+        const char*                          embedded = nullptr; // a built-in effect's own source (taa, cmaa2): no file
     };
+
+    // the built-in effects that are ReShade FX shaders carried by vkPost (taa, cmaa2): their source, nullptr for others
+    const char* builtinReshadeSource(const std::string& builtinName);
 
     // Resolves an effect name; throws std::runtime_error with a message for the user if it can't
     ReshadeEffectSource resolveReshadeEffect(Config* config, const std::string& effectName);

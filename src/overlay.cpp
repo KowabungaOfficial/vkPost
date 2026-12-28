@@ -79,7 +79,9 @@ namespace vkPost
     SwapchainOverlay::SwapchainOverlay(LogicalSwapchain* pLogicalSwapchain, bool canReadBack) :
         pLogicalSwapchain(pLogicalSwapchain), pLogicalDevice(pLogicalSwapchain->pLogicalDevice), canReadBack(canReadBack)
     {
-        bytesPerPixel = overlayBytesPerPixel(pLogicalSwapchain->format);
+        // the swapchain's own format (Auto HDR's HDR one), and the game's for the original image of screenshots
+        bytesPerPixel         = overlayBytesPerPixel(pLogicalSwapchain->outputFormat);
+        originalBytesPerPixel = overlayBytesPerPixel(pLogicalSwapchain->format);
 
         // a pool of its own: these command buffers are recorded again every frame and need to be reset individually
         VkCommandPoolCreateInfo poolInfo = {};
@@ -289,8 +291,7 @@ namespace vkPost
         }
         for (size_t i = 0; i < boxes.size(); i++)
         {
-            std::vector<uint8_t> pixels =
-                packTextBox(boxes[i].box, pLogicalSwapchain->format, pLogicalSwapchain->swapchainCreateInfo.imageColorSpace);
+            std::vector<uint8_t> pixels = packTextBox(boxes[i].box, pLogicalSwapchain->outputFormat, pLogicalSwapchain->outputColorSpace);
             std::memcpy(static_cast<uint8_t*>(buffer.data) + regions[i].offset, pixels.data(), pixels.size());
         }
         // host writes to coherent memory are visible to the queue submission that follows
@@ -328,12 +329,12 @@ namespace vkPost
             // red with a white edge on both sides, like the logo's outlined shapes
             const uint32_t scaleOf      = std::max(1u, (extent.height + 270) / 540);
             dividerWidth                = scaleOf + 2;
-            const VkColorSpaceKHR space = pLogicalSwapchain->swapchainCreateInfo.imageColorSpace;
+            const VkColorSpaceKHR space = pLogicalSwapchain->outputColorSpace;
             std::vector<uint8_t>  row;
             for (uint32_t x = 0; x < dividerWidth; x++)
             {
                 const float*         color = x == 0 || x + 1 == dividerWidth ? palette::text : palette::red;
-                std::vector<uint8_t> pixel = packSolid(1, color[0], color[1], color[2], pLogicalSwapchain->format, space);
+                std::vector<uint8_t> pixel = packSolid(1, color[0], color[1], color[2], pLogicalSwapchain->outputFormat, space);
                 row.insert(row.end(), pixel.begin(), pixel.end());
             }
             std::vector<uint8_t> pixels;
@@ -352,8 +353,9 @@ namespace vkPost
             {
                 return VK_NULL_HANDLE;
             }
-            if (frame.screenshotOriginal && originalBuffer.size < imageSize
-                && !createHostBuffer(imageSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, originalBuffer))
+            const VkDeviceSize originalSize = VkDeviceSize(extent.width) * extent.height * originalBytesPerPixel;
+            if (frame.screenshotOriginal && originalBuffer.size < originalSize
+                && !createHostBuffer(originalSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, originalBuffer))
             {
                 return VK_NULL_HANDLE;
             }
@@ -380,7 +382,8 @@ namespace vkPost
             uint32_t splitX = std::min(extent.width, uint32_t(std::clamp(frame.splitAt, 0.0f, 1.0f) * extent.width));
             transition(pLogicalDevice, commandBuffer, fakeImage, fakeLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             transition(pLogicalDevice, commandBuffer, swapImage, swapLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-            if (splitX > 0)
+            // with Auto HDR its pass drew the left part (the images have other formats)
+            if (splitX > 0 && !pLogicalSwapchain->autoHdr)
             {
                 VkImageCopy copy    = {};
                 copy.srcSubresource = subresource;
@@ -481,7 +484,7 @@ namespace vkPost
         const VkExtent2D   extent    = pLogicalSwapchain->imageExtent;
         const VkDeviceSize imageSize = VkDeviceSize(extent.width) * extent.height * bytesPerPixel;
 
-        auto read = [&](HostBuffer& buffer, std::vector<uint8_t>& out) {
+        auto read = [&](HostBuffer& buffer, std::vector<uint8_t>& out, VkDeviceSize size) {
             if (!buffer.coherent)
             {
                 VkMappedMemoryRange range = {};
@@ -491,14 +494,14 @@ namespace vkPost
                 range.size                = VK_WHOLE_SIZE;
                 pLogicalDevice->vkd.InvalidateMappedMemoryRanges(pLogicalDevice->device, 1, &range);
             }
-            out.resize(imageSize);
-            std::memcpy(out.data(), buffer.data, imageSize);
+            out.resize(size);
+            std::memcpy(out.data(), buffer.data, size);
         };
 
-        read(screenshotBuffer, processed);
+        read(screenshotBuffer, processed, imageSize);
         if (original && originalPending)
         {
-            read(originalBuffer, *original);
+            read(originalBuffer, *original, VkDeviceSize(extent.width) * extent.height * originalBytesPerPixel);
         }
         screenshotPending = false;
         originalPending   = false;

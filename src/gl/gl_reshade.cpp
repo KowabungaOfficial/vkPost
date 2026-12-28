@@ -51,6 +51,40 @@ namespace vkPost::gl
             }
         }
 
+        // all levels of a 2D texture to zero; 1D and 3D textures are written only by compute shaders, which write what they
+        // read in the shaders that use them
+        void clearTexture(Device& device, const Image& image)
+        {
+            if (image.target != GL_TEXTURE_2D)
+                return;
+            Functions& gl = *device;
+            gl.BindFramebuffer(GL_FRAMEBUFFER, device.framebuffer);
+            const GLenum attachment = GL_COLOR_ATTACHMENT0;
+            for (GLuint i = 1; i < 8; i++)
+                gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, 0, 0);
+            gl.DrawBuffers(1, &attachment);
+            for (uint32_t level = 0; level < image.levels; level++)
+            {
+                gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image.texture, GLint(level));
+                if (image.format == GL_R32UI || image.format == GL_RGBA32UI)
+                {
+                    const GLuint zero[4] = {};
+                    gl.ClearBufferuiv(GL_COLOR, 0, zero);
+                }
+                else if (image.format == GL_R32I || image.format == GL_RGBA32I)
+                {
+                    const GLint zero[4] = {};
+                    gl.ClearBufferiv(GL_COLOR, 0, zero);
+                }
+                else
+                {
+                    const GLfloat zero[4] = {};
+                    gl.ClearBufferfv(GL_COLOR, 0, zero);
+                }
+            }
+            gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+        }
+
         GLenum convertBlendFactor(reshadefx::effect::blend_factor factor)
         {
             using reshadefx::effect::blend_factor;
@@ -619,6 +653,9 @@ namespace vkPost::gl
                     const uint32_t height = texture.type == reshadefx::effect::texture_type::texture_1d ? 1 : texture.height;
                     Image image = createImage(device, target, convertFormat(texture.format), texture.width, height, texture.depth, texture.levels);
                     textures.emplace(texture.unique_name, image);
+                    // cleared to zero, as in ReShade (and the Vulkan layer): what a shader keeps from frame to frame starts
+                    // at zero; an image file loaded below replaces it
+                    clearTexture(device, image);
 
                     auto source =
                         std::find_if(texture.annotations.begin(), texture.annotations.end(), [](const auto& a) { return a.name == "source"; });

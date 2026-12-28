@@ -26,6 +26,7 @@ namespace vkPost
         std::unordered_map<VkQueue, uint32_t> queueFamilies; // every queue the application created, to its family
         VkCommandPool            commandPool;
         bool                     supportsMutableFormat;
+        bool                     hdrMetadata = false; // VK_EXT_hdr_metadata is enabled (Auto HDR tells the display its brightness)
         std::vector<VkImage>     depthImages;
         std::vector<VkFormat>    depthFormats;
         std::vector<VkImageView> depthImageViews;

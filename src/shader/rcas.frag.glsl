@@ -4,7 +4,7 @@
 // upscaling: it sharpens with the most it can without clipping, from the 4 neighbors of each pixel, and can leave
 // noise alone. Works on the gamma encoded image, and on the HDR10 signal for HDR (see hdr.h).
 //
-// Based on ffx_fsr1.h of FidelityFX Super Resolution 1:
+// Based on ffx_fsr1.h of FidelityFX Super Resolution 1, as in the current FidelityFX SDK (v2.4.0, with its lower limiter):
 // Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -84,7 +84,10 @@ void main()
 
     // the most negative weight of the ring that keeps the result within 0 and 1 (the limiters of FSR, made safe for
     // flat black and white, where they divide 0 by 0)
-    vec3 hitMin = min(mn4, e) / max(4.0 * mx4, vec3(1.0 / 65536.0));
+    // the lower limiter of the current FidelityFX SDK (FSR 3.1's RCAS): a pixel darker than all of its neighbors (a thin
+    // dark line, a dark outline) isn't darkened further, which made the dark halos of the first RCAS
+    float lowerLimiter = clamp(eL / max(min(minOf3(bL, dL, fL), hL), 1.0 / 65536.0), 0.0, 1.0);
+    vec3 hitMin = min(mn4, e) / max(4.0 * mx4, vec3(1.0 / 65536.0)) * lowerLimiter;
     vec3 hitMax = (1.0 - max(mx4, e)) / min(4.0 * mn4 - 4.0, vec3(-1.0 / 65536.0));
     vec3 lobeRGB = max(-hitMin, hitMax);
     float lobe = max(-rcasLimit, min(maxOf3(lobeRGB.r, lobeRGB.g, lobeRGB.b), 0.0)) * sharpness;

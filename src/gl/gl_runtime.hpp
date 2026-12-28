@@ -13,6 +13,10 @@ namespace vkPost::gl
     // getProcAddress loads the context's functions (the application's glXGetProcAddress or eglGetProcAddress).
     void beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress);
 
+    // fpsLimit: called right before the real swap (afterSwap = false) and right after it (true); waits there as the limit
+    // and fpsLimitMethod say
+    void limitFrame(bool afterSwap);
+
     // forgets a context the application destroyed (its objects went with it)
     void contextDestroyed(void* context);
 

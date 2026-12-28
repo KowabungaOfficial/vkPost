@@ -455,6 +455,8 @@ namespace vkPost::gl
     X(void, LogicOp, (GLenum opcode)) \
     X(void, SampleMaski, (GLuint maskNumber, GLbitfield mask)) \
     X(void, ClearBufferfv, (GLenum buffer, GLint drawbuffer, const GLfloat* value)) \
+    X(void, ClearBufferiv, (GLenum buffer, GLint drawbuffer, const GLint* value)) \
+    X(void, ClearBufferuiv, (GLenum buffer, GLint drawbuffer, const GLuint* value)) \
     X(void, ClearBufferfi, (GLenum buffer, GLint drawbuffer, GLfloat depth, GLint stencil)) \
     X(void, CopyImageSubData, (GLuint srcName, GLenum srcTarget, GLint srcLevel, GLint srcX, GLint srcY, GLint srcZ, GLuint dstName, GLenum dstTarget, GLint dstLevel, GLint dstX, GLint dstY, GLint dstZ, GLsizei srcWidth, GLsizei srcHeight, GLsizei srcDepth)) \
     X(void, Flush, ())

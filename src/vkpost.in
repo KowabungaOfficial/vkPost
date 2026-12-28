@@ -53,6 +53,9 @@ usage: vkpost [--zink] game [arguments...]
        vkpost menu [on | off]              the settings menu in the game (menuKey, End by default)
            add --app NAME for one game only (the name `vkpost status` shows)
 
+       vkpost desktop on | off | status    the effects of desktopEffects (color, colorblind, vignette) for the whole
+                                           desktop: Hyprland, KDE Plasma, GNOME, or X11 with picom (--backend NAME)
+
        vkpost shaders list                 the ReShade shader collections vkPost can download
        vkpost shaders install [NAME...]    downloads them (all without a name), for every game
        vkpost shaders update               downloads newer versions of the installed ones
@@ -453,6 +456,442 @@ EOF
     esac
 }
 
+# ---- effects for the whole desktop ------------------------------------------------------------------------------------
+#
+# vkpost desktop on: the effects of desktopEffects (color, colorblind, vignette) for everything on the screen, with the
+# settings of the config (desktop.KEY before KEY, e.g. desktop.colorSaturation), as a shader for the desktop's
+# compositor: Hyprland's screen shader, a KWin effect (KDE), a GNOME Shell extension, or picom on other X11 desktops.
+
+desktop_dir="${XDG_CONFIG_HOME:-$HOME/.config}/vkPost/desktop"
+desktop_kwin_effect=vkpost_desktop
+desktop_gnome_uuid=vkpost-desktop@kowabungaofficial.github.io
+
+# the config file the games read first (the user's, then the system's)
+desktop_config_file()
+{
+    for file in "${VKPOST_CONFIG_FILE:-}" "${XDG_CONFIG_HOME:-$HOME/.config}/vkPost/vkPost.conf" \
+        "${XDG_DATA_HOME:-$HOME/.local/share}/vkPost/vkPost.conf" "${XDG_CONFIG_HOME:-$HOME/.config}/vkBasalt/vkBasalt.conf" \
+        "@sysconfdir@/vkPost.conf" "@sysconfdir@/vkPost/vkPost.conf" /etc/vkPost.conf; do
+        if [ -n "$file" ] && [ -f "$file" ]; then
+            echo "$file"
+            return
+        fi
+    done
+}
+
+# desktop_option KEY DEFAULT: desktop.KEY, else KEY, from the config's options outside of [sections] and from
+# VKPOST_CONFIG (which wins), read like the games read them
+desktop_option()
+{
+    {
+        [ -n "$desktop_config" ] && cat "$desktop_config"
+        printf '\n[ vkpost environment ]\n'
+        printf '%s\n' "${VKPOST_CONFIG:-}" | tr ';' '\n'
+    } | awk -v key="$1" -v fallback="$2" '
+        /^[ \t]*\[/ { section = $0; next }
+        section != "" && section != "[ vkpost environment ]" { next }
+        {
+            k = ""; v = ""; equals = 0; quoted = 0
+            for (i = 1; i <= length($0); i++) {
+                c = substr($0, i, 1)
+                if (quoted) { if (c == "\"") quoted = 0; else if (equals) v = v c; else k = k c; continue }
+                if (c == "#") break
+                if (c == "\"") quoted = 1
+                else if (c == "=" && !equals) equals = 1
+                else if (c != " " && c != "\t" && c != "\r") { if (equals) v = v c; else k = k c }
+            }
+            if (!equals) next
+            if (k == "desktop." key) desktop = v
+            else if (k == key) plain = v
+        }
+        END { print (desktop != "" ? desktop : (plain != "" ? plain : fallback)) }'
+}
+
+# desktop_number KEY DEFAULT MIN MAX: a number of the config within MIN and MAX, as a GLSL float
+desktop_number()
+{
+    desktop_option "$1" "$2" | awk -v d="$2" -v lo="$3" -v hi="$4" '{
+        v = ($0 ~ /^[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?$/) ? $0 + 0 : d + 0
+        if (v < lo) v = lo
+        if (v > hi) v = hi
+        printf "%.6f\n", v
+    }'
+}
+
+# the shader functions for the effects of desktopEffects: vkpostDesktop(color, position) for each backend's wrapper;
+# whole: the backend sees the whole screen (a vignette needs that)
+desktop_functions()
+{
+    whole="$1"
+    calls=""
+    for name in $(desktop_option desktopEffects "" | tr ':,' '  '); do
+        case "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" in
+            color) calls="$calls    c = vkpostColor(c);
+" ;;
+            colorblind) calls="$calls    c = vkpostColorblind(c);
+" ;;
+            vignette)
+                if [ "$whole" = 1 ]; then
+                    calls="$calls    c = vkpostVignette(c, position, aspect);
+"
+                else
+                    echo "vkpost: vignette needs the whole screen, which this desktop doesn't give its effects (it applies them per window)" >&2
+                fi
+                ;;
+            *) echo "vkpost: $name isn't an effect for the desktop (color, colorblind and vignette are)" >&2 ;;
+        esac
+    done
+    [ -n "$calls" ] || return 1
+
+    type=$(desktop_option colorblindType deuteranopia | tr '[:upper:]' '[:lower:]')
+    case "$type" in
+        protanopia | protan | protanomaly | 0) type=0 ;;
+        deuteranopia | deutan | deuteranomaly | 1) type=1 ;;
+        tritanopia | tritan | tritanomaly | 2) type=2 ;;
+        achromatopsia | monochromacy | grayscale | 3) type=3 ;;
+        *) echo "vkpost: unknown colorblindType $type, using deuteranopia" >&2; type=1 ;;
+    esac
+    case "$(desktop_option colorblindMode correct | tr '[:upper:]' '[:lower:]')" in
+        simulate) simulate=1 ;;
+        *) simulate=0 ;;
+    esac
+
+    cat <<EOF
+// generated by vkpost desktop from $desktop_config_name: the effects $(desktop_option desktopEffects "" | tr -d '"')
+// (the same as the games' color, colorblind and vignette effects for an SDR image)
+
+vec3 vkpostColor(vec3 c)
+{
+    float temperature = $(desktop_number colorTemperature 0 -1 1);
+    float tint        = $(desktop_number colorTint 0 -1 1);
+    float vibrance    = $(desktop_number colorVibrance 0 -1 1);
+    float saturation  = $(desktop_number colorSaturation 1 0 2);
+    float contrast    = $(desktop_number colorContrast 1 0 2);
+    float brightness  = $(desktop_number colorBrightness 0 -1 1);
+    float gamma       = $(desktop_number colorGamma 1 0.1 10);
+    c *= vec3(1.0 + 0.1 * temperature, 1.0, 1.0 - 0.1 * temperature);
+    c *= vec3(1.0 + 0.05 * tint, 1.0 - 0.1 * tint, 1.0 + 0.05 * tint);
+    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float colorfulness = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+    c = mix(vec3(luma), c, 1.0 + vibrance * (1.0 - colorfulness));
+    c = mix(vec3(luma), c, saturation);
+    c = (c - 0.5) * contrast + 0.5;
+    c += brightness;
+    return pow(clamp(c, 0.0, 1.0), vec3(1.0 / gamma));
+}
+
+vec3 vkpostToLinear(vec3 c)
+{
+    c = clamp(c, 0.0, 1.0);
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+}
+
+vec3 vkpostFromLinear(vec3 c)
+{
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+}
+
+// Machado, Oliveira and Fernandes 2009; correction by daltonization (see shader/colorblind.frag.glsl of vkPost)
+vec3 vkpostSimulated(vec3 c, float amount)
+{
+    vec3 full;
+    if ($type == 0)
+        full = vec3(dot(c, vec3(0.152286, 1.052583, -0.204868)), dot(c, vec3(0.114503, 0.786281, 0.099216)), dot(c, vec3(-0.003882, -0.048116, 1.051998)));
+    else if ($type == 1)
+        full = vec3(dot(c, vec3(0.367322, 0.860646, -0.227968)), dot(c, vec3(0.280085, 0.672501, 0.047413)), dot(c, vec3(-0.011820, 0.042940, 0.968881)));
+    else if ($type == 2)
+        full = vec3(dot(c, vec3(1.255528, -0.076749, -0.178779)), dot(c, vec3(-0.078411, 0.930809, 0.147602)), dot(c, vec3(0.004733, 0.691367, 0.303900)));
+    else
+        full = vec3(dot(c, vec3(0.2126, 0.7152, 0.0722)));
+    return mix(c, full, amount);
+}
+
+vec3 vkpostColorblind(vec3 c)
+{
+    float strength = $(desktop_number colorblindStrength 1 0 1);
+    vec3 light = vkpostToLinear(c);
+    vec3 result = light;
+    if ($simulate == 1)
+        result = vkpostSimulated(light, strength);
+    else if ($type != 3)
+    {
+        vec3 lost = light - vkpostSimulated(light, 1.0);
+        vec3 shift = $type == 2 ? vec3(lost.r + 0.7 * lost.b, lost.g + 0.7 * lost.b, 0.0) : vec3(0.0, 0.7 * lost.r + lost.g, 0.7 * lost.r + lost.b);
+        result = light + strength * shift;
+    }
+    return vkpostFromLinear(result);
+}
+
+// position: 0 to 1 over the screen; aspect: its width / height
+vec3 vkpostVignette(vec3 c, vec2 position, float aspect)
+{
+    float strength = $(desktop_number vignetteStrength 0.4 0 1);
+    float radius   = $(desktop_number vignetteRadius 0.6 0 1);
+    float softness = $(desktop_number vignetteSoftness 0.6 0.01 2);
+    vec2 scale = vec2(aspect, 1.0);
+    float d = length((position - 0.5) * scale) / length(0.5 * scale);
+    return c * (1.0 - strength * smoothstep(radius, radius + softness, d));
+}
+
+// the effects in the order of desktopEffects, on a straight (not premultiplied) gamma encoded color
+vec4 vkpostDesktop(vec4 color, vec2 position, float aspect)
+{
+    vec3 c = color.a > 0.0 ? color.rgb / color.a : color.rgb;
+$calls    return vec4(c * color.a, color.a);
+}
+EOF
+}
+
+# the backend of this session: hyprland, kde, gnome or x11 (picom)
+desktop_detect()
+{
+    if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then echo hyprland; return; fi
+    case ":${XDG_CURRENT_DESKTOP:-}:" in
+        *:KDE:*) echo kde; return ;;
+        *:GNOME:*) echo gnome; return ;;
+    esac
+    if [ "${XDG_SESSION_TYPE:-}" = x11 ] || { [ -n "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; }; then
+        echo x11
+        return
+    fi
+    echo unknown
+}
+
+desktop_dbus_kwin()
+{
+    dbus-send --session --print-reply --dest=org.kde.KWin /Effects "org.kde.kwin.Effects.$1" "string:$desktop_kwin_effect" >/dev/null 2>&1
+}
+
+desktop_kwriteconfig()
+{
+    for tool in kwriteconfig6 kwriteconfig5; do
+        if command -v "$tool" >/dev/null; then
+            "$tool" --file kwinrc --group Plugins --key "${desktop_kwin_effect}Enabled" "$1"
+            return
+        fi
+    done
+}
+
+desktop_on()
+{
+    backend="$1"
+    mkdir -p "$desktop_dir"
+    case "$backend" in
+        hyprland)
+            file="$desktop_dir/hyprland.frag"
+            body=$(desktop_functions 1) || fail "desktopEffects has no effect for the desktop (color, colorblind, vignette), e.g. desktopEffects = color:colorblind"
+            {
+                printf '#version 300 es\nprecision highp float;\nin vec2 v_texcoord;\nuniform sampler2D tex;\nout vec4 fragColor;\n\n'
+                printf '%s\n\n' "$body"
+                printf 'void main()\n{\n    vec2 size = vec2(textureSize(tex, 0));\n    fragColor = vkpostDesktop(texture(tex, v_texcoord), v_texcoord, size.x / size.y);\n}\n'
+            } >"$file"
+            command -v hyprctl >/dev/null || fail "hyprctl isn't there"
+            hyprctl keyword decoration:screen_shader "$file" >/dev/null || fail "hyprctl couldn't set the screen shader"
+            ;;
+        kde)
+            package="${XDG_DATA_HOME:-$HOME/.local/share}/kwin/effects/$desktop_kwin_effect"
+            body=$(desktop_functions 0) || fail "desktopEffects has no effect for the desktop (color, colorblind), e.g. desktopEffects = color:colorblind"
+            mkdir -p "$package/contents/code" "$package/contents/shaders"
+            cat >"$package/metadata.json" <<EOF
+{
+    "KPackageStructure": "KWin/Effect",
+    "KPlugin": {
+        "Category": "Accessibility",
+        "Description": "vkPost's effects for the whole desktop (vkpost desktop on)",
+        "EnabledByDefault": false,
+        "Id": "$desktop_kwin_effect",
+        "License": "Zlib",
+        "Name": "vkPost desktop effects"
+    },
+    "X-Plasma-API": "javascript"
+}
+EOF
+            cat >"$package/contents/code/main.js" <<'EOF'
+// vkPost's desktop effects: the shader of `vkpost desktop on` for every window
+"use strict";
+const shader = effect.addFragmentShader(Effect.MapTexture | Effect.Modulate, "vkpost.frag");
+function apply(window) {
+    if (window.vkpostAnimation)
+        return;
+    window.vkpostAnimation = set({window: window, duration: 1, fragmentShader: shader, animations: [{type: Effect.Shader, to: 1}]});
+}
+function forget(window) {
+    if (window.vkpostAnimation) {
+        cancel(window.vkpostAnimation);
+        window.vkpostAnimation = undefined;
+    }
+}
+effects.windowAdded.connect(apply);
+effects.windowClosed.connect(forget);
+effects.stackingOrder.forEach(apply);
+EOF
+            {
+                printf '#version 140\nuniform sampler2D sampler;\nuniform vec4 modulation;\nin vec2 texcoord0;\nout vec4 fragColor;\n\n'
+                printf '%s\n\n' "$body"
+                printf 'void main()\n{\n    fragColor = vkpostDesktop(texture(sampler, texcoord0), texcoord0, 1.0) * modulation;\n}\n'
+            } >"$package/contents/shaders/vkpost.frag"
+            desktop_kwriteconfig true
+            desktop_dbus_kwin unloadEffect
+            desktop_dbus_kwin loadEffect || fail "KWin didn't load the effect (is this a KDE Plasma session?)"
+            ;;
+        gnome)
+            extension="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/$desktop_gnome_uuid"
+            body=$(desktop_functions 1) || fail "desktopEffects has no effect for the desktop (color, colorblind, vignette), e.g. desktopEffects = color:colorblind"
+            mkdir -p "$extension"
+            cat >"$extension/metadata.json" <<EOF
+{
+    "uuid": "$desktop_gnome_uuid",
+    "name": "vkPost desktop effects",
+    "description": "vkPost's effects for the whole desktop (vkpost desktop on)",
+    "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+    "url": "https://github.com/KowabungaOfficial/vkPost"
+}
+EOF
+            cat >"$extension/extension.js" <<'EOF'
+// vkPost's desktop effects: the shader of `vkpost desktop on` (~/.config/vkPost/desktop/gnome.glsl) on everything GNOME
+// Shell shows, again whenever the file changes
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+
+const EFFECT = 'vkpost-desktop';
+
+export default class VkPostDesktop extends Extension {
+    enable() {
+        this._file = Gio.File.new_for_path(GLib.build_filenamev([GLib.get_user_config_dir(), 'vkPost', 'desktop', 'gnome.glsl']));
+        this._monitor = this._file.monitor_file(Gio.FileMonitorFlags.NONE, null);
+        this._monitor.connect('changed', () => this._apply());
+        this._apply();
+    }
+
+    disable() {
+        this._monitor?.cancel();
+        this._monitor = null;
+        this._file = null;
+        Main.layoutManager.uiGroup.remove_effect_by_name(EFFECT);
+    }
+
+    _apply() {
+        const actor = Main.layoutManager.uiGroup;
+        actor.remove_effect_by_name(EFFECT);
+        let source = '';
+        try {
+            const [, contents] = this._file.load_contents(null);
+            source = new TextDecoder().decode(contents);
+        } catch (e) {
+            return;
+        }
+        if (!source.trim())
+            return;
+        const effect = new Clutter.ShaderEffect({shader_type: Clutter.ShaderType.FRAGMENT_SHADER});
+        effect.set_shader_source(source);
+        effect.set_uniform_value('tex', 0);
+        effect.set_uniform_value('aspect', global.stage.width / Math.max(global.stage.height, 1));
+        actor.add_effect_with_name(EFFECT, effect);
+    }
+}
+EOF
+            {
+                printf 'uniform sampler2D tex;\nuniform float aspect;\n\n'
+                printf '%s\n\n' "$body"
+                printf 'void main()\n{\n    vec2 position = cogl_tex_coord_in[0].st;\n    cogl_color_out = vkpostDesktop(texture2D(tex, position), position, aspect);\n}\n'
+            } >"$desktop_dir/gnome.glsl"
+            command -v gnome-extensions >/dev/null || fail "gnome-extensions isn't there"
+            gnome-extensions enable "$desktop_gnome_uuid" 2>/dev/null ||
+                fail "GNOME Shell doesn't know the extension yet: log out and in once (GNOME Shell finds new extensions when it starts), then run vkpost desktop on again"
+            ;;
+        x11)
+            file="$desktop_dir/picom.glsl"
+            body=$(desktop_functions 0) || fail "desktopEffects has no effect for the desktop (color, colorblind), e.g. desktopEffects = color:colorblind"
+            {
+                printf '#version 330\nin vec2 texcoord;\nuniform sampler2D tex;\nvec4 default_post_processing(vec4 c);\n\n'
+                printf '%s\n\n' "$body"
+                printf 'vec4 window_shader()\n{\n    vec4 c = texelFetch(tex, ivec2(texcoord), 0);\n    return default_post_processing(vkpostDesktop(c, vec2(0.5), 1.0));\n}\n'
+            } >"$file"
+            command -v picom >/dev/null || fail "on X11 the desktop effects need the compositor picom (install it, e.g. sudo pacman -S picom)"
+            pidfile="$desktop_dir/picom.pid"
+            if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+                kill "$(cat "$pidfile")"
+                sleep 0.5
+            elif pgrep -x picom >/dev/null 2>&1 || pgrep -x compton >/dev/null 2>&1; then
+                fail "a compositor (picom) runs already: add window-shader-fg = \"$file\"; to its picom.conf and restart it"
+            fi
+            picom --backend glx --window-shader-fg "$file" >/dev/null 2>&1 &
+            echo $! >"$pidfile"
+            sleep 0.5
+            kill -0 "$(cat "$pidfile")" 2>/dev/null || fail "picom didn't start (is another compositor running?)"
+            ;;
+        *) fail "this desktop has no way for vkPost to change the whole screen; Hyprland, KDE Plasma, GNOME and X11 (with picom) have one" ;;
+    esac
+    echo "$backend" >"$desktop_dir/state"
+    echo "desktop effects on ($backend): $(desktop_option desktopEffects "" | tr -d '"')"
+}
+
+desktop_off()
+{
+    backend="$1"
+    case "$backend" in
+        hyprland) hyprctl keyword decoration:screen_shader "[[EMPTY]]" >/dev/null ;;
+        kde)
+            desktop_dbus_kwin unloadEffect
+            desktop_kwriteconfig false
+            ;;
+        gnome)
+            gnome-extensions disable "$desktop_gnome_uuid" 2>/dev/null
+            : >"$desktop_dir/gnome.glsl"
+            ;;
+        x11)
+            pidfile="$desktop_dir/picom.pid"
+            [ -f "$pidfile" ] && kill "$(cat "$pidfile")" 2>/dev/null
+            rm -f "$pidfile"
+            ;;
+    esac
+    rm -f "$desktop_dir/state"
+    echo "desktop effects off"
+}
+
+desktop_command()
+{
+    action="${1:-}"
+    [ $# -gt 0 ] && shift
+    backend=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --backend) [ $# -ge 2 ] || usage; backend="$2"; shift 2 ;;
+            --backend=*) backend="${1#--backend=}"; shift ;;
+            *) usage ;;
+        esac
+    done
+    case "$backend" in
+        "" | hyprland | kde | gnome | x11) ;;
+        *) fail "unknown backend $backend (hyprland, kde, gnome, x11)" ;;
+    esac
+    desktop_config="$(desktop_config_file)"
+    desktop_config_name="${desktop_config:-the defaults (no config file)}"
+    [ -n "$backend" ] || backend="$(desktop_detect)"
+    case "$action" in
+        on) desktop_on "$backend" ;;
+        off)
+            if [ -f "$desktop_dir/state" ]; then
+                desktop_off "$(cat "$desktop_dir/state")"
+            else
+                desktop_off "$backend"
+            fi
+            ;;
+        status)
+            if [ -f "$desktop_dir/state" ]; then
+                echo "desktop effects on ($(cat "$desktop_dir/state")): $(desktop_option desktopEffects "" | tr -d '"')"
+            else
+                echo "desktop effects off (this desktop: $backend)"
+            fi
+            ;;
+        *) usage ;;
+    esac
+}
+
 # ---- running a game --------------------------------------------------------------------------------------------------
 
 case "${1:-}" in
@@ -469,6 +908,7 @@ case "${1:-}" in
         exit 0
         ;;
     shaders) shift; shaders_command "$@"; exit $? ;;
+    desktop) shift; desktop_command "$@"; exit $? ;;
 esac
 
 zink=0

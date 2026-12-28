@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 
 #include <unistd.h>
@@ -220,6 +221,8 @@ namespace vkPost
             screenshotDir    = std::string(home ? home : "") + screenshotDir.substr(1);
         }
         splitPosition = std::clamp(config->getOption<float>("splitPosition", 0.5f), 0.0f, 1.0f);
+
+        applyGeneralOptions(config);
 
         screenshotFrames.clear();
         for (const auto& frame : config->getOption<std::vector<std::string>>("screenshotAtFrame", {}))
@@ -559,9 +562,11 @@ namespace vkPost
                         notify("set: " + printableText(v, 60) + " isn't a value for " + k, true);
                         continue;
                     }
-                    // any option: the effects are built again, all of them
                     config->setOverride(k, v);
-                    queueRebuild("", nowNs());
+                    if (builtin.effect == generalSettingsGroup)
+                        applyGeneralOptions(config);
+                    else
+                        queueRebuild("", nowNs()); // any option: the effects are built again, all of them
                 }
                 done += (done.empty() ? "" : ", ") + k + " = " + v;
             }
@@ -650,6 +655,15 @@ namespace vkPost
         return effects;
     }
 
+    void RuntimeControl::applyGeneralOptions(Config* config)
+    {
+        const double fps = config->getOption<float>("fpsLimit", 0.0f);
+        if (fps != limiter.limit() && (fps > 0.0 || limiter.limit() > 0.0))
+            Logger::info(fps > 0.0 ? "frame rate limited to " + formatNumber(fps, fps == std::floor(fps) ? 1.0 : 0.1) + " fps" : "no frame rate limit");
+        limiter.setLimit(fps);
+        limiter.setEarly(toLowerCopy(config->getOption<std::string>("fpsLimitMethod", "late")) == "early");
+    }
+
     void RuntimeControl::queueRebuild(const std::string& effect, uint64_t now)
     {
         if (!rebuildAll && rebuildEffects.empty())
@@ -683,7 +697,10 @@ namespace vkPost
             if (s.key == setting.key)
                 s.values = setting.values; // shown right away, before the effect is rebuilt
         }
-        queueRebuild(setting.effect, nowNs());
+        if (setting.effect == generalSettingsGroup)
+            applyGeneralOptions(config);
+        else
+            queueRebuild(setting.effect, nowNs());
     }
 
     void RuntimeControl::menuMessage(const std::string& text)

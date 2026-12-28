@@ -13,6 +13,8 @@
 #include "reshade_preset.hpp"
 #include "runtime_control.hpp"
 #include "settings.hpp"
+#include "effect_params.hpp"
+#include "frame_limiter.hpp"
 #include "reshade/effect_codegen.hpp"
 #include "reshade/effect_parser.hpp"
 #include "reshade/effect_preprocessor.hpp"
@@ -1553,6 +1555,58 @@ namespace
         CHECK(effects.size() == 1 && effects[0] == "missing");
         CHECK(throws([&] { resolveReshadeEffect(&config, "missing"); }));
     }
+    // fpsLimit: frames at the limit's pace, a late frame isn't followed by a burst, the menu and `vkpost set` change it
+    // without rebuilding the effects, and the colorblind effect's names
+    void testFrameLimiter()
+    {
+        using clock = std::chrono::steady_clock;
+        auto elapsedMs = [](clock::time_point since) { return std::chrono::duration<double, std::milli>(clock::now() - since).count(); };
+
+        FrameLimiter limiter;
+        auto         start = clock::now();
+        for (int i = 0; i < 50; i++)
+            limiter.wait();
+        CHECK(elapsedMs(start) < 20.0); // no limit
+
+        limiter.setLimit(200.0); // 5 ms
+        start = clock::now();
+        for (int i = 0; i < 21; i++)
+            limiter.wait();
+        const double paced = elapsedMs(start);
+        CHECK(paced > 99.0 && paced < 140.0);
+
+        // a frame 30 ms late: the next ones keep 5 ms apart from it, instead of catching up
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        limiter.wait();
+        start = clock::now();
+        for (int i = 0; i < 4; i++)
+            limiter.wait();
+        const double afterLate = elapsedMs(start);
+        CHECK(afterLate > 19.0 && afterLate < 40.0);
+
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf", "effects = cas\nfpsLimit = 60\nfpsLimitMethod = early\n");
+        Config         config;
+        RuntimeControl control;
+        control.start(&config, {});
+        control.remoteEnabled = false;
+        CHECK(std::fabs(control.limiter.limit() - 60.0) < 0.01 && control.limiter.early());
+        control.setSettings(generalSettings(&config));
+        bool reload = false, preset = false;
+        control.runCommand("set fpsLimit=144", reload, preset, &config);
+        bool all = false;
+        CHECK(std::fabs(control.limiter.limit() - 144.0) < 0.01 && control.takeRebuild(all).empty() && !all);
+        control.runCommand("set fpsLimit=fast", reload, preset, &config);
+        CHECK(std::fabs(control.limiter.limit() - 144.0) < 0.01);
+        control.runCommand("set fpsLimitMethod=late fpsLimit=0", reload, preset, &config);
+        CHECK(control.limiter.limit() == 0.0 && !control.limiter.early() && control.takeRebuild(all).empty() && !all);
+        Setting found;
+        CHECK(findBuiltinSetting(&config, "fpsLimit", found) && found.effect == generalSettingsGroup);
+
+        CHECK(parseColorblindType("Deutan") == 1 && parseColorblindType("protanomaly") == 0 && parseColorblindType("2") == 2
+              && parseColorblindType("achromatopsia") == 3 && parseColorblindType("purple") == -1);
+        CHECK(builtinEffectName(&config, "Colorblind") == "colorblind");
+    }
 } // namespace
 
 int main()
@@ -1585,6 +1639,7 @@ int main()
     testReshadeConstantCasts();
     testReshadeSettings();
     testTimings();
+    testFrameLimiter();
     testReshadeWindowsIncludes();
     testReshadePreprocessorEdges();
 

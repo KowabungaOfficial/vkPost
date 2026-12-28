@@ -19,6 +19,11 @@
 #include "effect_rcas.hpp"
 #include "effect_smaa.hpp"
 #include "effect_vignette.hpp"
+#include "effect_reshade.hpp"
+#include "effect_simple.hpp"
+#include "effect_params.hpp"
+#include "shader_sources.hpp"
+#include "format.hpp"
 #include "command_buffer.hpp"
 #include "logical_device.hpp"
 #include "vkdispatch.hpp"
@@ -71,6 +76,8 @@ namespace
     struct Color
     {
         float r, g, b;
+        bool  operator==(const Color& o) const { return r == o.r && g == o.g && b == o.b; }
+        bool  operator!=(const Color& o) const { return !(*this == o); }
     };
 
     uint16_t floatToHalf(float value)
@@ -389,29 +396,44 @@ namespace
         // the outputs of frames frames in a row
         std::vector<Image> runFrames(const Factory& factory, const Format& format, const Image& input, Config* config, int frames)
         {
+            return runSequence(factory, format, std::vector<Image>(frames, input), config);
+        }
+
+        // the outputs of one frame for each input, in a row (temporal effects)
+        std::vector<Image> runSequence(const Factory& factory, const Format& format, const std::vector<Image>& inputs, Config* config)
+        {
             const VkDeviceSize bytes  = size * size * format.texelSize;
             Buffer             upload = createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
             Buffer             read   = createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-            for (uint32_t i = 0; i < size * size; i++)
-                encode(format, input[i], static_cast<uint8_t*>(upload.data) + i * format.texelSize);
-            GpuImage          in  = createImage(format.format);
-            GpuImage          out = createImage(format.format);
+
+            GpuImage in  = createImage(format.format);
+            GpuImage out = createImage(format.format);
+
             VkBufferImageCopy copy = {};
             copy.imageSubresource  = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             copy.imageExtent       = {size, size, 1};
-            submit([&](VkCommandBuffer cb) {
-                barrier(cb, in.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-                vkCmdCopyBufferToImage(cb, upload.buffer, in.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-                barrier(cb, in.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-            });
+            auto uploadInput       = [&](const Image& input, VkImageLayout from) {
+                for (uint32_t i = 0; i < size * size; i++)
+                    encode(format, input[i], static_cast<uint8_t*>(upload.data) + i * format.texelSize);
+                submit([&](VkCommandBuffer cb) {
+                    barrier(cb, in.image, from, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                    vkCmdCopyBufferToImage(cb, upload.buffer, in.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+                    barrier(cb, in.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+                });
+            };
+            uploadInput(inputs[0], VK_IMAGE_LAYOUT_UNDEFINED);
 
             std::vector<Image> results;
             {
                 std::unique_ptr<Effect> effect = factory(&logical, format.format, {size, size}, {in.image}, {out.image}, config);
-                for (int frame = 0; frame < frames; frame++)
+                for (size_t frame = 0; frame < inputs.size(); frame++)
                 {
+                    if (frame > 0 && &inputs[frame] != &inputs[frame - 1] && inputs[frame] != inputs[frame - 1])
+                        uploadInput(inputs[frame], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
                     // as the layer does before every frame
                     effect->updateEffect(0);
+                    if (effect->needsSetup())
+                        submit([&](VkCommandBuffer cb) { effect->recordSetup(0, cb); });
                     submit([&](VkCommandBuffer cb) {
                         effect->applyEffect(0, cb);
                         barrier(cb, out.image, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -438,6 +460,24 @@ namespace
         auto config = std::make_unique<Config>();
         unsetenv("VKPOST_CONFIG");
         return config;
+    }
+
+    // a built-in effect of one fragment shader; encoding -1: from the format (float scRGB, else SDR)
+    Gpu::Factory fragmentFactory(const std::vector<uint32_t>& code, SpecConstants (*constants)(Config*, int), int encoding = -1)
+    {
+        return [&code, constants, encoding](LogicalDevice* d, VkFormat f, VkExtent2D e, std::vector<VkImage> i, std::vector<VkImage> o, Config* c) {
+            const int used = encoding >= 0 ? encoding : (isFloatFormat(f) ? 1 : 0);
+            return std::unique_ptr<Effect>(new FragmentEffect(d, f, e, i, o, c, code, constants(c, used)));
+        };
+    }
+
+    // a built-in effect written in ReShade FX (taa, cmaa2), with the color space of the format's swapchains
+    Gpu::Factory reshadeFactory(const std::string& name, VkColorSpaceKHR hdr10 = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+    {
+        return [name, hdr10](LogicalDevice* d, VkFormat f, VkExtent2D e, std::vector<VkImage> i, std::vector<VkImage> o, Config* c) {
+            const VkColorSpaceKHR space = isFloatFormat(f) ? VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT : hdr10;
+            return std::unique_ptr<Effect>(new ReshadeEffect(d, f, e, i, o, c, name, space));
+        };
     }
 
     template<class T> Gpu::Factory factory()
@@ -543,6 +583,10 @@ int main(int argc, char** argv)
         {"rcas", factory<RcasEffect>(), "rcasSharpness=1"},
         {"vignette", factory<VignetteEffect>(), "vignetteStrength=0"},
         {"grain", factory<GrainEffect>(), "grainIntensity=0"},
+        {"colorblind", fragmentFactory(colorblind_frag, colorblindConstants), "colorblindStrength=0"},
+        {"nis", fragmentFactory(nis_frag, nisConstants), "nisSharpness=1"},
+        {"taa", reshadeFactory("taa"), ""},
+        {"cmaa2", reshadeFactory("cmaa2"), ""},
     };
     auto effectNamed = [&](const char* name) -> const Named& {
         return *std::find_if(effects.begin(), effects.end(), [&](const Named& e) { return std::strcmp(e.name, name) == 0; });
@@ -598,7 +642,7 @@ int main(int argc, char** argv)
     // ---- anti-aliasing smooths an HDR edge and stays within its colors
     for (const auto& effect : effects)
     {
-        if (std::strcmp(effect.name, "fxaa") != 0 && std::strcmp(effect.name, "smaa") != 0)
+        if (std::strcmp(effect.name, "fxaa") != 0 && std::strcmp(effect.name, "smaa") != 0 && std::strcmp(effect.name, "cmaa2") != 0)
             continue;
         if (!selected(effect.name))
             continue;
@@ -709,18 +753,20 @@ int main(int argc, char** argv)
     }
 
     // ---- rcas sharpens an SDR edge within 0 and 1
-    if (selected("rcas"))
+    for (const char* sharpener : {"rcas"})
     {
-        auto        config = configWith("rcasSharpness=1");
+        if (!selected(sharpener))
+            continue;
+        auto        config = configWith(effectNamed(sharpener).settings);
         const Image input  = edge({0.2f, 0.2f, 0.2f}, {0.8f, 0.8f, 0.8f});
-        const Image output = gpu.run(effectNamed("rcas").factory, sdr, input, config.get());
+        const Image output = gpu.run(effectNamed(sharpener).factory, sdr, input, config.get());
         float       lowest = 1.0f, highest = 0.0f;
         for (const Color& c : output)
         {
             lowest  = std::min(lowest, c.g);
             highest = std::max(highest, c.g);
         }
-        check(lowest < 0.19f && highest > 0.81f && lowest >= 0.0f && highest <= 1.0f, "rcas SDR sharpens an edge",
+        check(lowest < 0.19f && highest > 0.81f && lowest >= 0.0f && highest <= 1.0f, std::string(sharpener) + " SDR sharpens an edge",
               "range " + std::to_string(lowest) + " .. " + std::to_string(highest));
     }
 
@@ -769,6 +815,283 @@ int main(int argc, char** argv)
                   std::string("grain ") + c.format->name + " " + c.what,
                   "mean " + std::to_string(mean) + ", deviation " + std::to_string(deviation) + ", " + std::to_string(changed) + " pixels changed");
         }
+    }
+
+
+    // ---- nis sharpens detail (NVIDIA Image Scaling leaves lone step edges alone, against ringing): the contrast of fine
+    // stripes goes up, within 0 and 1 for SDR, without clipping HDR
+    if (selected("nis"))
+    {
+        auto stripes = [](float low, float high) {
+            Image image(size * size);
+            for (uint32_t y = 0; y < size; y++)
+                for (uint32_t x = 0; x < size; x++)
+                {
+                    const float t        = 0.5f + 0.5f * std::sin((x + 0.3f * y) * 1.3f) * std::sin(y * 0.7f);
+                    const float v        = low + (high - low) * t;
+                    image[y * size + x] = {v, v, v};
+                }
+            return image;
+        };
+        auto contrast = [](const Image& image) {
+            double sum = 0.0, squares = 0.0;
+            for (const Color& c : image)
+            {
+                sum += c.g;
+                squares += c.g * c.g;
+            }
+            const double mean = sum / image.size();
+            return std::sqrt(std::max(0.0, squares / image.size() - mean * mean));
+        };
+        for (const float sharpness : {0.5f, 1.0f})
+        {
+            auto        config = configWith("nisSharpness=" + std::to_string(sharpness));
+            const Image input  = stripes(0.3f, 0.6f);
+            const Image output = gpu.run(effectNamed("nis").factory, sdr, input, config.get());
+            float       lowest = 1.0f, highest = 0.0f;
+            for (const Color& c : output)
+                lowest = std::min(lowest, c.g), highest = std::max(highest, c.g);
+            check(contrast(output) > 1.05 * contrast(input) && lowest >= 0.0f && highest <= 1.0f,
+                  "nis SDR sharpens detail, sharpness " + std::to_string(sharpness),
+                  "contrast " + std::to_string(contrast(input)) + " before, " + std::to_string(contrast(output)) + " after");
+        }
+        auto        config = configWith("nisSharpness=0.5");
+        const Image hdrIn  = stripes(1.0f, 6.0f);
+        const Image hdrOut = gpu.run(effectNamed("nis").factory, scrgb, hdrIn, config.get());
+        check(finite(hdrOut) && contrast(hdrOut) > 1.03 * contrast(hdrIn), "nis scRGB sharpens detail in highlights",
+              "contrast " + std::to_string(contrast(hdrIn)) + " before, " + std::to_string(contrast(hdrOut)) + " after");
+        auto        none   = configWith("nisSharpness=0");
+        const Image softer = gpu.run(effectNamed("nis").factory, sdr, stripes(0.3f, 0.6f), none.get());
+        check(contrast(softer) < 1.10 * contrast(stripes(0.3f, 0.6f)), "nis SDR sharpness 0 sharpens little",
+              "contrast " + std::to_string(contrast(softer)));
+    }
+
+    // ---- deband: bands of a slow gradient get smoother (the average of each column is closer to the gradient without
+    // bands), a hard edge stays as it is
+    if (selected("deband"))
+    {
+        auto  config = configWith("");
+        Image banded(size * size), ideal(size * size);
+        for (uint32_t y = 0; y < size; y++)
+            for (uint32_t x = 0; x < size; x++)
+            {
+                const float v           = 0.30f + 0.04f * x / (size - 1);
+                ideal[y * size + x]     = {v, v, v};
+                const float q           = std::round(v * 255.0f) / 255.0f;
+                banded[y * size + x]    = {q, q, q};
+            }
+        const Image output = gpu.run(effectNamed("deband").factory, sdr, banded, config.get());
+        auto        error  = [&](const Image& image) {
+            double sum = 0.0;
+            // the middle columns, away from the borders where the samples are clamped
+            for (uint32_t x = 16; x < size - 16; x++)
+            {
+                double column = 0.0;
+                for (uint32_t y = 0; y < size; y++)
+                    column += image[y * size + x].g;
+                sum += std::fabs(column / size - ideal[x].g);
+            }
+            return sum / (size - 32);
+        };
+        const double before = error(banded), after = error(output);
+        check(finite(output) && after < 0.6 * before, "deband SDR smooths the bands of a gradient",
+              "mean error " + std::to_string(before * 255) + " steps before, " + std::to_string(after * 255) + " after");
+
+        const Image edged = gpu.run(effectNamed("deband").factory, sdr, edge({0.2f, 0.2f, 0.2f}, {0.8f, 0.8f, 0.8f}), config.get());
+        int         between = 0;
+        for (const Color& c : edged)
+            if (c.g > 0.22f && c.g < 0.78f)
+                between++;
+        check(between == 0, "deband SDR keeps a hard edge", std::to_string(between) + " pixels between the sides");
+    }
+
+    // ---- taa: keeps a still image, steadies noise that changes every frame, and follows moving content with the
+    // motion it estimates (no ghosts)
+    if (selected("taa"))
+    {
+        // a texture like a game's: smooth random detail at a few scales (value noise), moved by (dx, dy) pixels
+        auto noiseAt = [](float u, float v, float scale, uint32_t salt) {
+            auto lattice = [&](int x, int y) {
+                uint32_t h = uint32_t(x) * 73856093u ^ uint32_t(y) * 19349663u ^ salt * 83492791u;
+                h ^= h >> 13;
+                h *= 0x5bd1e995u;
+                h ^= h >> 15;
+                return (h & 0xffffff) / 16777216.0f;
+            };
+            const float x = u / scale, y = v / scale;
+            const int   x0 = int(std::floor(x)), y0 = int(std::floor(y));
+            float       fx = x - x0, fy = y - y0;
+            fx = fx * fx * (3 - 2 * fx);
+            fy = fy * fy * (3 - 2 * fy);
+            const float a = lattice(x0, y0) + (lattice(x0 + 1, y0) - lattice(x0, y0)) * fx;
+            const float b = lattice(x0, y0 + 1) + (lattice(x0 + 1, y0 + 1) - lattice(x0, y0 + 1)) * fx;
+            return a + (b - a) * fy;
+        };
+        auto texture = [&](float dx, float dy, float low, float high) {
+            Image image(size * size);
+            for (uint32_t y = 0; y < size; y++)
+                for (uint32_t x = 0; x < size; x++)
+                {
+                    const float u = x - dx, v = y - dy;
+                    const float t = 0.5f * noiseAt(u, v, 12.0f, 1) + 0.3f * noiseAt(u, v, 5.0f, 2) + 0.2f * noiseAt(u, v, 2.0f, 3);
+                    const float c = low + (high - low) * t;
+                    image[y * size + x] = {c, c * 0.9f, c * 0.8f};
+                }
+            return image;
+        };
+        // the mean difference in the middle of the image (the border sees content that came from outside)
+        auto difference = [](const Image& a, const Image& b) {
+            double sum = 0.0;
+            int    count = 0;
+            for (uint32_t y = 12; y < size - 12; y++)
+                for (uint32_t x = 12; x < size - 12; x++, count++)
+                    sum += std::fabs(a[y * size + x].g - b[y * size + x].g);
+            return sum / count;
+        };
+        const auto& taa = effectNamed("taa");
+
+        auto        still  = configWith("taaSharpen=0");
+        const Image image  = texture(0, 0, 0.2f, 0.8f);
+        const auto  frames = gpu.runFrames(taa.factory, sdr, image, still.get(), 6);
+        check(difference(frames[0], image) < 0.5 * sdr.step && difference(frames[5], image) < 1.5 * sdr.step, "taa SDR keeps a still image",
+              "difference " + std::to_string(difference(frames[5], image) * 255) + " steps");
+
+        // noise of every frame: the output is closer to the clean image than the input
+        std::vector<Image> noisy;
+        uint32_t           seed = 12345;
+        auto               random = [&]() {
+            seed = seed * 1664525u + 1013904223u;
+            return (seed >> 8) / 16777216.0f - 0.5f;
+        };
+        for (int f = 0; f < 12; f++)
+        {
+            Image frame = image;
+            for (auto& c : frame)
+            {
+                const float n = 0.12f * random();
+                c             = {c.r + n, c.g + n, c.b + n};
+            }
+            noisy.push_back(frame);
+        }
+        const auto steadied = gpu.runSequence(taa.factory, sdr, noisy, still.get());
+        const double before = difference(noisy.back(), image), after = difference(steadied.back(), image);
+        check(after < 0.65 * before, "taa SDR steadies noise that changes every frame",
+              "difference to the clean image " + std::to_string(before * 255) + " steps in, " + std::to_string(after * 255) + " out");
+
+        // moving content: with the estimated motion the result is the current frame, without it the history doesn't fit
+        std::vector<Image> moving;
+        for (int f = 0; f < 10; f++)
+            moving.push_back(texture(3.0f * f, 2.0f * f, 0.2f, 0.8f));
+        const auto   followed = gpu.runSequence(taa.factory, sdr, moving, still.get());
+        auto         fixed    = configWith("taaSharpen=0;taaMotionEstimation=off");
+        const auto   unfollowed = gpu.runSequence(taa.factory, sdr, moving, fixed.get());
+        const double withMotion = difference(followed.back(), moving.back()), withoutMotion = difference(unfollowed.back(), moving.back());
+        check(withMotion < 2.5 * sdr.step && withMotion < 0.6 * withoutMotion, "taa SDR follows moving content",
+              "difference to the frame " + std::to_string(withMotion * 255) + " steps with motion estimation, "
+                  + std::to_string(withoutMotion * 255) + " without");
+
+        // HDR: highlights stay, in both kinds of HDR
+        const Image bright = texture(0, 0, 4.0f, 12.0f);
+        const auto  hdr    = gpu.runFrames(taa.factory, scrgb, bright, still.get(), 4);
+        float       highest = 0.0f;
+        for (const Color& c : hdr.back())
+            highest = std::max(highest, c.r);
+        check(finite(hdr.back()) && highest > 11.0f && maxDifference(bright, hdr.back(), true) < 0.03f, "taa scRGB keeps highlights",
+              "brightest " + std::to_string(highest) + ", difference " + std::to_string(maxDifference(bright, hdr.back(), true)));
+        const auto pq = gpu.runFrames(reshadeFactory("taa", VK_COLOR_SPACE_HDR10_ST2084_EXT), hdr10, texture(0, 0, 0.5f, 0.75f), still.get(), 4);
+        check(difference(pq.back(), texture(0, 0, 0.5f, 0.75f)) < 2.0 * hdr10.step, "taa HDR10 keeps a still image",
+              std::to_string(difference(pq.back(), texture(0, 0, 0.5f, 0.75f)) * 1023) + " steps");
+    }
+
+    // ---- cmaa2 keeps fine detail (1 pixel wide lines, like text) as it is, unlike a blur
+    if (selected("cmaa2"))
+    {
+        Image lines(size * size);
+        for (uint32_t y = 0; y < size; y++)
+            for (uint32_t x = 0; x < size; x++)
+            {
+                const float v        = (x % 2 == 0) ? 0.9f : 0.1f;
+                lines[y * size + x] = {v, v, v};
+            }
+        auto        config = configWith("");
+        const Image output = gpu.run(effectNamed("cmaa2").factory, sdr, lines, config.get());
+        check(maxDifference(lines, output, false) < 0.05f, "cmaa2 SDR keeps 1 pixel wide lines",
+              "difference " + std::to_string(maxDifference(lines, output, false)));
+        auto        ultra   = configWith("cmaa2Quality=ultra;cmaa2ExtraSharpness=on");
+        const Image smooths = gpu.run(effectNamed("cmaa2").factory, sdr, edge({0.1f, 0.1f, 0.1f}, {0.9f, 0.9f, 0.9f}), ultra.get());
+        check(maxDifference(edge({0.1f, 0.1f, 0.1f}, {0.9f, 0.9f, 0.9f}), smooths, false) > 0.1f, "cmaa2 SDR ultra with extra sharpness still smooths an edge");
+    }
+
+    // ---- lutStrength mixes the LUT's result with the image; colorTint moves white between green and magenta
+    if (selected("lut"))
+    {
+        auto        config = configWith("lutFile=" + work + "/invert.cube;lutStrength=0.5;lutDither=off");
+        const Image output = gpu.run(effectNamed("lut").factory, sdr, flat({0.8f, 0.2f, 0.6f}), config.get());
+        check(std::fabs(output[0].r - 0.5f) < 2 * sdr.step && std::fabs(output[0].g - 0.5f) < 2 * sdr.step, "lut SDR lutStrength=0.5 is halfway",
+              describe(output[0]));
+    }
+    if (selected("color"))
+    {
+        auto        magenta = configWith("colorTint=1");
+        const Image tinted  = gpu.run(effectNamed("color").factory, sdr, flat({0.5f, 0.5f, 0.5f}), magenta.get());
+        check(tinted[0].g < 0.48f && tinted[0].r > 0.51f && tinted[0].b > 0.51f, "color SDR colorTint makes white more magenta", describe(tinted[0]));
+    }
+
+    // ---- colorblind: simulation with the matrices of Machado et al., correction that makes confused colors differ
+    if (selected("colorblind"))
+    {
+        auto srgbToLinear = [](float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); };
+        auto linearToSrgb = [](float c) {
+            c = std::clamp(c, 0.0f, 1.0f);
+            return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+        };
+        // deuteranopia, as the shader simulates it, on SDR values
+        const float deutan[3][3] = {{0.367322f, 0.860646f, -0.227968f}, {0.280085f, 0.672501f, 0.047413f}, {-0.011820f, 0.042940f, 0.968881f}};
+        auto        seenByDeutan = [&](const Color& c) {
+            const float l[3] = {srgbToLinear(c.r), srgbToLinear(c.g), srgbToLinear(c.b)};
+            float       out[3];
+            for (int r = 0; r < 3; r++)
+                out[r] = linearToSrgb(deutan[r][0] * l[0] + deutan[r][1] * l[1] + deutan[r][2] * l[2]);
+            return Color{out[0], out[1], out[2]};
+        };
+        auto distance = [](const Color& a, const Color& b) {
+            return std::sqrt((a.r - b.r) * (a.r - b.r) + (a.g - b.g) * (a.g - b.g) + (a.b - b.b) * (a.b - b.b));
+        };
+        const auto& effect = effectNamed("colorblind");
+
+        auto        simulate = configWith("colorblindType=deuteranopia;colorblindMode=simulate");
+        const Image red      = gpu.run(effect.factory, sdr, flat({1.0f, 0.0f, 0.0f}), simulate.get());
+        const Color expected = seenByDeutan({1.0f, 0.0f, 0.0f});
+        check(distance(red[0], expected) < 3 * sdr.step, "colorblind SDR simulates deuteranopia",
+              "red is " + describe(red[0]) + ", expected " + describe(expected));
+
+        // a red and a green that look alike without green cones: corrected, they look different to them
+        const Color reddish = {0.75f, 0.45f, 0.35f}, greenish = {0.55f, 0.55f, 0.33f};
+        auto        correct = configWith("colorblindType=deutan;colorblindMode=correct");
+        const Image a       = gpu.run(effect.factory, sdr, flat(reddish), correct.get());
+        const Image b       = gpu.run(effect.factory, sdr, flat(greenish), correct.get());
+        const float before  = distance(seenByDeutan(reddish), seenByDeutan(greenish));
+        const float after   = distance(seenByDeutan(a[0]), seenByDeutan(b[0]));
+        check(after > 1.5f * before, "colorblind SDR correction separates confused colors",
+              "difference seen " + std::to_string(before) + " before, " + std::to_string(after) + " after");
+
+        auto        gray   = configWith("colorblindType=achromatopsia;colorblindMode=simulate");
+        const Image grayed = gpu.run(effect.factory, sdr, flat({0.8f, 0.2f, 0.4f}), gray.get());
+        check(std::fabs(grayed[0].r - grayed[0].g) <= sdr.step && std::fabs(grayed[0].b - grayed[0].g) <= sdr.step, "colorblind SDR achromatopsia is gray",
+              describe(grayed[0]));
+
+        // HDR: a highlight keeps its light, gray stays gray at 1000 nits
+        auto        protan = configWith("colorblindType=protanopia;colorblindMode=simulate");
+        const Image high   = gpu.run(effect.factory, scrgb, flat({12.5f, 12.5f, 12.5f}), protan.get());
+        check(finite(high) && std::fabs(high[0].g - 12.5f) < 0.02f * 12.5f && std::fabs(high[0].r - 12.5f) < 0.02f * 12.5f,
+              "colorblind scRGB keeps a gray highlight", describe(high[0]));
+        auto        tritan    = configWith("colorblindType=tritanopia");
+        const Image pq        = gpu.run(fragmentFactory(colorblind_frag, colorblindConstants, 2), hdr10, flat({0.75f, 0.75f, 0.75f}), tritan.get());
+        const Image pqColored = gpu.run(fragmentFactory(colorblind_frag, colorblindConstants, 2), hdr10, flat({0.75f, 0.6f, 0.4f}), tritan.get());
+        check(std::fabs(pq[0].g - 0.75f) < 2 * hdr10.step && std::fabs(pq[0].b - 0.75f) < 2 * hdr10.step, "colorblind HDR10 keeps 1000-nit gray",
+              describe(pq[0]));
+        check(maxDifference(flat({0.75f, 0.6f, 0.4f}), pqColored, false) > 2 * hdr10.step && pqColored[0].r <= 1.0f,
+              "colorblind HDR10 corrects colors of highlights", describe(pqColored[0]));
     }
 
     std::filesystem::remove_all(work);

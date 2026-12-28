@@ -5,12 +5,24 @@
 
 namespace vkPost
 {
+    const std::vector<uint32_t> autohdr_frag = {
+#include "autohdr.frag.h"
+    };
+
     const std::vector<uint32_t> cas_frag = {
 #include "cas.frag.h"
     };
 
     const std::vector<uint32_t> color_frag = {
 #include "color.frag.h"
+    };
+
+    const std::vector<uint32_t> colorblind_frag = {
+#include "colorblind.frag.h"
+    };
+
+    const std::vector<uint32_t> nis_frag = {
+#include "nis.frag.h"
     };
 
     const std::vector<uint32_t> deband_frag = {

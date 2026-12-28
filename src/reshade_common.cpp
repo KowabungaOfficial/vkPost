@@ -1,4 +1,6 @@
 #include "reshade_common.hpp"
+#include "builtin_fx.hpp"
+#include "settings.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -242,9 +244,30 @@ namespace vkPost
         }
     } // namespace
 
+    const char* builtinReshadeSource(const std::string& builtinName)
+    {
+        for (const auto& file : builtinfx::files)
+        {
+            if (builtinName == file.effect)
+                return file.source;
+        }
+        return nullptr;
+    }
+
     ReshadeEffectSource resolveReshadeEffect(Config* config, const std::string& effectName)
     {
         ReshadeEffectSource source;
+        // a built-in effect written in ReShade FX, unless the name is set to a shader of the config
+        const std::string builtin = builtinEffectName(config, effectName);
+        for (const auto& file : builtinfx::files)
+        {
+            if (!builtin.empty() && builtin == file.effect)
+            {
+                source.shaderFile = std::string("vkPost/") + file.name;
+                source.embedded   = file.source;
+                return source;
+            }
+        }
         // one technique of a preset: <preset effect>/<Technique>@<File.fx>
         const size_t slash = effectName.find('/');
         if (slash != std::string::npos)
@@ -513,6 +536,13 @@ namespace vkPost
         {
             preprocessor.add_include_path(dir);
         }
+        if (source.embedded)
+        {
+            // a built-in effect: everything is in its source
+            if (!preprocessor.append_string(source.embedded, shaderFile))
+                throw std::runtime_error("failed to preprocess the built-in effect " + effectName + ":\n" + preprocessor.errors());
+            return;
+        }
         for (const auto& dir : shaderAncestors(shaderFile, 3))
         {
             preprocessor.add_include_path(dir);
@@ -579,6 +609,20 @@ namespace vkPost
 
     std::string reshadeUniformSetting(Config* config, const ReshadeEffectSource& source, const std::string& effectName, const std::string& uniform)
     {
+        if (source.embedded)
+        {
+            // a built-in effect's option (taaBlend, cmaa2Quality): as the menu and the config write it, a choice by its
+            // name and a switch as on or off, which the shader gets as numbers
+            Setting builtin;
+            if (findBuiltinSetting(config, uniform, builtin))
+            {
+                if (!config->hasOption(uniform))
+                    return "";
+                if (builtin.type == Setting::Type::Choice || builtin.type == Setting::Type::Bool)
+                    return std::to_string(std::lround(builtin.values[0]));
+                return config->getOption<std::string>(uniform);
+            }
+        }
         if (config->hasOption(effectName + "." + uniform))
             return config->getOption<std::string>(effectName + "." + uniform);
         if (const std::string* value = config->findOverride(uniform))

@@ -633,7 +633,7 @@ namespace vkPost
 
     std::string builtinEffectName(Config* config, const std::string& effectName)
     {
-        static const char* const builtins[] = {"cas", "rcas", "dls", "fxaa", "smaa", "deband", "color", "lut", "grain", "vignette"};
+        static const char* const builtins[] = {"cas", "rcas", "dls", "fxaa", "smaa", "deband", "color", "lut", "grain", "vignette", "colorblind", "nis", "taa", "cmaa2", "autohdr"};
         std::string name = effectName;
         std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
         const bool builtin = std::any_of(std::begin(builtins), std::end(builtins), [&](const char* b) { return name == b; });

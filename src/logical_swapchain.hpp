@@ -23,7 +23,16 @@ namespace vkPost
         VkSwapchainCreateInfoKHR swapchainCreateInfo; // pNext is cleared, pQueueFamilyIndices points into queueFamilyIndices
         std::vector<uint32_t>    queueFamilyIndices;
         VkExtent2D               imageExtent;
-        VkFormat                 format;
+        VkFormat                 format; // the game's, of the images it renders to and the effects use
+        // Auto HDR: the swapchain itself is HDR (1 HDR10, 2 scRGB) though the game asked for SDR; outputFormat and
+        // outputColorSpace are the swapchain's (the same as the game's without Auto HDR)
+        int             autoHdr          = 0;
+        bool            hdrAvailable     = false; // the window could show HDR: a new swapchain could be HDR
+        VkFormat        outputFormat     = VK_FORMAT_UNDEFINED;
+        VkColorSpaceKHR outputColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+        // the game is asked to create its swapchain again (vkQueuePresentKHR returns VK_SUBOPTIMAL_KHR once), because
+        // autohdr was turned on or off
+        bool recreateRequested = false;
         bool                     mutableFormat = false; // the swapchain images themselves can be rendered to by the last effect
         uint32_t                 imageCount    = 0;
         std::vector<VkImage>     images;     // the real swapchain images
@@ -41,6 +50,7 @@ namespace vkPost
         bool rebuildPending = false;
         std::vector<std::shared_ptr<Effect>> effects;
         std::shared_ptr<Effect>              defaultTransfer;
+        class AutoHdrEffect*                 autoHdrPass = nullptr; // the last effect with Auto HDR, for the split view
         std::vector<VkCommandBuffer>         commandBuffersEffect;
         std::vector<VkCommandBuffer>         commandBuffersNoEffect;
         VkCommandBuffer                      setupCommandBuffer = VK_NULL_HANDLE; // the last one-time work of new effects
