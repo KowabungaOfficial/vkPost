@@ -4,11 +4,16 @@
 #include <cmath>
 #include <cstdio>
 
+#include "descriptor_set.hpp"
 #include "effect_params.hpp"
 #include "effect_simple.hpp"
 #include "fake_swapchain.hpp"
+#include "image.hpp"
+#include "image_view.hpp"
+#include "nis_coefficients.hpp"
 #include "logger.hpp"
 #include "shader_sources.hpp"
+#include "spec_info.hpp"
 #include "util.hpp"
 
 namespace vkPost
@@ -56,6 +61,83 @@ namespace vkPost
 
     namespace
     {
+        // NVIDIA Image Scaling's upscaler: its filter banks in a texture (set 1)
+        class NisScaleEffect : public SimpleEffect
+        {
+        public:
+            NisScaleEffect(LogicalDevice*       pLogicalDevice,
+                           VkFormat             format,
+                           VkExtent2D           imageExtent,
+                           std::vector<VkImage> inputImages,
+                           std::vector<VkImage> outputImages,
+                           Config*              pConfig,
+                           const SpecConstants& constants)
+            {
+                vertexCode   = full_screen_triangle_vert;
+                fragmentCode = nisscale_frag;
+                std::vector<VkSpecializationMapEntry> mapEntries;
+                VkSpecializationInfo                  fragmentSpecializationInfo = specializationInfo(constants, mapEntries);
+                pVertexSpecInfo                                                  = nullptr;
+                pFragmentSpecInfo                                                = &fragmentSpecializationInfo;
+
+                // 6 taps wide, the 64 phases of the scaler and then the 64 of the sharpening
+                std::vector<float> texels;
+                for (const auto& row : nisCoefScale)
+                    texels.insert(texels.end(), row, row + 6);
+                for (const auto& row : nisCoefUsm)
+                    texels.insert(texels.end(), row, row + 6);
+                const VkExtent3D extent = {6, 128, 1};
+                coefficientImage        = createImages(pLogicalDevice,
+                                                1,
+                                                extent,
+                                                VK_FORMAT_R32_SFLOAT,
+                                                VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                                coefficientMemory)[0];
+                uploadToImage(
+                    pLogicalDevice, coefficientImage, extent, texels.size() * sizeof(float), reinterpret_cast<const unsigned char*>(texels.data()));
+                coefficientView = createImageViews(pLogicalDevice, VK_FORMAT_R32_SFLOAT, std::vector<VkImage>(1, coefficientImage))[0];
+
+                coefficientLayout = createImageSamplerDescriptorSetLayout(pLogicalDevice, 1);
+                descriptorSetLayouts.push_back(coefficientLayout);
+                VkDescriptorPoolSize poolSize = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+                coefficientPool               = createDescriptorPool(pLogicalDevice, {poolSize});
+
+                init(pLogicalDevice, format, imageExtent, inputImages, outputImages, pConfig);
+
+                coefficientSet = allocateAndWriteImageSamplerDescriptorSets(
+                    pLogicalDevice,
+                    coefficientPool,
+                    coefficientLayout,
+                    {sampler},
+                    std::vector<std::vector<VkImageView>>(1, std::vector<VkImageView>(1, coefficientView)))[0];
+            }
+
+            ~NisScaleEffect()
+            {
+                pLogicalDevice->vkd.DestroyImageView(pLogicalDevice->device, coefficientView, nullptr);
+                pLogicalDevice->vkd.DestroyImage(pLogicalDevice->device, coefficientImage, nullptr);
+                pLogicalDevice->vkd.DestroyDescriptorSetLayout(pLogicalDevice->device, coefficientLayout, nullptr);
+                pLogicalDevice->vkd.DestroyDescriptorPool(pLogicalDevice->device, coefficientPool, nullptr);
+                pLogicalDevice->vkd.FreeMemory(pLogicalDevice->device, coefficientMemory, nullptr);
+            }
+
+            void applyEffect(uint32_t imageIndex, VkCommandBuffer commandBuffer) override
+            {
+                pLogicalDevice->vkd.CmdBindDescriptorSets(
+                    commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 1, 1, &coefficientSet, 0, nullptr);
+                SimpleEffect::applyEffect(imageIndex, commandBuffer);
+            }
+
+        private:
+            VkImage               coefficientImage  = VK_NULL_HANDLE;
+            VkDeviceMemory        coefficientMemory = VK_NULL_HANDLE;
+            VkImageView           coefficientView   = VK_NULL_HANDLE;
+            VkDescriptorSetLayout coefficientLayout = VK_NULL_HANDLE;
+            VkDescriptorPool      coefficientPool   = VK_NULL_HANDLE;
+            VkDescriptorSet       coefficientSet    = VK_NULL_HANDLE;
+        };
+
         // ffxFsrPopulateEasuConstants for the whole image
         SpecConstants easuConstants(VkExtent2D in, VkExtent2D out)
         {
@@ -124,8 +206,7 @@ namespace vkPost
             constants.addFloat(float(inputExtent.height));
             constants.addFloat(float(outputExtent.width));
             constants.addFloat(float(outputExtent.height));
-            passes.push_back(
-                std::make_shared<FragmentEffect>(pLogicalDevice, format, outputExtent, inputImages, outputImages, pConfig, nisscale_frag, constants));
+            passes.push_back(std::make_shared<NisScaleEffect>(pLogicalDevice, format, outputExtent, inputImages, outputImages, pConfig, constants));
         }
         else
         {
