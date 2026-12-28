@@ -137,7 +137,7 @@ sudo zypper install --allow-unsigned-rpm ./vkPost-*-Fedora-openSUSE-*.rpm  # 0.9
 ```
 They are built on Fedora 44 and tested on Fedora 44, the newest Fedora and openSUSE Tumbleweed. The default config is `/etc/vkPost.conf`; your changes to it are kept when updating. To remove vkPost: `sudo dnf remove vkpost vkpost-32bit` or `sudo zypper remove vkpost vkpost-32bit`.
 
-### <img style="width: 30px; height: 30px;" src="misc/DebianLogo.svg"> Debian and Ubuntu (.deb)
+### <img style="width: 30px; height: 30px;" src="misc/DebianLogo.svg"> <img style="width: 30px; height: 30px;" src="misc/UbuntuLogo.svg"> Debian and Ubuntu (.deb)
 Download `vkPost-<version>-Debian-Ubuntu-64bit.deb` and, for 32-bit games, `vkPost-<version>-Debian-Ubuntu-32bit.deb` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) and install both (0.9.0 and earlier call them `vkpost_<version>-1_amd64.deb` and `vkpost_<version>-1_i386.deb`):
 ```sh
 sudo dpkg --add-architecture i386
