@@ -97,14 +97,14 @@ The `vkpost` package installs the default config to `/etc/vkPost.conf`, with `re
 <!-- tests/check-readme-links.sh (in CI) checks that these links exist, or that a release being prepared will have them. -->
 64bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v1.0.0/vkPost-1.0.0-Arch-64bit.pkg.tar.zst
-sudo pacman -U vkPost-1.0.0-Arch-64bit.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v1.0.1/vkPost-1.0.1-Arch-64bit.pkg.tar.zst
+sudo pacman -U vkPost-1.0.1-Arch-64bit.pkg.tar.zst
 ```
 
 32bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v1.0.0/vkPost-1.0.0-Arch-32bit.pkg.tar.zst
-sudo pacman -U vkPost-1.0.0-Arch-32bit.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v1.0.1/vkPost-1.0.1-Arch-32bit.pkg.tar.zst
+sudo pacman -U vkPost-1.0.1-Arch-32bit.pkg.tar.zst
 ```
 
 Like the AUR package, these install the default config to `/etc/vkPost.conf`.
@@ -182,7 +182,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 ```
 or check the signature with the [GitHub CLI](https://cli.github.com/):
 ```ini
-gh attestation verify vkPost-1.0.0-SteamDeck-Linux.tar.gz --repo KowabungaOfficial/vkPost
+gh attestation verify vkPost-1.0.1-SteamDeck-Linux.tar.gz --repo KowabungaOfficial/vkPost
 ```
 
 ---------------------------------------------------------
