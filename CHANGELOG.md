@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### New
+- The ReShade port of CRT-Royale (RetroArch's CRT shader: scanlines, phosphor masks, bloom, curvature) is one of the collections `vkpost shaders install` downloads, and CI runs it in Vulkan and OpenGL games like every shader of the other collections. vkBasalt couldn't compile it ([vkBasalt#223](https://github.com/DadSchoorse/vkBasalt/issues/223)). Its phosphor mask is drawn in strips over the first frames (about two seconds), as in ReShade
+- `lutInterpolation = tetrahedral` (the default) or `trilinear`, and `lutDither = on` (the default)
+
+### Fixed
+- Banding in smooth gradients through a steep LUT ([vkBasalt#100](https://github.com/DadSchoorse/vkBasalt/issues/100)): the GPU's texture units interpolate a LUT with only 8 bits for the position between its points on many GPUs, which makes steps. The LUT is interpolated in the shader now, in full precision and tetrahedrally (as color grading tools do), and the result is dithered to the screen's steps (8 or 10 bits; not for float HDR images). Black and white stay as they are
+
 ## 0.9.2
 
 ### Fixed

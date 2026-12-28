@@ -514,6 +514,22 @@ int main(int argc, char** argv)
                 {
                     invert << 1 - r << " " << 1 - g << " " << 1 - b << "\n";
                 }
+        // everything to 0.5, which is between two steps of 8 bits (127.5); and to 0
+        std::ofstream half(work + "/half.cube");
+        half << "LUT_3D_SIZE 2\n";
+        for (int i = 0; i < 8; i++)
+            half << "0.5 0.5 0.5\n";
+        std::ofstream black(work + "/black.cube");
+        black << "LUT_3D_SIZE 2\n";
+        for (int i = 0; i < 8; i++)
+            black << "0 0 0\n";
+        // red = red * green, blue = blue: tetrahedral and trilinear interpolation differ in the cell
+        std::ofstream product(work + "/product.cube");
+        product << "LUT_3D_SIZE 2\n";
+        for (int b = 0; b < 2; b++)
+            for (int g = 0; g < 2; g++)
+                for (int r = 0; r < 2; r++)
+                    product << r * g << " 0 " << b << "\n";
     }
 
     const std::vector<Named> effects = {
@@ -647,6 +663,49 @@ int main(int argc, char** argv)
         const Image fromScrgb = gpu.run(effects[6].factory, scrgb, flat({12.5f, 12.5f, 12.5f}), config.get());
         // 1000 nits is about 0.75 in PQ, inverted 0.25 is about 5.3 nits, 0.066 in scRGB
         check(finite(fromScrgb) && fromScrgb[0].g > 0.04f && fromScrgb[0].g < 0.1f, "lut scRGB works on the PQ signal", describe(fromScrgb[0]));
+    }
+
+    // ---- a LUT whose result falls between two steps is dithered to both (a smooth gradient instead of bands), black stays
+    // black, and the interpolation in the shader is the one asked for
+    if (selected("lut"))
+    {
+        for (const bool dither : {true, false})
+        {
+            auto        config = configWith("lutFile=" + work + "/half.cube" + (dither ? "" : ";lutDither=off"));
+            const Image output = gpu.run(effects[6].factory, sdr, flat({0.3f, 0.6f, 0.9f}), config.get());
+            double      sum = 0.0;
+            float       lowest = 1.0f, highest = 0.0f;
+            for (const Color& c : output)
+            {
+                sum += c.g;
+                lowest  = std::min(lowest, c.g);
+                highest = std::max(highest, c.g);
+            }
+            const double mean = sum / output.size();
+            if (dither)
+                check(std::fabs(mean - 0.5) < 0.15 * sdr.step && highest - lowest > 0.5f * sdr.step && highest - lowest < 2.5f * sdr.step,
+                      "lut SDR dithers a result between two steps",
+                      "mean " + std::to_string(mean * 255) + " of 255, " + std::to_string(lowest * 255) + " .. " + std::to_string(highest * 255));
+            else
+                check(highest == lowest, "lut SDR lutDither=off", std::to_string(lowest * 255) + " .. " + std::to_string(highest * 255));
+        }
+        auto        blackConfig = configWith("lutFile=" + work + "/black.cube");
+        const Image blackOut    = gpu.run(effects[6].factory, sdr, flat({0.3f, 0.6f, 0.9f}), blackConfig.get());
+        float       brightest   = 0.0f;
+        for (const Color& c : blackOut)
+            brightest = std::max({brightest, c.r, c.g, c.b});
+        check(brightest == 0.0f, "lut SDR dithering keeps black", "brightest " + std::to_string(brightest * 255) + " of 255");
+
+        // the input is 128/255 in red and green: red * green interpolated in the cell is about 0.5 tetrahedral, 0.25 trilinear
+        const float f = 128.0f / 255.0f;
+        for (const char* interpolation : {"tetrahedral", "trilinear"})
+        {
+            auto        config   = configWith("lutFile=" + work + "/product.cube;lutDither=off;lutInterpolation=" + interpolation);
+            const Image output   = gpu.run(effects[6].factory, sdr, flat({f, f, 0.0f}), config.get());
+            const float expected = std::strcmp(interpolation, "tetrahedral") == 0 ? f : f * f;
+            check(std::fabs(output[0].r - expected) < 2 * sdr.step, std::string("lut SDR ") + interpolation + " interpolation",
+                  "red " + std::to_string(output[0].r) + ", expected " + std::to_string(expected));
+        }
     }
 
     // ---- rcas sharpens an SDR edge within 0 and 1

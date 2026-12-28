@@ -48,8 +48,11 @@ namespace vkPost
         std::vector<uint16_t> rgba;
         int32_t              size = 0;
         bool                 png  = false;
+        bool                 dither      = true; // lutDither
+        bool                 tetrahedral = true; // lutInterpolation = tetrahedral, else trilinear
 
-        SpecConstants constants(bool scrgb) const;
+        // bits: per color channel of the swapchain, what the result is dithered to (not for float images)
+        SpecConstants constants(bool scrgb, int bits) const;
     };
     // throws std::runtime_error with a message for the user
     LutData loadLut(Config* config);

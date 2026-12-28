@@ -34,7 +34,7 @@ namespace vkPost
         fragmentCode = lut_frag;
 
         const LutData                         lut       = loadLut(pConfig); // throws with a message for the user
-        const SpecConstants                   constants = lut.constants(isFloatFormat(format));
+        const SpecConstants                   constants = lut.constants(isFloatFormat(format), colorBits(format));
         std::vector<VkSpecializationMapEntry> specMapEntrys;
         VkSpecializationInfo                  fragmentSpecializationInfo = specializationInfo(constants, specMapEntrys);
         const int                             height                     = lut.size;

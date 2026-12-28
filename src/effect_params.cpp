@@ -189,12 +189,14 @@ namespace vkPost
         }
     } // namespace
 
-    SpecConstants LutData::constants(bool scrgb) const
+    SpecConstants LutData::constants(bool scrgb, int bits) const
     {
         SpecConstants constants;
         constants.addInt(size);
         constants.addInt(png ? 1 : 0);
-        constants.addInt(scrgb ? 1 : 0); // colorEncoding
+        constants.addInt(scrgb ? 1 : 0);                   // colorEncoding
+        constants.addInt(dither && !scrgb ? bits : 0);     // ditherBits: float images have no steps to dither to
+        constants.addInt(tetrahedral ? 1 : 0);
         return constants;
     }
 
@@ -209,7 +211,15 @@ namespace vkPost
         std::transform(lowerCaseFile.begin(), lowerCaseFile.end(), lowerCaseFile.begin(), [](unsigned char c) { return std::tolower(c); });
 
         LutData lut;
-        lut.png = lowerCaseFile.size() < 5 || lowerCaseFile.substr(lowerCaseFile.size() - 5) != ".cube";
+        lut.png    = lowerCaseFile.size() < 5 || lowerCaseFile.substr(lowerCaseFile.size() - 5) != ".cube";
+        lut.dither = config->getOption<bool>("lutDither", true);
+        std::string interpolation = config->getOption<std::string>("lutInterpolation", "tetrahedral");
+        std::transform(interpolation.begin(), interpolation.end(), interpolation.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (interpolation != "tetrahedral" && interpolation != "trilinear")
+        {
+            throw std::runtime_error("lutInterpolation is tetrahedral or trilinear, not " + interpolation);
+        }
+        lut.tetrahedral = interpolation == "tetrahedral";
         if (!lut.png)
         {
             LutCube lutCube(lutFile); // throws on invalid files
