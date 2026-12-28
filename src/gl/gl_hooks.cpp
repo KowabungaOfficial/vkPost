@@ -43,6 +43,8 @@ namespace
     constexpr EGLint  EGL_WIDTH                = 0x3057;
     constexpr EGLint  EGL_DRAW                 = 0x3059;
     constexpr EGLenum EGL_PLATFORM_WAYLAND_KHR = 0x31D8;
+    constexpr EGLint  EGL_BUFFER_AGE_EXT       = 0x313D; // also EGL_BUFFER_AGE_KHR
+    constexpr int     GLX_BACK_BUFFER_AGE_EXT  = 0x20F4;
 
     using DlsymFn = void* (*) (void*, const char*);
 
@@ -134,6 +136,7 @@ namespace
     RealFunction realEglGetCurrentContext{"eglGetCurrentContext", true};
     RealFunction realEglGetCurrentSurface{"eglGetCurrentSurface", true};
     RealFunction realEglQuerySurface{"eglQuerySurface", true};
+    RealFunction realEglSetDamageRegionKHR{"eglSetDamageRegionKHR", true};
 
     template<typename T>
     T as(void* function)
@@ -245,6 +248,18 @@ VKPOST_EXPORT void glXSwapBuffers(Display* display, GLXDrawable drawable)
         real(display, drawable);
 }
 
+// The effects write the whole back buffer, so after a swap it holds vkPost's picture, not the application's: one that draws
+// only what changed since then (with the buffer age, as browsers and compositors do) would put the effects on what's
+// left again and again. With the effects in use, the age is 0, "unknown", and the application draws everything.
+VKPOST_EXPORT void glXQueryDrawable(Display* display, GLXDrawable drawable, int attribute, unsigned int* value)
+{
+    auto real = as<void (*)(Display*, GLXDrawable, int, unsigned int*)>(realGlXQueryDrawable.get());
+    if (real)
+        real(display, drawable, attribute, value);
+    if (attribute == GLX_BACK_BUFFER_AGE_EXT && value && vkPost::gl::enabled())
+        *value = 0;
+}
+
 VKPOST_EXPORT void glXDestroyContext(Display* display, GLXContext context)
 {
     vkPost::gl::contextDestroyed(context);
@@ -291,6 +306,28 @@ VKPOST_EXPORT EGLBoolean eglSwapBuffersWithDamageEXT(EGLDisplay display, EGLSurf
     auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface, const EGLint*, EGLint)>(realEglSwapBuffersWithDamageEXT.get());
     beforeEglSwap(display, surface);
     return real ? real(display, surface, rects, 0) : 0;
+}
+
+VKPOST_EXPORT EGLBoolean eglQuerySurface(EGLDisplay display, EGLSurface surface, EGLint attribute, EGLint* value)
+{
+    auto       real   = as<EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, EGLint*)>(realEglQuerySurface.get());
+    EGLBoolean result = real ? real(display, surface, attribute, value) : 0;
+    // as glXQueryDrawable: the back buffer has vkPost's picture, the application has to draw everything
+    if (result && attribute == EGL_BUFFER_AGE_EXT && value && vkPost::gl::enabled())
+        *value = 0;
+    return result;
+}
+
+// EGL_KHR_partial_update: what's drawn outside the damage region is undefined, and the effects draw everything
+VKPOST_EXPORT EGLBoolean eglSetDamageRegionKHR(EGLDisplay display, EGLSurface surface, EGLint* rects, EGLint count)
+{
+    auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint*, EGLint)>(realEglSetDamageRegionKHR.get());
+    if (!real)
+        real = as<EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint*, EGLint)>(eglProcAddress("eglSetDamageRegionKHR"));
+    if (!real)
+        return 0;
+    // no rectangles: the whole surface
+    return vkPost::gl::enabled() ? real(display, surface, rects, 0) : real(display, surface, rects, count);
 }
 
 VKPOST_EXPORT EGLBoolean eglDestroyContext(EGLDisplay display, EGLContext context)
@@ -397,6 +434,9 @@ namespace
             {"eglGetPlatformDisplay", reinterpret_cast<void*>(&eglGetPlatformDisplay), &realEglGetPlatformDisplay},
             {"eglGetPlatformDisplayEXT", reinterpret_cast<void*>(&eglGetPlatformDisplayEXT), &realEglGetPlatformDisplayEXT},
             {"eglDestroyContext", reinterpret_cast<void*>(&eglDestroyContext), &realEglDestroyContext},
+            {"eglQuerySurface", reinterpret_cast<void*>(&eglQuerySurface), &realEglQuerySurface},
+            {"eglSetDamageRegionKHR", reinterpret_cast<void*>(&eglSetDamageRegionKHR), &realEglSetDamageRegionKHR},
+            {"glXQueryDrawable", reinterpret_cast<void*>(&glXQueryDrawable), &realGlXQueryDrawable},
             {"glBindFramebuffer", reinterpret_cast<void*>(&glBindFramebuffer), &realGlBindFramebuffer},
             {"glBindFramebufferEXT", reinterpret_cast<void*>(&glBindFramebufferEXT), &realGlBindFramebufferEXT},
         };

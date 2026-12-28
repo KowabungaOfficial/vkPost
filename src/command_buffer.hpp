@@ -18,14 +18,18 @@ namespace vkPost
     std::vector<VkCommandBuffer> allocateCommandBuffer(LogicalDevice* pLogicalDevice, uint32_t count);
 
     // timestamps: a query pool with effects.size() + 1 timestamps per command buffer, written before the effects and after
-    // each of them (the GPU time of each effect), or VK_NULL_HANDLE
+    // each of them (the GPU time of each effect), or VK_NULL_HANDLE. commandBuffers are those of the images from firstImage
+    // on; with giveDepth the effects get the depth image first (not while other images' commands may run, it updates
+    // descriptor sets)
     void writeCommandBuffers(LogicalDevice*                                 pLogicalDevice,
                              std::vector<std::shared_ptr<vkPost::Effect>> effects,
                              VkImage                                        depthImage,
                              VkImageView                                    depthImageView,
                              VkFormat                                       depthFormat,
                              std::vector<VkCommandBuffer>                   commandBuffers,
-                             VkQueryPool                                    timestamps = VK_NULL_HANDLE);
+                             VkQueryPool                                    timestamps = VK_NULL_HANDLE,
+                             uint32_t                                       firstImage = 0,
+                             bool                                           giveDepth  = true);
 
     std::vector<VkSemaphore> createSemaphores(LogicalDevice* pLogicalDevice, uint32_t count);
 

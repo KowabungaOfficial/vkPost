@@ -13,6 +13,9 @@
 //     --resize-at N          make the window larger at frame N
 //     --wait-ms N            wait after every frame (for screenshots and keys from outside)
 //     --debug                a debug context: OpenGL errors that vkPost causes are printed as "GL DEBUG ERROR: ..."
+//     --partial              like a browser or compositor: draws nothing when the buffer age says the back buffer still
+//                            has the picture (GLX_EXT_buffer_age, EGL_EXT_buffer_age); prints "buffer age N" (or
+//                            "buffer age unsupported") and "frames not drawn N"
 //
 // The picture: the top half red (204, 51, 51), the bottom half blue (51, 51, 204), a white 16x16 square at the top
 // left corner. Output lines: "pixel <name> r,g,b" for the top and bottom centers and the top left square, read from the
@@ -47,6 +50,7 @@ static const char* depthMode = "";
 static int         resizeAt = -1;
 static int         waitMs  = 0;
 static int         debug   = 0;
+static int         partial = 0;
 
 typedef void (*SwapGlx)(Display*, GLXDrawable);
 typedef EGLBoolean (*SwapEgl)(EGLDisplay, EGLSurface);
@@ -440,6 +444,8 @@ int main(int argc, char** argv)
             waitMs = atoi(next), i++;
         else if (!strcmp(argv[i], "--debug"))
             debug = 1;
+        else if (!strcmp(argv[i], "--partial"))
+            partial = 1;
     }
 
     Display* display = XOpenDisplay(NULL);
@@ -584,11 +590,37 @@ int main(int argc, char** argv)
         printf("samples %d\n", sampleBuffers ? sampleCount : 0);
     }
 
+    int hasBufferAge = 0;
+    if (partial)
+    {
+        const char* extensions = swapGlx ? glXQueryExtensionsString(display, DefaultScreen(display)) : eglQueryString(eglDisplay, EGL_EXTENSIONS);
+        hasBufferAge           = extensions && strstr(extensions, swapGlx ? "GLX_EXT_buffer_age" : "EGL_EXT_buffer_age");
+        if (!hasBufferAge)
+            printf("buffer age unsupported\n");
+    }
+    int              notDrawn = 0, lastAge = -1;
     int              errors  = 0;
     int              changed = 0;
     char             changes[1024] = "";
     for (int frame = 0; frame < frames; frame++)
     {
+        int age = 0;
+        if (hasBufferAge)
+        {
+            if (swapGlx)
+            {
+                unsigned int value = 0;
+                glXQueryDrawable(display, glxDrawable, GLX_BACK_BUFFER_AGE_EXT, &value);
+                age = (int) value;
+            }
+            else
+            {
+                EGLint value = 0;
+                if (eglQuerySurface(eglDisplay, eglSurface, EGL_BUFFER_AGE_EXT, &value))
+                    age = value;
+            }
+            lastAge = age;
+        }
         if (frame == resizeAt)
         {
             width  = width * 3 / 2;
@@ -597,7 +629,11 @@ int main(int argc, char** argv)
             XSync(display, False);
             sleepMs(100);
         }
-        drawPicture(width, height);
+        // a back buffer of age 1 or more has the picture of that frame, which is the same picture (not after a resize)
+        if (age > 0 && frame != resizeAt)
+            notDrawn++;
+        else
+            drawPicture(width, height);
         setState();
         while (p_glGetError() != GL_NO_ERROR)
             errors += 0; // the program's own errors don't count
@@ -652,6 +688,8 @@ int main(int argc, char** argv)
     reportPixels(display, window, width, height);
     printf(changed ? "state changed: %s\n" : "state ok\n", changes);
     printf("gl errors: %d\n", errors);
+    if (hasBufferAge)
+        printf("buffer age %d\nframes not drawn %d\n", lastAge, notDrawn);
     fflush(stdout);
     return 0;
 }

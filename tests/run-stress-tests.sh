@@ -230,6 +230,34 @@ flood() {
 flood "control-flood-threads" threads 600
 flood "control-flood-frames" frames 1500 64x48
 
+# RetroArch shader presets (librashader): frames, resizes, several devices and threads, rebuilt on config changes;
+# LIBRASHADER_REQUIRED=1 fails without librashader instead of skipping
+librashader_installed() {
+    local dir
+    for dir in ${LD_LIBRARY_PATH//:/ }; do
+        ls "$dir"/librashader.so* >/dev/null 2>&1 && return 0
+    done
+    ldconfig -p 2>/dev/null | grep -q 'librashader\.so'
+}
+RETROARCH="$SRC_DIR/tests/shaders/retroarch"
+if librashader_installed; then
+    RA="crt=$RETROARCH/two-passes.slangp;tex=$RETROARCH/fill.slangp;tex.FILL_FROM_LUT=1"
+    run "retroarch-frames" "effects=crt:cas;$RA" frames 60
+    run "retroarch-resize" "effects=tex:crt;$RA" resize
+    run "retroarch-multi" "effects=crt;$RA" multi
+    run "retroarch-threads" "effects=crt:cas;$RA" threads 40
+    run "retroarch-images" "effects=tex;$RA" images
+    VKPOST_DISABLE_MUTABLE_FORMAT=1 run "retroarch-no-mutable" "effects=crt;$RA" resize
+    VKPOST_STRESS_CHAINS="crt|crt:cas|none|tex|cas:tex:crt" VKPOST_STRESS_OPTIONS="$(printf 'crt = %s\ntex = %s\ntex.FILL_FROM_LUT = 1' \
+        "$RETROARCH/two-passes.slangp" "$RETROARCH/fill.slangp")" run "retroarch-reload" "" reload
+elif [ -n "${LIBRASHADER_REQUIRED:-}" ]; then
+    echo "FAIL  retroarch: librashader not found"
+    FAILED=$((FAILED + 1))
+    FAILED_NAMES+=("retroarch")
+else
+    echo "SKIP  RetroArch shaders (librashader isn't installed)"
+fi
+
 # bypass: the layer stays out of the way completely
 VKPOST_APP_NAME=stress-bypassed run "bypass-list" "effects=smaa:cas;bypassApps=other:Stress-Bypassed;depthCapture=on" resize
 run "bypass" "effects=smaa:cas;bypass=on" multi

@@ -10,7 +10,7 @@ Built in effects:
 - Debanding (`deband`)
 - Color correction (`color`): brightness, contrast, gamma, saturation, vibrance and temperature
 
-Plus [ReShade FX shaders](#reshade-fx-shaders), compiled with ReShade 6.9.1.
+Plus [ReShade FX shaders](#reshade-fx-shaders), compiled with ReShade 6.9.1, and [RetroArch's slang shaders](#retroarch-shaders).
 
 What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
@@ -47,6 +47,8 @@ vkPost is a continuation of where vkBasalt left off.
 | Excluding games when enabled globally | | `bypassApps = steamwebhelper:obs` or `bypass = on` per game |
 | ReShade compiler | ReShade 4.x | **ReShade 6.9.1** (latest), tested in CI with SweetFX, prod80, qUINT, FXShaders, AstrayFX, iMMERSE, Lilium's HDR shaders and CRT-Royale, and fuzzed |
 | ReShade compute shaders, 1D and 3D textures | No | **Yes**, in Vulkan and OpenGL games |
+| Web browsers | Not Firefox (OpenGL) | **[Firefox and Chrome](#web-browsers)**, tested in CI |
+| RetroArch shaders (`.slangp`) | No | **Yes**, with [librashader](#retroarch-shaders): CRT-Royale, crt-geom, NTSC and the rest of RetroArch's slang shaders, parameters changed live |
 | ReShade passes that discard pixels or blend with the screen | Show old frames there | Work as in ReShade |
 | Several shader collections | One include and texture path | `:`-separated paths, `**` searches subfolders |
 | ReShade shader settings in the config | Single values | Single values, vectors (`Tint = 1.0,0.8,0.6`) and on/off switches, also per shader (`Vibrance.Vibrance = 0.3`) |
@@ -243,6 +245,15 @@ When a game's OpenGL runs on Vulkan with Mesa's Zink driver (the default on some
 
 The launcher sets `ENABLE_VKPOST=1` and adds `/usr/$LIB/libvkpost-gl.so` to `LD_PRELOAD`: the dynamic loader picks the 64 or 32-bit library for every program. `VKPOST_GL_DLSYM=0` turns off the hook of `dlsym` (how SDL and Wine find OpenGL's functions), should a program not get along with it.
 
+### Web Browsers
+Videos, browser games and every other page get the effects too ([vkBasalt#236](https://github.com/DadSchoorse/vkBasalt/issues/236)). They apply to the whole window, the browser's toolbars included.
+
+* **Firefox:** `vkpost firefox`, on X11 and Wayland. Firefox draws pages with OpenGL on most GPUs, which the OpenGL library puts the effects on. If `about:support` says "WebRender (Software)" under Compositing, Firefox draws without the GPU and there's nothing to put the effects on: set `gfx.webrender.all` to `true` in `about:config`.
+* **Chrome, Chromium and browsers and apps built on them (Brave, Vivaldi, Edge, Electron apps):** `vkpost google-chrome --ozone-platform=x11`. They draw with OpenGL; with `--use-vulkan --enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan --use-angle=vulkan` they draw with Vulkan, and the Vulkan layer applies the effects. `--ozone-platform=x11` is for Wayland sessions (the browser then runs on XWayland): as a Wayland program it hands its pictures to the compositor without showing them in a window of its own, where vkPost would put the effects on them.
+* The snap packages (Ubuntu's Firefox and Chromium) can't load vkPost: a snap only sees its own files. Mozilla's and Google's packages work.
+
+A per-browser config goes into `~/.config/vkPost/apps/` with the name `vkpost status` shows, e.g. `firefox-bin.conf` or `chrome.conf`. CI runs Firefox and Chrome with vkPost (Chrome with its sandbox too, in OpenGL and Vulkan).
+
 ### Configuration Environment Variable
 To override config options for one game use `VKPOST_CONFIG` (`VKBASALT_CONFIG` works too). Options are separated by `;` and effects by `:`, for example:
 
@@ -306,7 +317,7 @@ vignette = /opt/reshade/shaders/Vignette.fx
 
 ### Settings Menu
 
-`menuKey` (`End` by default) opens a menu of the settings of the effects in use: the built-in effects' options, and the uniforms of ReShade shaders with their names, ranges and steps from the shader (`ui_label`, `ui_min`, `ui_max`, `ui_step`, `ui_items`, `ui_tooltip`).
+`menuKey` (`End` by default) opens a menu of the settings of the effects in use: the built-in effects' options, the uniforms of ReShade shaders with their names, ranges and steps from the shader (`ui_label`, `ui_min`, `ui_max`, `ui_step`, `ui_items`, `ui_tooltip`), and the parameters of [RetroArch presets](#retroarch-shaders).
 
 * **Up/Down** select a setting, **PgUp/PgDn** jump to the previous or next effect.
 * **Left/Right** change it, with **Shift** ten steps at a time. Held down, the keys repeat. The effect is built again with the new value right away, the others stay as they are.
@@ -315,7 +326,7 @@ vignette = /opt/reshade/shaders/Vignette.fx
 
 Saving keeps the rest of the file as it is: comments, the order, other options. An option that is already there gets its new value, one that is only there commented out (`#lutDither = on`) is uncommented, and others are added at the end. With a preset active they go into the preset's section. A per-game config is written if the game has one. A config that can't be written, like the system-wide `/etc/vkPost.conf` of a package, is copied to `~/.config/vkPost/vkPost.conf` with the changes.
 
-A ReShade shader's settings are saved as `<effect>.<uniform>`, e.g. `Vibrance.Vibrance = 0.3` for `effects = Vibrance`. That's for this shader only, and it wins over a ReShade preset's value and over `Vibrance = ...` without the effect's name (vkBasalt's way, which still works and sets every shader's uniform of that name).
+A RetroArch preset's parameters are saved as `<effect>.<PARAMETER>`, e.g. `crt.CRT_GAMMA = 2.4`. A ReShade shader's settings are saved as `<effect>.<uniform>`, e.g. `Vibrance.Vibrance = 0.3` for `effects = Vibrance`. That's for this shader only, and it wins over a ReShade preset's value and over `Vibrance = ...` without the effect's name (vkBasalt's way, which still works and sets every shader's uniform of that name).
 
 The game gets the keys too, since a Vulkan layer can't take them away from it: the arrow keys may move you in the game while the menu is open. Pausing the game helps. On Wayland the keys work while the game's window has focus.
 
@@ -449,6 +460,19 @@ reshadeTexturePath = /home/user/reshade-shaders/Textures:/home/user/SweetFX/Text
 The built in compiler is ReShade 6.9.1, so shaders written for current ReShade work, including ones that use `BUFFER_COLOR_BIT_DEPTH`, `tex2Dgather`, `tex2Doffset`, render targets with their own blend states, **compute shaders** (storage textures, group shared memory, atomics), 1D and 3D textures, and passes that blend with, discard or leave parts of the screen as it is. Shaders made on Windows that include files with `\` or in other letter case than the files have (such as Marty's iMMERSE) work too. The settings of a shader (the sliders and checkboxes in the ReShade UI) can be set in the config with the name of the uniform in the `.fx` file, e.g. `Strength = 0.5`, `Tint = 1.0,0.8,0.6` or `UseDepth = true`. Settings you don't set keep the shader's default. Shaders with errors that ReShade also rejects are skipped with an error message.
 
 Like ReShade, vkPost also runs a file's hidden techniques that are on by default (`hidden = true; enabled = true;`) along with the technique you chose: shaders use them to prepare data, and ones with a `timeout` (such as the lookup texture of iMMERSE SMAA or the start values of Lilium's HDR analysis) run only once. Without `Technique@` the first technique that isn't hidden runs.
+
+#### RetroArch Shaders
+
+RetroArch's slang shader presets (`.slangp`: CRT, NTSC, handheld screen and upscaling shaders) run as effects too, through [librashader](https://github.com/SnowflakePowered/librashader), in Vulkan and OpenGL games (not OpenGL ES). Install librashader (`pacman -S librashader` on Arch; packages for other distributions are on the [Open Build Service](https://software.opensuse.org//download.html?project=home%3Achyyran%3Alibrashader&package=librashader)), get the shaders (RetroArch's online updater, or `git clone https://github.com/libretro/slang-shaders ~/.local/share/vkPost/slang-shaders`) and give an effect a preset:
+
+```ini
+effects = crt
+crt = crt/crt-royale.slangp
+```
+
+A preset is found by its full path, or relative to the folders in `retroarchShaderPath` (`:`-separated), RetroArch's own shader folder (also the Flatpak RetroArch's), `~/.local/share/vkPost/slang-shaders` and `/usr/share/libretro/shaders`. The parameters (RetroArch's shader menu) are set with the effect's name in front, `crt.CRT_GAMMA = 2.2`, or with the parameter's name alone for every preset that has it. They're in the [settings menu](#settings-menu), `vkpost settings` and the Steam Deck plugin, and change instantly, without building the preset again. A preset can be combined with other effects, e.g. `effects = crt:cas`.
+
+librashader is looked for in the library path, next to vkPost's library, and in Steam's container runtime also in the system's folders; `retroarchLibrary = /path/to/librashader.so` sets another one. Without it, the effect is skipped with a message that says where to get it.
 
 #### In-Game Input
 
@@ -607,9 +631,13 @@ Yes, with the Flatpak extension, see [Flatpak](#flatpak-flatpak-steam-faugus-lau
 Yes, start them with the `vkpost` launcher like any other game, see [OpenGL Games](#opengl-games).
 #### Why doesn't `ENABLE_VKPOST=1` work for OpenGL games?
 Only the Vulkan loader reads it, to load the Vulkan layer, and OpenGL has no layers. vkPost gets into an OpenGL game by being loaded with the game (`LD_PRELOAD`), which is what the `vkpost` launcher does. Making `ENABLE_VKPOST=1` alone work would mean loading vkPost into every program on the computer (`/etc/ld.so.preload`), just to check the variable, so vkPost doesn't do that. `vkpost %command%` is the one thing to remember instead: it sets `ENABLE_VKPOST=1` for Vulkan games and loads the OpenGL version for OpenGL games.
+#### Does it work in web browsers?
+Yes, in Firefox and in Chrome and the browsers built on it, see [Web Browsers](#web-browsers).
 #### Does it work on Wayland?
 Yes. Effects and key bindings work in native Wayland games and in XWayland games.
 #### Is there a GUI?
 In the game, the [settings menu](#settings-menu) (`menuKey`, `End` by default) changes the settings of the effects in use and saves them. Outside of it, the config reloads live, so any text editor works as a settings editor, and tools that write a `vkBasalt.conf` such as GOverlay work too. On the Steam Deck the [Decky plugin](decky/README.md) turns the effects on and off and switches presets from the Quick Access menu. Anything else can control a game with the [`vkpost` command](#control-from-outside-the-game).
 #### Do ReShade shaders work?
 Yes, see [Reshade Fx Shaders](#reshade-fx-shaders). The built in compiler is ReShade 6.9.1, and compute shaders work too, in Vulkan, OpenGL and OpenGL ES games. Shaders that use depth need `depthCapture = on`.
+#### Do RetroArch shaders work?
+Yes, slang presets (`.slangp`) with librashader installed, see [RetroArch Shaders](#retroarch-shaders). The older GLSL and Cg presets (`.glslp`, `.cgp`) don't.

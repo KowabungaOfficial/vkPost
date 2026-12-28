@@ -9,6 +9,9 @@
         eglSwapBuffersWithDamageKHR;
         eglSwapBuffersWithDamageEXT;
         eglDestroyContext;
+        eglQuerySurface;
+        eglSetDamageRegionKHR;
+        glXQueryDrawable;
         eglGetDisplay;
         eglGetPlatformDisplay;
         eglGetPlatformDisplayEXT;
