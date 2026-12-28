@@ -12,6 +12,9 @@
 //
 // Part of vkPost, zlib license (see LICENSE).
 
+// milliseconds since the effect was made; it doesn't run while the effects are off, so a gap means old frames
+uniform float taaTimer < source = "timer"; >;
+
 uniform float taaBlend <
     ui_type = "slider"; ui_min = 0.0; ui_max = 0.95; ui_step = 0.01;
     ui_label = "taaBlend";
@@ -65,7 +68,8 @@ texture MotionTex { Width = MOTION_W; Height = MOTION_H; Format = RG16F; };
 texture ResolveTex { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
 texture HistoryTex { Width = BUFFER_WIDTH; Height = BUFFER_HEIGHT; Format = RGBA16F; };
 // 1 once there is a history: textures start at 0 (after a start, a resize or a change of the settings)
-texture ValidTex { Width = 1; Height = 1; Format = R8; };
+// when the history was stored (the timer), 0 before there is one
+texture ValidTex { Width = 1; Height = 1; Format = R32F; };
 
 sampler LumaHalf { Texture = LumaHalfTex; AddressU = CLAMP; AddressV = CLAMP; };
 sampler LumaHalfPrev { Texture = LumaHalfPrevTex; AddressU = CLAMP; AddressV = CLAMP; };
@@ -372,7 +376,10 @@ float4 PS_Resolve(float4 vpos : SV_Position, float2 uv : TEXCOORD) : SV_Target
     const float3 history  = ClipToBox(ToYCoCg(SampleHistory(previous)), boxMin, boxMax);
 
     // how much history: none before there is one or where it comes from outside the image, less in fast motion
-    float weight = taaBlend * (tex2Dfetch(Valid, int2(0, 0)).r > 0.5 ? 1.0 : 0.0) * (inside ? 1.0 : 0.0);
+    // (and none from before the effects were turned off, or a game paused its frames: that history is another picture)
+    const float stored = tex2Dfetch(Valid, int2(0, 0)).r;
+    const bool  recent = stored > 0.0 && taaTimer >= stored && taaTimer - stored < 250.0;
+    float weight = taaBlend * (recent ? 1.0 : 0.0) * (inside ? 1.0 : 0.0);
     weight *= lerp(1.0, 0.6, saturate(length(motion) / 48.0));
     // weighted by brightness, so that single bright pixels don't flicker (Karis)
     const float a      = (1.0 - weight) / (1.0 + current.x);
@@ -398,7 +405,7 @@ float PS_StoreLumaQuarter(float4 vpos : SV_Position, float2 uv : TEXCOORD) : SV_
 
 float PS_Valid(float4 vpos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 {
-    return 1.0;
+    return max(taaTimer, 0.001);
 }
 
 float4 PS_Output(float4 vpos : SV_Position, float2 uv : TEXCOORD) : SV_Target

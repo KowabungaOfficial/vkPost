@@ -2,12 +2,14 @@
 
 #include <cstdint>
 #include <mutex>
+#include <unordered_map>
 
 namespace vkPost
 {
     // Limits how often frames are shown (fpsLimit), for the Vulkan layer and the OpenGL library alike: the present calls
     // wait until the time of the next frame. Frames that come later than that aren't held back, and a game that falls
-    // more than a frame behind starts over from its current frame (no catching up with a burst of frames).
+    // more than a frame behind starts over from its current frame (no catching up with a burst of frames). Each window
+    // (swapchain, drawable) has its own times, so a program with two windows shows each at the limit.
     class FrameLimiter
     {
     public:
@@ -20,14 +22,21 @@ namespace vkPost
         void setEarly(bool early);
         bool early() const;
 
-        // waits until the next frame may be shown; call once per frame (with the method's timing)
-        void wait();
+        // waits until the next frame of the window may be shown; call once per frame (with the method's timing)
+        void wait(uint64_t window = 0);
+
+        // the window is gone (its times are forgotten)
+        void forget(uint64_t window);
 
     private:
-        mutable std::mutex mutex;
-        uint64_t           intervalNs = 0;
-        uint64_t           nextNs     = 0;
-        bool               waitEarly  = false;
+        // windows whose times are kept at most: programs that never say their windows are gone (OpenGL drawables) start
+        // over with an empty list
+        static constexpr size_t maxWindows = 64;
+
+        mutable std::mutex                     mutex;
+        uint64_t                               intervalNs = 0;
+        std::unordered_map<uint64_t, uint64_t> nextNs; // per window: when its next frame may be shown
+        bool                                   waitEarly = false;
     };
 
     // sleeps until a time of CLOCK_MONOTONIC in nanoseconds, precisely (the last fraction of a millisecond is waited actively)

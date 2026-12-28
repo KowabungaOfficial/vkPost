@@ -75,7 +75,7 @@ fail() {
 # whether librashader is installed, for the RetroArch shader tests; LIBRASHADER_REQUIRED=1 fails them without it
 librashader_installed() {
     local dir
-    for dir in ${LD_LIBRARY_PATH//:/ }; do
+    for dir in ${LD_LIBRARY_PATH:+${LD_LIBRARY_PATH//:/ }}; do
         ls "$dir"/librashader.so* >/dev/null 2>&1 && return 0
     done
     ldconfig -p 2>/dev/null | grep -q 'librashader\.so'

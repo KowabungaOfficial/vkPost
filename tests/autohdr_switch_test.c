@@ -5,6 +5,10 @@
 //
 // usage: vkpost-autohdr-switch-test <config file>     prints "recreated N" and exits 0 if the swapchain was created again
 //                                                      after both changes
+//        vkpost-autohdr-switch-test <config file> stress
+//                                                      600 frames in which the window is resized (down to 1x1) and the
+//                                                      config switches between Auto HDR, its formats, other effects and
+//                                                      the before/after view: exits 0 if every call worked
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,11 +63,21 @@ static void createSwapchain(VkPhysicalDevice physicalDevice)
     CHECK(vkGetSwapchainImagesKHR(device, swapchain, &imageCount, images));
 }
 
-static void writeConfig(const char* path, const char* effects)
+// every config of the stress run: screenshots at frames of several of the configs (with Auto HDR and without)
+#define STRESS_COMMON "fpsLimit = 120\nscreenshotAtFrame = 236:240:300:310:400:410:500:510:590\nscreenshotOriginal = on"
+
+static void writeConfig(const char* path, const char* effects, const char* more)
 {
-    FILE* file = fopen(path, "w");
-    fprintf(file, "effects = %s\nfpsLimit = 60\n", effects);
+    // written next to it and renamed, so vkPost never reads a half written file
+    char temporary[4096];
+    snprintf(temporary, sizeof(temporary), "%s.new", path);
+    FILE* file = fopen(temporary, "w");
+    fprintf(file, "effects = %s\n%s\n", effects, more);
+    // screenshots go there (the stress run takes some)
+    if (getenv("VKPOST_TEST_SCREENSHOT_DIR"))
+        fprintf(file, "screenshotDir = %s\n", getenv("VKPOST_TEST_SCREENSHOT_DIR"));
     fclose(file);
+    rename(temporary, path);
 }
 
 int main(int argc, char** argv)
@@ -71,7 +85,8 @@ int main(int argc, char** argv)
     if (argc < 2)
         return 2;
     const char* configPath = argv[1];
-    writeConfig(configPath, "cas");
+    const int   stress     = argc > 2 && strcmp(argv[2], "stress") == 0;
+    writeConfig(configPath, "cas", stress ? STRESS_COMMON : "fpsLimit = 60");
 
     Display* display = XOpenDisplay(NULL);
     if (!display)
@@ -144,12 +159,37 @@ int main(int argc, char** argv)
     createSwapchain(physicalDevice);
 
     int recreated = 0, changes = 0, sinceChange = 0;
-    for (int frame = 0; frame < 900 && recreated < 2; frame++)
+    for (int frame = 0; frame < (stress ? 600 : 900) && (stress || recreated < 2); frame++)
     {
-        // autohdr on after a second, off again once the swapchain was made again for it
-        if (sinceChange++ == 60 && changes == recreated)
+        if (stress)
         {
-            writeConfig(configPath, changes == 0 ? "cas:autohdr" : "cas");
+            // configs that turn Auto HDR on and off, change its format and run effects with textures of their own
+            static const char* const configs[][2] = {
+                {"taa:autohdr", "splitViewOnLaunch = on\n" STRESS_COMMON},
+                {"cas", "fpsLimitMethod = early\n" STRESS_COMMON},
+                {"cmaa2:autohdr", "autoHdrFormat = scrgb\nosdOnLaunch = on\n" STRESS_COMMON},
+                {"autohdr", "autoHdrPeakBrightness = 4000\nautoHdrPaperWhite = 80\n" STRESS_COMMON},
+                {"autohdr:taa:nis", STRESS_COMMON},
+                {"none", STRESS_COMMON},
+            };
+            if (frame % 45 == 20)
+            {
+                const int which = (frame / 45) % 6;
+                writeConfig(configPath, configs[which][0], configs[which][1]);
+            }
+            // resized now and then, also to 1x1 and to odd sizes
+            if (frame % 37 == 30)
+            {
+                static const unsigned sizes[][2] = {{1, 1}, {333, 17}, {64, 480}, {320, 240}, {2, 3}, {101, 99}};
+                const int             which      = (frame / 37) % 6;
+                XResizeWindow(display, window, sizes[which][0], sizes[which][1]);
+                XSync(display, False);
+            }
+        }
+        // autohdr on after a second, off again once the swapchain was made again for it
+        else if (sinceChange++ == 60 && changes == recreated)
+        {
+            writeConfig(configPath, changes == 0 ? "cas:autohdr" : "cas", "fpsLimit = 60");
             changes++;
             sinceChange = 0;
         }
@@ -228,5 +268,5 @@ int main(int argc, char** argv)
     XDestroyWindow(display, window);
     XCloseDisplay(display);
     printf("recreated %d\n", recreated);
-    return recreated >= 2 ? 0 : 1;
+    return stress || recreated >= 2 ? 0 : 1;
 }

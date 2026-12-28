@@ -1126,12 +1126,12 @@ void main()
         render(*slot, width, height);
     }
 
-    void limitFrame(bool afterSwap)
+    void limitFrame(bool afterSwap, uint64_t window)
     {
         // the limiter has a lock of its own: the wait doesn't keep other contexts' threads waiting
         if (bypassed || control.limiter.early() != afterSwap)
             return;
-        control.limiter.wait();
+        control.limiter.wait(window);
     }
 
     namespace

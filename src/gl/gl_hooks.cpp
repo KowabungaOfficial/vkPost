@@ -244,10 +244,10 @@ VKPOST_EXPORT void glXSwapBuffers(Display* display, GLXDrawable drawable)
 {
     auto real = as<void (*)(Display*, GLXDrawable)>(realGlXSwapBuffers.get());
     beforeGlxSwap(display, drawable);
-    vkPost::gl::limitFrame(false);
+    vkPost::gl::limitFrame(false, uint64_t(drawable));
     if (real)
         real(display, drawable);
-    vkPost::gl::limitFrame(true);
+    vkPost::gl::limitFrame(true, uint64_t(drawable));
 }
 
 // The effects write the whole back buffer, so after a swap it holds vkPost's picture, not the application's: one that draws
@@ -292,9 +292,9 @@ VKPOST_EXPORT EGLBoolean eglSwapBuffers(EGLDisplay display, EGLSurface surface)
 {
     auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface)>(realEglSwapBuffers.get());
     beforeEglSwap(display, surface);
-    vkPost::gl::limitFrame(false);
+    vkPost::gl::limitFrame(false, uint64_t(uintptr_t(surface)));
     const EGLBoolean result = real ? real(display, surface) : 0;
-    vkPost::gl::limitFrame(true);
+    vkPost::gl::limitFrame(true, uint64_t(uintptr_t(surface)));
     return result;
 }
 
@@ -302,11 +302,12 @@ VKPOST_EXPORT EGLBoolean eglSwapBuffersWithDamageKHR(EGLDisplay display, EGLSurf
 {
     auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface, const EGLint*, EGLint)>(realEglSwapBuffersWithDamageKHR.get());
     beforeEglSwap(display, surface);
-    vkPost::gl::limitFrame(false);
+    vkPost::gl::limitFrame(false, uint64_t(uintptr_t(surface)));
     struct After
     {
-        ~After() { vkPost::gl::limitFrame(true); }
-    } after;
+        uint64_t window;
+        ~After() { vkPost::gl::limitFrame(true, window); }
+    } after{uint64_t(uintptr_t(surface))};
     // the effects change the whole image: the damage is everything
     return real ? real(display, surface, rects, 0) : 0;
 }
@@ -315,11 +316,12 @@ VKPOST_EXPORT EGLBoolean eglSwapBuffersWithDamageEXT(EGLDisplay display, EGLSurf
 {
     auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface, const EGLint*, EGLint)>(realEglSwapBuffersWithDamageEXT.get());
     beforeEglSwap(display, surface);
-    vkPost::gl::limitFrame(false);
+    vkPost::gl::limitFrame(false, uint64_t(uintptr_t(surface)));
     struct After
     {
-        ~After() { vkPost::gl::limitFrame(true); }
-    } after;
+        uint64_t window;
+        ~After() { vkPost::gl::limitFrame(true, window); }
+    } after{uint64_t(uintptr_t(surface))};
     return real ? real(display, surface, rects, 0) : 0;
 }
 
