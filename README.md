@@ -159,7 +159,7 @@ Then add the launcher to the launch options of a game, with the full path the in
 
 To remove it again: `./install.sh --uninstall` (your config is kept, the compiled shaders in `~/.cache/vkPost` are removed).
 
-### <img style="width: 45px; height: 45px;" src="misc/FlatpakLogo.svg"> Flatpak (Flatpak Steam, Faugus Launcher and other Flatpak apps)
+### <img style="width: 45px; height: 45px;" src="misc/FlatpakLogo.svg">Flatpak (Flatpak Steam, Faugus Launcher and other Flatpak apps)
 Flatpak apps can't use a vkPost installed on the system, they need vkPost's Flatpak extension `org.freedesktop.Platform.VulkanLayer.vkPost`. It contains the 64 and the 32-bit layer and works with apps whose runtime is freedesktop 26.08 or based on it (like GNOME 51), such as Steam (`com.valvesoftware.Steam`) and Faugus Launcher (`io.github.Faugus.faugus-launcher`).
 
 Download `vkPost-<version>-Flatpak.flatpak` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) (0.9.0 and earlier: `vkPost-<version>.flatpak`) and install it:
