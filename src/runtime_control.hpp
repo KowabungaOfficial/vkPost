@@ -8,6 +8,7 @@
 
 #include "keyboard_input.hpp"
 #include "remote_control.hpp"
+#include "settings.hpp"
 
 namespace vkPost
 {
@@ -53,11 +54,15 @@ namespace vkPost
     {
         KeyBinding binding;
         bool       held = false;
+        uint64_t   downSinceNs = 0; // for repeated()
+        uint64_t   lastRepeatNs = 0;
 
         void set(const std::string& keys);
 
         // updates the state, returns true on the frame the key goes down
         bool pressed(const KeyboardState& keyboard);
+        // like pressed(), and again and again while the key is held (after half a second, 14 times a second)
+        bool repeated(const KeyboardState& keyboard, uint64_t now);
     };
 
     // State for runtime control, the same for Vulkan and OpenGL: keys, presets, on-screen messages and reloading when
@@ -142,6 +147,7 @@ namespace vkPost
             None,
             Reload,
             NextPreset,
+            Apply, // settings changed (menu, `vkpost set`): rebuild the effects takeRebuild() names, without reading the files
         };
 
         // Every frame: the keys, the commands from outside and the config file. The caller reloads the config or
@@ -151,8 +157,34 @@ namespace vkPost
         // the preset a command asked for ("" for the next one, as for the preset key), cleared
         std::string takePresetRequest();
 
-        // a command from outside: toggle, on, off, split [on|off], timings [on|off], screenshot, reload, preset [name]
-        void runCommand(const std::string& command, bool& reload, bool& preset);
+        // a command from outside: toggle, on, off, split [on|off], timings [on|off], screenshot, reload, preset [name],
+        // and with the config: set KEY=VALUE..., unset KEY..., reset, save, menu [on|off]
+        void runCommand(const std::string& command, bool& reload, bool& preset, Config* config = nullptr);
+
+        // ---- settings of the effects in use: the settings menu and `vkpost set`
+        std::vector<Setting> settings;         // set by the runtime after it built the effects (setSettings)
+        bool                 menuOpen      = false;
+        size_t               menuSelection = 0; // a row: a component of a setting
+        KeyAction            menuKey, menuUp, menuDown, menuLeft, menuRight, menuPageUp, menuPageDown, menuDefault, menuSave;
+        KeyBinding           shiftLeft, shiftRight;
+        std::string          menuDisplay;       // the menu's text this frame
+        std::string          menuStatus;        // a line under the menu
+        uint64_t             menuStatusUntilNs = 0;
+        std::string          lastSettingsText;  // the remote control's settings file
+        // changes waiting to be applied: the effects to rebuild (all of them if rebuildAll)
+        std::vector<std::string> rebuildEffects;
+        bool                     rebuildAll      = false;
+        uint64_t                 firstPendingNs  = 0;
+        uint64_t                 lastChangeNs    = 0;
+
+        void setSettings(std::vector<Setting> newSettings);
+        // the effects of the changes to apply, cleared; all of them if the result is empty and all is true
+        std::vector<std::string> takeRebuild(bool& all);
+        // a setting's new value goes into the config's overrides, and its effect is rebuilt soon
+        void changeSetting(Config* config, const Setting& setting);
+        // the overrides into the config file; false if it couldn't be written
+        bool saveSettings(Config* config);
+        void menuMessage(const std::string& text);
 
         // what the folder's state file says: app, api, effects on/off, preset, presets, effects and the number of commands
         // done ("key=value" lines)
@@ -160,5 +192,9 @@ namespace vkPost
 
         // messages about screenshots written meanwhile
         void reportScreenshots();
+
+    private:
+        void handleMenu(Config* config, uint64_t now);
+        void queueRebuild(const std::string& effect, uint64_t now);
     };
 } // namespace vkPost

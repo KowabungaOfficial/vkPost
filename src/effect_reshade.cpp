@@ -508,6 +508,7 @@ namespace vkPost
         // the values of the uniforms, the same for every pass
         std::vector<VkSpecializationMapEntry> specMapEntrys;
         std::vector<char>                     specData;
+        settingsList = reshadeSettings(module, pConfig, effectName);
         for (const auto& [specId, bits] : reshadeSpecConstants(module, pConfig, effectName))
         {
             const uint32_t offset = static_cast<uint32_t>(specData.size());

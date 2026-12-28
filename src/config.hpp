@@ -84,6 +84,35 @@ namespace vkPost
         // the config files in the order they are tried, the first one that exists is used
         std::vector<std::string> getConfigSearchPaths() const;
 
+        // Settings changed while the game runs (`vkpost set`, the settings menu): they win over the config files,
+        // VKPOST_CONFIG and the presets, and stay through reloads and preset switches until removed or saved.
+        void setOverride(const std::string& key, const std::string& value);
+        bool removeOverride(const std::string& key);
+        void clearOverrides();
+        const std::unordered_map<std::string, std::string>& getOverrides() const
+        {
+            return overrides;
+        }
+        // the override of an option, nullptr if there is none
+        const std::string* findOverride(const std::string& key) const;
+        // the value of an option without the overrides (the files, VKPOST_CONFIG, the active preset), nullptr if not set
+        const std::string* findConfiguredOption(const std::string& key) const;
+
+        struct SaveResult
+        {
+            bool                     saved = false;
+            std::string              path;     // the file written
+            std::string              section;  // the preset's section, "" outside of them
+            std::string              error;    // why not
+            std::vector<std::string> shadowed; // keys VKPOST_CONFIG sets: it wins over the file
+        };
+        // Writes options into the config file in use (the per-application config if there is one), into the active
+        // preset's section if a preset is active, and keeps the rest of the file: comments, order, other options. An
+        // option that is there gets its new value, one that is only there commented out ("#lutDither = on") is
+        // uncommented, others are added at the end of the section. A config file that can't be written (the system-wide
+        // one of a package) is copied to ~/.config/vkPost/vkPost.conf with the changes, which is read before it.
+        SaveResult saveOptions(const std::vector<std::pair<std::string, std::string>>& values);
+
     private:
         struct FileSignature
         {
@@ -98,6 +127,7 @@ namespace vkPost
 
         using OptionMap = std::unordered_map<std::string, std::string>;
 
+        OptionMap                                  overrides;     // setOverride, kept through reloads
         OptionMap                                  options;       // outside of all sections
         std::unordered_map<std::string, OptionMap> presetOptions; // per [section]
         std::vector<std::string>                   presetNames;
@@ -112,6 +142,7 @@ namespace vkPost
         FileSignature appConfigFileSignature;
 
         std::unordered_map<std::string, FileSignature> watchedFiles;
+        std::vector<std::string>                       envKeys; // the options VKPOST_CONFIG sets
 
         void load();
 
@@ -137,6 +168,10 @@ namespace vkPost
     // the ReShade shader it's set to: names that became built-in effects later (rcas, grain and vignette in 0.9.0) keep
     // meaning the shader in older configs. No built-in effect has an option of its own name.
     std::string builtinEffectName(Config* config, const std::string& effectName);
+
+    // The text of a config file with options set in a section ("" for the options outside of the sections), see
+    // Config::saveOptions
+    std::string setConfigOptionsInText(const std::string& text, const std::string& section, const std::vector<std::pair<std::string, std::string>>& values);
 } // namespace vkPost
 
 #endif // CONFIG_HPP_INCLUDED

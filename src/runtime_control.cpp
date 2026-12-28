@@ -1,5 +1,7 @@
 #include "runtime_control.hpp"
 
+#include <sstream>
+
 #include <cstdio>
 
 #include <algorithm>
@@ -155,6 +157,22 @@ namespace vkPost
         return pressed;
     }
 
+    bool KeyAction::repeated(const KeyboardState& keyboard, uint64_t now)
+    {
+        if (pressed(keyboard))
+        {
+            downSinceNs  = now;
+            lastRepeatNs = now;
+            return true;
+        }
+        if (held && now - downSinceNs > 500000000 && now - lastRepeatNs > 70000000)
+        {
+            lastRepeatNs = now;
+            return true;
+        }
+        return false;
+    }
+
     void RuntimeControl::applyConfig(Config* config)
     {
         toggleKey.set(config->getOption<std::string>("toggleKey", "Home"));
@@ -163,6 +181,17 @@ namespace vkPost
         screenshotKey.set(config->getOption<std::string>("screenshotKey", ""));
         splitKey.set(config->getOption<std::string>("splitKey", ""));
         timingsKey.set(config->getOption<std::string>("timingsKey", ""));
+        menuKey.set(config->getOption<std::string>("menuKey", "End"));
+        menuUp.set("Up");
+        menuDown.set("Down");
+        menuLeft.set("Left");
+        menuRight.set("Right");
+        menuPageUp.set("Prior");
+        menuPageDown.set("Next");
+        menuDefault.set("BackSpace");
+        menuSave.set("Return");
+        shiftLeft  = parseKeyBinding("Shift_L");
+        shiftRight = parseKeyBinding("Shift_R");
         const bool configured = config->getOption<bool>("showTimings", false);
         if (configShowTimings != int(configured))
             showTimings = configured;
@@ -213,6 +242,11 @@ namespace vkPost
     std::string RuntimeControl::visibleMessage() const
     {
         std::string text = osdEnabled && messageUntilNs > nowNs() ? message : std::string();
+        if (menuOpen)
+        {
+            // the menu is shown also with osd = off, it was asked for; messages under it
+            text = menuDisplay + (messageUntilNs > nowNs() && !message.empty() ? "\n\n" + message : std::string());
+        }
         if (showTimings)
         {
             const std::string& times = timingsText.empty() ? timingsUnavailable : timingsText;
@@ -343,6 +377,17 @@ namespace vkPost
         bool preset = presetKey.pressed(keyboard);
         bool reload = reloadKey.pressed(keyboard);
 
+        const uint64_t frameNow = nowNs();
+        if (menuKey.pressed(keyboard))
+        {
+            menuOpen = !menuOpen;
+            Logger::info(menuOpen ? "settings menu opened" : "settings menu closed");
+        }
+        if (menuOpen)
+        {
+            handleMenu(config, frameNow);
+        }
+
         // commands from outside, and what this process shows for them
         if (remoteEnabled)
         {
@@ -351,13 +396,16 @@ namespace vkPost
                 remote = std::make_unique<RemoteControl>(api);
             const std::vector<std::string> commands = remote->poll(now);
             for (const auto& command : commands)
-                runCommand(command, reload, preset);
+                runCommand(command, reload, preset, config);
             commandsDone += commands.size();
             // a preset switch or reload happens after this returns, so the state after commands goes out next frame
             if (commands.empty() && (publishNextFrame || now - lastPublishNs > 100000000))
             {
                 lastPublishNs = now;
                 remote->publish(stateText(config));
+                const std::string text = settingsText(settings);
+                if (text != lastSettingsText && remote->publishFile("settings", text))
+                    lastSettingsText = text;
             }
             publishNextFrame = !commands.empty();
         }
@@ -377,7 +425,31 @@ namespace vkPost
             }
         }
 
-        return reload ? Action::Reload : preset ? Action::NextPreset : Action::None;
+        if (menuOpen)
+        {
+            std::vector<std::string> changed;
+            for (const auto& [key, value] : config->getOverrides())
+                changed.push_back(key);
+            const std::string preset = config->getActivePreset();
+            std::string       title  = "vkPost settings" + (preset.empty() ? std::string() : " [" + preset + "]");
+            if (!changed.empty())
+                title += " (" + std::to_string(changed.size()) + " not saved)";
+            const std::string status  = menuStatusUntilNs > frameNow ? menuStatus : std::string();
+            const std::string display = settingsMenuText(settings, menuSelection, title, changed, status);
+            if (display != menuDisplay)
+                Logger::debug("menu:\n" + display);
+            menuDisplay = display;
+        }
+
+        if (reload)
+            return Action::Reload;
+        if (preset)
+            return Action::NextPreset;
+        // a change is applied when no other one followed for a moment (a key held down changes a setting 14 times a
+        // second), at least every 0.4 s
+        if ((rebuildAll || !rebuildEffects.empty()) && (frameNow - lastChangeNs > 120000000 || frameNow - firstPendingNs > 400000000))
+            return Action::Apply;
+        return Action::None;
     }
 
     std::string RuntimeControl::takePresetRequest()
@@ -387,7 +459,7 @@ namespace vkPost
         return request;
     }
 
-    void RuntimeControl::runCommand(const std::string& command, bool& reload, bool& preset)
+    void RuntimeControl::runCommand(const std::string& command, bool& reload, bool& preset, Config* config)
     {
         // the first word, and the rest (a preset name keeps its letter case)
         const size_t      space = command.find(' ');
@@ -433,6 +505,86 @@ namespace vkPost
             presetRequest = rest;
             preset        = true;
         }
+        else if (verb == "menu")
+        {
+            set(menuOpen);
+        }
+        else if (config && verb == "set")
+        {
+            // KEY=VALUE pairs, separated by spaces; a value with spaces in quotes: casSharpness=0.6 lutFile="/a b.cube"
+            std::vector<std::pair<std::string, std::string>> pairs;
+            std::string key, value, *target = &key;
+            bool        quoted = false, any = false;
+            for (size_t i = 0; i <= rest.size(); i++)
+            {
+                const char c = i < rest.size() ? rest[i] : ' ';
+                if (c == '"')
+                    quoted = !quoted;
+                else if (c == '=' && target == &key && !quoted)
+                    target = &value, any = true;
+                else if (c == ' ' && !quoted)
+                {
+                    if (!key.empty() && any)
+                        pairs.emplace_back(key, value);
+                    else if (!key.empty())
+                        notify("set: " + printableText(key, 60) + " has no =VALUE", true);
+                    key.clear(), value.clear(), target = &key, any = false;
+                }
+                else
+                    *target += c;
+            }
+            std::string done;
+            for (const auto& [k, v] : pairs)
+            {
+                auto setting = std::find_if(settings.begin(), settings.end(), [&](const Setting& s) { return s.key == k; });
+                if (setting != settings.end())
+                {
+                    Setting changed = *setting;
+                    if (!changed.parse(v))
+                    {
+                        notify("set: " + printableText(v, 60) + " isn't a value for " + k, true);
+                        continue;
+                    }
+                    changeSetting(config, changed);
+                }
+                else
+                {
+                    // any option: the effects are built again, all of them
+                    config->setOverride(k, v);
+                    queueRebuild("", nowNs());
+                }
+                done += (done.empty() ? "" : ", ") + k + " = " + v;
+            }
+            if (!done.empty())
+                notify("set " + printableText(done, 200));
+        }
+        else if (config && verb == "unset")
+        {
+            std::istringstream stream(rest);
+            std::string        key, done;
+            while (stream >> key)
+            {
+                if (config->removeOverride(key))
+                    done += (done.empty() ? "" : ", ") + key;
+            }
+            if (!done.empty())
+            {
+                queueRebuild("", nowNs());
+                notify("unset " + printableText(done, 200));
+            }
+        }
+        else if (config && verb == "reset")
+        {
+            const size_t count = config->getOverrides().size();
+            config->clearOverrides();
+            if (count > 0)
+                queueRebuild("", nowNs());
+            notify(count > 0 ? "settings back to the config's" : "no changed settings");
+        }
+        else if (config && verb == "save")
+        {
+            saveSettings(config);
+        }
         else
         {
             Logger::warn("unknown command: " + shown);
@@ -447,10 +599,18 @@ namespace vkPost
         std::string chain;
         for (const auto& name : getConfiguredEffects(config))
             chain += (chain.empty() ? "" : ",") + name;
+        std::vector<std::string> keys;
+        for (const auto& [key, value] : config->getOverrides())
+            keys.push_back(key);
+        std::sort(keys.begin(), keys.end());
+        std::string changed;
+        for (const auto& key : keys)
+            changed += (changed.empty() ? "" : ",") + key;
         return "pid=" + std::to_string(getpid()) + "\napp=" + config->getAppName() + "\napi=" + api + "\neffects="
                + (effectsEnabled ? "on" : "off") + "\npreset=" + config->getActivePreset() + "\npresets=" + presets
                + "\nchain=" + chain + "\nsplit=" + (splitView ? "on" : "off") + "\ntimings=" + (showTimings ? "on" : "off")
-               + "\nversion=" VKPOST_VERSION "\ncommands=" + std::to_string(commandsDone) + "\n";
+               + "\nmenu=" + (menuOpen ? "on" : "off") + "\nchanged=" + changed + "\nversion=" VKPOST_VERSION "\ncommands="
+               + std::to_string(commandsDone) + "\n";
     }
 
     void RuntimeControl::reportScreenshots()
@@ -458,6 +618,148 @@ namespace vkPost
         for (const auto& result : ScreenshotWriter::takeResults())
         {
             notify(result, result.rfind("screenshot saved", 0) != 0);
+        }
+    }
+
+    void RuntimeControl::setSettings(std::vector<Setting> newSettings)
+    {
+        settings = std::move(newSettings);
+        size_t rows = 0;
+        for (const auto& setting : settings)
+            rows += setting.components;
+        if (menuSelection >= rows)
+            menuSelection = rows > 0 ? rows - 1 : 0;
+    }
+
+    std::vector<std::string> RuntimeControl::takeRebuild(bool& all)
+    {
+        all = rebuildAll;
+        std::vector<std::string> effects = std::move(rebuildEffects);
+        rebuildEffects.clear();
+        rebuildAll = false;
+        return effects;
+    }
+
+    void RuntimeControl::queueRebuild(const std::string& effect, uint64_t now)
+    {
+        if (!rebuildAll && rebuildEffects.empty())
+            firstPendingNs = now;
+        lastChangeNs = now;
+        if (effect.empty())
+            rebuildAll = true;
+        else if (std::find(rebuildEffects.begin(), rebuildEffects.end(), effect) == rebuildEffects.end())
+            rebuildEffects.push_back(effect);
+    }
+
+    void RuntimeControl::changeSetting(Config* config, const Setting& setting)
+    {
+        config->setOverride(setting.key, setting.configValue());
+        for (auto& s : settings)
+        {
+            if (s.key == setting.key)
+                s.values = setting.values; // shown right away, before the effect is rebuilt
+        }
+        queueRebuild(setting.effect, nowNs());
+    }
+
+    void RuntimeControl::menuMessage(const std::string& text)
+    {
+        menuStatus        = text;
+        menuStatusUntilNs = nowNs() + 4000000000ull;
+    }
+
+    bool RuntimeControl::saveSettings(Config* config)
+    {
+        std::vector<std::pair<std::string, std::string>> values(config->getOverrides().begin(), config->getOverrides().end());
+        std::sort(values.begin(), values.end());
+        if (values.empty())
+        {
+            notify("no changed settings to save");
+            menuMessage("no changed settings to save");
+            return true;
+        }
+        const Config::SaveResult result = config->saveOptions(values);
+        if (!result.saved)
+        {
+            notify("couldn't save the settings: " + result.error, true);
+            menuMessage("couldn't save: " + result.error);
+            return false;
+        }
+        // the file has them now: what it says counts again, also after the reload its change causes
+        for (const auto& [key, value] : values)
+        {
+            if (std::find(result.shadowed.begin(), result.shadowed.end(), key) == result.shadowed.end())
+                config->removeOverride(key);
+        }
+        std::string text = "saved " + std::to_string(values.size()) + (values.size() == 1 ? " setting" : " settings") + " to " + result.path
+                           + (result.section.empty() ? "" : " [" + result.section + "]");
+        if (!result.shadowed.empty())
+        {
+            text += "; VKPOST_CONFIG sets ";
+            for (size_t i = 0; i < result.shadowed.size(); i++)
+                text += (i ? ", " : "") + result.shadowed[i];
+            text += ", which wins over the file";
+        }
+        notify(text, !result.shadowed.empty());
+        menuMessage(text);
+        return true;
+    }
+
+    void RuntimeControl::handleMenu(Config* config, uint64_t now)
+    {
+        // the rows: a component of a setting each
+        std::vector<std::pair<size_t, int>> rows;
+        for (size_t i = 0; i < settings.size(); i++)
+            for (int c = 0; c < settings[i].components; c++)
+                rows.emplace_back(i, c);
+        // the keys are polled even without rows, so that a key held while the menu opens doesn't fire later
+        const bool up = menuUp.repeated(keyboard, now), down = menuDown.repeated(keyboard, now);
+        const bool left = menuLeft.repeated(keyboard, now), right = menuRight.repeated(keyboard, now);
+        const bool pageUp = menuPageUp.pressed(keyboard), pageDown = menuPageDown.pressed(keyboard);
+        const bool toDefault = menuDefault.pressed(keyboard), save = menuSave.pressed(keyboard);
+        if (save)
+            saveSettings(config);
+        if (rows.empty())
+            return;
+        menuSelection = std::min(menuSelection, rows.size() - 1);
+        if (up)
+            menuSelection = menuSelection == 0 ? rows.size() - 1 : menuSelection - 1;
+        if (down)
+            menuSelection = menuSelection + 1 >= rows.size() ? 0 : menuSelection + 1;
+        if (pageUp || pageDown)
+        {
+            // the first row of the effect before or after the selected one's
+            const std::string effect = settings[rows[menuSelection].first].effect;
+            size_t            row    = menuSelection;
+            if (pageDown)
+            {
+                while (row < rows.size() && settings[rows[row].first].effect == effect)
+                    row++;
+                menuSelection = row < rows.size() ? row : 0;
+            }
+            else
+            {
+                while (row > 0 && settings[rows[row].first].effect == effect)
+                    row--;
+                const std::string previous = settings[rows[row].first].effect;
+                while (row > 0 && settings[rows[row - 1].first].effect == previous)
+                    row--;
+                menuSelection = row;
+            }
+        }
+        const auto [index, component] = rows[menuSelection];
+        if (left || right)
+        {
+            Setting changed = settings[index];
+            changed.nudge(component, right ? 1 : -1, keyboard.isPressed(shiftLeft) || keyboard.isPressed(shiftRight));
+            changeSetting(config, changed);
+        }
+        if (toDefault)
+        {
+            Setting changed = settings[index];
+            changed.values  = changed.defaults;
+            changeSetting(config, changed);
+            menuMessage(changed.label + " back to its default");
         }
     }
 } // namespace vkPost

@@ -1,0 +1,381 @@
+#include "settings.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <locale>
+#include <sstream>
+
+#include "config.hpp"
+
+namespace vkPost
+{
+    namespace
+    {
+        struct BuiltinOption
+        {
+            const char*              effect;
+            const char*              key;
+            Setting::Type            type;
+            double                   value; // the default
+            double                   min, max, step;
+            std::vector<std::string> choices;
+        };
+
+        // The options of the built-in effects that can be changed while the game runs, with their defaults (as in
+        // effect_params.cpp) and the ranges the menu offers
+        const std::vector<BuiltinOption>& builtinOptions()
+        {
+            using T = Setting::Type;
+            static const std::vector<BuiltinOption> options = {
+                {"cas", "casSharpness", T::Float, 0.4, 0.0, 3.0, 0.05, {}},
+                {"cas", "casDenoise", T::Float, 0.0, 0.0, 1.0, 0.05, {}},
+                {"cas", "casAntiHalo", T::Float, 0.0, 0.0, 1.0, 0.05, {}},
+                {"cas", "casLumaOnly", T::Bool, 0, 0, 1, 1, {}},
+                {"dls", "dlsSharpness", T::Float, 0.5, -1.0, 1.0, 0.05, {}},
+                {"dls", "dlsDenoise", T::Float, 0.17, 0.0, 1.0, 0.01, {}},
+                {"fxaa", "fxaaQualitySubpix", T::Float, 0.75, 0.0, 1.0, 0.05, {}},
+                {"fxaa", "fxaaQualityEdgeThreshold", T::Float, 0.125, 0.063, 0.333, 0.005, {}},
+                {"fxaa", "fxaaQualityEdgeThresholdMin", T::Float, 0.0312, 0.0, 0.0833, 0.001, {}},
+                {"smaa", "smaaEdgeDetection", T::Choice, 0, 0, 2, 1, {"luma", "color", "depth"}},
+                {"smaa", "smaaThreshold", T::Float, 0.05, 0.0, 0.5, 0.005, {}},
+                {"smaa", "smaaDepthThreshold", T::Float, 0.01, 0.0, 0.1, 0.001, {}},
+                {"smaa", "smaaMaxSearchSteps", T::Int, 32, 0, 112, 1, {}},
+                {"smaa", "smaaMaxSearchStepsDiag", T::Int, 16, 0, 20, 1, {}},
+                {"smaa", "smaaCornerRounding", T::Int, 25, 0, 100, 1, {}},
+                {"deband", "debandAvgdiff", T::Float, 3.4, 0.0, 32.0, 0.1, {}},
+                {"deband", "debandMaxdiff", T::Float, 6.8, 0.0, 32.0, 0.1, {}},
+                {"deband", "debandMiddiff", T::Float, 3.3, 0.0, 32.0, 0.1, {}},
+                {"deband", "debandRange", T::Float, 16.0, 1.0, 64.0, 1.0, {}},
+                {"deband", "debandIterations", T::Int, 4, 1, 16, 1, {}},
+                {"color", "colorBrightness", T::Float, 0.0, -1.0, 1.0, 0.01, {}},
+                {"color", "colorContrast", T::Float, 1.0, 0.0, 2.0, 0.01, {}},
+                {"color", "colorGamma", T::Float, 1.0, 0.1, 3.0, 0.01, {}},
+                {"color", "colorSaturation", T::Float, 1.0, 0.0, 2.0, 0.01, {}},
+                {"color", "colorVibrance", T::Float, 0.0, -1.0, 1.0, 0.01, {}},
+                {"color", "colorTemperature", T::Float, 0.0, -1.0, 1.0, 0.01, {}},
+                {"rcas", "rcasSharpness", T::Float, 0.8, 0.0, 1.0, 0.05, {}},
+                {"rcas", "rcasDenoise", T::Bool, 0, 0, 1, 1, {}},
+                {"grain", "grainIntensity", T::Float, 0.25, 0.0, 1.0, 0.01, {}},
+                {"grain", "grainSize", T::Float, 1.5, 1.0, 4.0, 0.1, {}},
+                {"grain", "grainColored", T::Bool, 0, 0, 1, 1, {}},
+                {"vignette", "vignetteStrength", T::Float, 0.4, 0.0, 1.0, 0.01, {}},
+                {"vignette", "vignetteRadius", T::Float, 0.6, 0.0, 1.0, 0.01, {}},
+                {"vignette", "vignetteSoftness", T::Float, 0.6, 0.01, 2.0, 0.01, {}},
+                {"lut", "lutInterpolation", T::Choice, 0, 0, 1, 1, {"tetrahedral", "trilinear"}},
+                {"lut", "lutDither", T::Bool, 1, 0, 1, 1, {}},
+            };
+            return options;
+        }
+
+        int decimalsFor(double step)
+        {
+            if (step <= 0.0 || step >= 1.0)
+                return step == std::floor(step) && step >= 1.0 ? 0 : 2;
+            return std::clamp(static_cast<int>(std::ceil(-std::log10(step) - 1e-9)), 0, 4);
+        }
+
+        std::string number(double value)
+        {
+            char text[32];
+            std::snprintf(text, sizeof(text), "%.6g", value);
+            return text;
+        }
+
+        bool parseNumber(const std::string& text, double& value)
+        {
+            std::istringstream stream(text);
+            stream.imbue(std::locale::classic());
+            stream >> value;
+            return !stream.fail() && std::isfinite(value);
+        }
+
+        std::string lower(std::string text)
+        {
+            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+            return text;
+        }
+    } // namespace
+
+    std::string formatNumber(double value, double step)
+    {
+        char text[32];
+        std::snprintf(text, sizeof(text), "%.*f", decimalsFor(step), value);
+        return text;
+    }
+
+    std::string Setting::configValue() const
+    {
+        std::string text;
+        for (int i = 0; i < components && i < static_cast<int>(values.size()); i++)
+        {
+            if (i > 0)
+                text += ",";
+            switch (type)
+            {
+                case Type::Bool: text += values[i] != 0.0 ? "on" : "off"; break;
+                case Type::Int: text += std::to_string(static_cast<long long>(std::llround(values[i]))); break;
+                case Type::Choice:
+                {
+                    const long index = std::lround(values[i]);
+                    text += choiceByName && index >= 0 && index < static_cast<long>(choices.size()) ? choices[index] : std::to_string(index);
+                    break;
+                }
+                case Type::Float: text += number(values[i]); break;
+            }
+        }
+        return text;
+    }
+
+    std::string Setting::shownValue(int component) const
+    {
+        if (component < 0 || component >= static_cast<int>(values.size()))
+            return "";
+        const double value = values[component];
+        switch (type)
+        {
+            case Type::Bool: return value != 0.0 ? "on" : "off";
+            case Type::Int: return std::to_string(static_cast<long long>(std::llround(value)));
+            case Type::Choice:
+            {
+                const long index = std::lround(value);
+                return index >= 0 && index < static_cast<long>(choices.size()) ? choices[index] : std::to_string(index);
+            }
+            case Type::Float: return formatNumber(value, step);
+        }
+        return "";
+    }
+
+    void Setting::nudge(int component, int direction, bool coarse)
+    {
+        if (component < 0 || component >= static_cast<int>(values.size()) || direction == 0)
+            return;
+        double& value = values[component];
+        switch (type)
+        {
+            case Type::Bool: value = value != 0.0 ? 0.0 : 1.0; return;
+            case Type::Choice:
+            {
+                // round and round
+                const long count = std::max<long>(1, static_cast<long>(choices.size()));
+                value            = static_cast<double>(((std::lround(value) + direction) % count + count) % count);
+                return;
+            }
+            case Type::Int:
+            case Type::Float:
+            {
+                const double amount = (step > 0.0 ? step : 0.01) * (coarse ? 10.0 : 1.0) * direction;
+                double       next   = value + amount;
+                // on the grid of the steps, so that 0.4 + 0.05 is 0.45 and not 0.45000001
+                const double grid = step > 0.0 ? step : 0.01;
+                next              = std::round(next / grid) * grid;
+                if (type == Type::Int)
+                    next = std::round(next);
+                value = std::clamp(next, std::min(min, max), std::max(min, max));
+                return;
+            }
+        }
+    }
+
+    bool Setting::parse(const std::string& text)
+    {
+        std::vector<std::string> parts;
+        std::stringstream        stream(text);
+        std::string              part;
+        while (std::getline(stream, part, ','))
+        {
+            part.erase(0, part.find_first_not_of(" \t"));
+            part.erase(part.find_last_not_of(" \t") + 1);
+            parts.push_back(part);
+        }
+        if (parts.size() != static_cast<size_t>(components))
+            return false;
+        std::vector<double> parsed;
+        for (const auto& p : parts)
+        {
+            double value = 0.0;
+            switch (type)
+            {
+                case Type::Bool:
+                {
+                    const std::string l = lower(p);
+                    if (l == "on" || l == "true" || l == "yes" || l == "1")
+                        value = 1.0;
+                    else if (l == "off" || l == "false" || l == "no" || l == "0")
+                        value = 0.0;
+                    else
+                        return false;
+                    break;
+                }
+                case Type::Choice:
+                {
+                    auto found = std::find_if(choices.begin(), choices.end(), [&](const std::string& c) { return lower(c) == lower(p); });
+                    if (found != choices.end())
+                        value = static_cast<double>(found - choices.begin());
+                    else if (!parseNumber(p, value) || value < 0 || value >= static_cast<double>(std::max<size_t>(1, choices.size())))
+                        return false;
+                    break;
+                }
+                case Type::Int:
+                case Type::Float:
+                    if (!parseNumber(p, value))
+                        return false;
+                    if (type == Type::Int)
+                        value = std::round(value);
+                    break;
+            }
+            parsed.push_back(value);
+        }
+        values = parsed;
+        return true;
+    }
+
+    bool Setting::isDefault() const
+    {
+        if (defaults.size() != values.size())
+            return false;
+        for (size_t i = 0; i < values.size(); i++)
+        {
+            if (std::fabs(values[i] - defaults[i]) > 1e-6 * std::max(1.0, std::fabs(defaults[i])))
+                return false;
+        }
+        return true;
+    }
+
+    std::vector<Setting> builtinSettings(Config* config, const std::string& entry, const std::string& builtin)
+    {
+        std::vector<Setting> settings;
+        for (const auto& option : builtinOptions())
+        {
+            if (builtin != option.effect)
+                continue;
+            Setting setting;
+            setting.effect       = entry;
+            setting.key          = option.key;
+            setting.label        = option.key;
+            setting.type         = option.type;
+            setting.min          = option.min;
+            setting.max          = option.max;
+            setting.step         = option.step;
+            setting.choices      = option.choices;
+            setting.choiceByName = true;
+            setting.defaults     = {option.value};
+            setting.values       = setting.defaults;
+            if (config->hasOption(option.key) && !setting.parse(config->getOption<std::string>(option.key)))
+            {
+                setting.values = setting.defaults; // an invalid value: the effect uses its default too
+            }
+            settings.push_back(std::move(setting));
+        }
+        return settings;
+    }
+
+    std::string settingsText(const std::vector<Setting>& settings)
+    {
+        auto clean = [](std::string text) {
+            std::replace_if(text.begin(), text.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
+            return text;
+        };
+        std::string text;
+        for (const auto& s : settings)
+        {
+            const char* type = s.type == Setting::Type::Bool ? "bool" : s.type == Setting::Type::Int ? "int" : s.type == Setting::Type::Choice ? "choice" : "float";
+            std::string choices;
+            for (const auto& c : s.choices)
+                choices += (choices.empty() ? "" : "|") + clean(c);
+            text += clean(s.effect) + "\t" + clean(s.key) + "\t" + type + "\t" + std::to_string(s.components) + "\t" + clean(s.configValue()) + "\t"
+                    + number(s.min) + "\t" + number(s.max) + "\t" + number(s.step) + "\t" + clean(s.label) + "\t" + choices + "\t"
+                    + (s.live ? "live" : "") + "\n";
+        }
+        return text;
+    }
+
+    std::string settingsMenuText(const std::vector<Setting>& settings, size_t selected, const std::string& title,
+                                 const std::vector<std::string>& changed, const std::string& status)
+    {
+        struct Line
+        {
+            std::string text;
+            bool        selectable;
+        };
+        std::vector<Line> lines;
+        size_t            labelWidth = 8;
+        for (const auto& s : settings)
+            labelWidth = std::max(labelWidth, s.label.size() + (s.components > 1 ? 4 : 0));
+        labelWidth = std::min<size_t>(labelWidth, 34);
+
+        std::string effect;
+        size_t      row = 0, selectedLine = 0;
+        std::string selectedTooltip;
+        for (const auto& s : settings)
+        {
+            if (selected >= row && selected < row + static_cast<size_t>(s.components))
+                selectedTooltip = s.tooltip;
+            if (s.effect != effect || lines.empty())
+            {
+                effect = s.effect;
+                lines.push_back({effect, false});
+            }
+            const bool isChanged = std::find(changed.begin(), changed.end(), s.key) != changed.end();
+            for (int c = 0; c < s.components; c++, row++)
+            {
+                std::string label = s.label;
+                if (s.components > 1)
+                    label += c < 4 && s.components <= 4 ? std::string(" ") + "xyzw"[c] : " " + std::to_string(c + 1);
+                if (label.size() > labelWidth)
+                    label = label.substr(0, labelWidth - 3) + "...";
+                label.resize(labelWidth, ' ');
+                if (row == selected)
+                    selectedLine = lines.size();
+                lines.push_back({(row == selected ? "> " : "  ") + label + "  " + s.shownValue(c) + (isChanged ? " *" : ""), true});
+            }
+        }
+
+        std::string text = title;
+        if (settings.empty())
+        {
+            text += "\nThe effects in use have no settings";
+        }
+        else
+        {
+            // a window of the lines around the selected one
+            const size_t window = 18;
+            size_t       first  = 0;
+            if (lines.size() > window)
+                first = std::min(selectedLine > window / 2 ? selectedLine - window / 2 : 0, lines.size() - window);
+            const size_t last = std::min(lines.size(), first + window);
+            if (first > 0)
+                text += "\n  ...";
+            for (size_t i = first; i < last; i++)
+                text += "\n" + lines[i].text;
+            if (last < lines.size())
+                text += "\n  ...";
+        }
+        if (!selectedTooltip.empty())
+        {
+            // the selected setting's tooltip, its first two lines of at most 60 characters
+            std::string tip, line;
+            int         count = 0;
+            std::string word;
+            std::stringstream words(selectedTooltip);
+            while (words >> word && count < 2)
+            {
+                if (!line.empty() && line.size() + 1 + word.size() > 60)
+                {
+                    tip += "\n  " + line;
+                    line.clear();
+                    count++;
+                }
+                if (count < 2)
+                    line += (line.empty() ? "" : " ") + word;
+            }
+            if (count < 2 && !line.empty())
+                tip += "\n  " + line;
+            text += "\n" + tip;
+        }
+        text += "\n\nUp/Down: select   Left/Right: change (Shift: x10)\nPgUp/PgDn: effect   Backspace: default\nEnter: save to the config   menu key: close";
+        if (!status.empty())
+            text += "\n" + status;
+        return text;
+    }
+} // namespace vkPost

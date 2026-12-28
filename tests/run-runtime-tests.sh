@@ -376,7 +376,7 @@ FX
         esac
     done
 
-    echo "== control from outside (vkpost status, preset, screenshot, off)"
+    echo "== control from outside (vkpost status, preset, screenshot, off, set, reset)"
     # Uniform.fx in gray, and blue in the preset [blue]; the screenshots that vkpost asks for show which is on
     if [ -f "$BUILD_DIR/src/vkpost" ]; then
         log="$WORK/remote-control.log"
@@ -412,6 +412,18 @@ FX
         color="$(shot_color)"
         case "$color" in 0,0,25[0-5] | "") problems+="with the effects off the screenshot is '$color'; " ;; esac
         sh "$BUILD_DIR/src/vkpost" status | grep -q "effects off, preset blue" || problems+="status after: $(sh "$BUILD_DIR/src/vkpost" status 2>&1); "
+        # a setting changed while the game runs: the shader is built again with it, `vkpost settings` shows it
+        sh "$BUILD_DIR/src/vkpost" on >>"$WORK/remote-control-cli.log" 2>&1
+        sh "$BUILD_DIR/src/vkpost" set uni.TestColor=1,0,0 >>"$WORK/remote-control-cli.log" 2>&1 || problems+="set failed; "
+        sleep 0.5
+        color="$(shot_color)"
+        case "$color" in 25[0-5],0,0) ;; *) problems+="after vkpost set uni.TestColor=1,0,0 the screenshot is '$color'; " ;; esac
+        sh "$BUILD_DIR/src/vkpost" settings | grep -q "uni.TestColor = 1,0,0 .*\[changed, not saved\]" ||
+            problems+="vkpost settings: $(sh "$BUILD_DIR/src/vkpost" settings 2>&1 | tr '\n' ' '); "
+        sh "$BUILD_DIR/src/vkpost" reset >>"$WORK/remote-control-cli.log" 2>&1
+        sleep 0.5
+        color="$(shot_color)"
+        case "$color" in 0,0,25[0-5]) ;; *) problems+="after vkpost reset the screenshot is '$color'; " ;; esac
         kill "$CUBE_PID" 2>/dev/null
         wait "$CUBE_PID" 2>/dev/null
         unset XDG_CACHE_HOME

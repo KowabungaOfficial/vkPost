@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "reshade/effect_module.hpp"
+#include "settings.hpp"
 
 namespace reshadefx
 {
@@ -87,6 +88,15 @@ namespace vkPost
     // preset if it has one and sets the uniform, else from the config. Every scalar component has its own ID, assigned
     // consecutively: "name = 1.0,0.5,0.0" sets the components in order. Components that aren't set keep the default.
     std::vector<std::pair<uint32_t, uint32_t>> reshadeSpecConstants(const reshadefx::effect::effect_module& module, Config* config, const std::string& effectName);
+
+    // The value a uniform of a shader gets from the config, empty for the shader's own: "<effect>.<uniform>" (the
+    // settings menu writes these), a runtime override of "<uniform>" (`vkpost set`), the ReShade preset's value, then
+    // "<uniform>" (vkBasalt's way, the same for every shader with a uniform of that name)
+    std::string reshadeUniformSetting(Config* config, const ReshadeEffectSource& source, const std::string& effectName, const std::string& uniform);
+
+    // the settings of a shader's uniforms that have a value of their own (not the ones from a source, like timers), with
+    // their ui_ annotations: for the settings menu
+    std::vector<Setting> reshadeSettings(const reshadefx::effect::effect_module& module, Config* config, const std::string& effectName);
 
     // Loads an image file (PNG, JPEG, DDS, ...) as width x height texels of 1, 2 or 4 channels of 8 bits, resized if
     // needed. Black if it can't be loaded (logged).

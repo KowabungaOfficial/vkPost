@@ -8,6 +8,9 @@ vkPost's effects from the Quick Access menu, in the games that run with vkPost (
 - presets: the `[sections]` of the config, chosen from a list or the next one
 - the before/after view and the GPU time of each effect
 - a screenshot, and reloading the config
+- the settings of the effects in use, with sliders, switches and lists: the built-in effects' options and the settings of
+  ReShade shaders (with their ranges from the shader). They change while the game runs, "Save to the config" writes them
+  into the config file, "Undo the changes" goes back to the config's values
 
 It does what the `vkpost` command does (`vkpost toggle`, `vkpost preset next`, `vkpost status`, ...): each game with
 vkPost has a folder in `~/.cache/vkPost/control` (or in a Flatpak app's cache folder) that takes commands and says what

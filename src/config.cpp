@@ -3,10 +3,14 @@
 #include "app_info.hpp"
 
 #include <sstream>
+#include <filesystem>
 #include <locale>
 #include <algorithm>
 #include <cctype>
 #include <iterator>
+#include <optional>
+#include <cstdio>
+#include <sys/stat.h>
 
 #include <pwd.h>
 #include <unistd.h>
@@ -15,6 +19,73 @@ namespace vkPost
 {
     namespace
     {
+        // One line of a config file, as Config::readConfigLine reads it: key and value without spaces and quotes, and
+        // where a comment starts (npos for none)
+        struct ConfigLine
+        {
+            std::string key;
+            std::string value;
+            bool        hasEquals = false;
+            size_t      comment   = std::string::npos;
+        };
+
+        ConfigLine parseConfigLine(const std::string& line)
+        {
+            ConfigLine result;
+            bool       inQuotes = false;
+            for (size_t i = 0; i < line.size(); i++)
+            {
+                const char c = line[i];
+                if (inQuotes)
+                {
+                    if (c == '"')
+                        inQuotes = false;
+                    else
+                        (result.hasEquals ? result.value : result.key) += c;
+                    continue;
+                }
+                if (c == '#')
+                {
+                    result.comment = i;
+                    break;
+                }
+                if (c == '"')
+                    inQuotes = true;
+                else if (c == '=' && !result.hasEquals)
+                    result.hasEquals = true;
+                else if (c != ' ' && c != '\t' && c != '\r')
+                    (result.hasEquals ? result.value : result.key) += c;
+            }
+            if (!result.hasEquals)
+                result.key.clear();
+            return result;
+        }
+
+        // the [section] a line starts, or nothing
+        std::optional<std::string> sectionOfLine(const std::string& line)
+        {
+            const size_t first = line.find_first_not_of(" \t\r");
+            if (first == std::string::npos || line[first] != '[')
+                return std::nullopt;
+            const size_t close = line.find(']', first);
+            const size_t hash  = line.find('#', first);
+            if (close == std::string::npos || (hash != std::string::npos && hash < close))
+                return std::nullopt;
+            std::string name = line.substr(first + 1, close - first - 1);
+            name.erase(std::remove_if(name.begin(), name.end(), [](unsigned char c) { return std::isspace(c); }), name.end());
+            return name;
+        }
+
+        // a value as it is written into a file: in quotes if it has spaces, # or =
+        std::string quotedValue(std::string value)
+        {
+            value.erase(std::remove(value.begin(), value.end(), '"'), value.end());
+            value.erase(std::remove(value.begin(), value.end(), '\n'), value.end());
+            if (value.empty() || value.find_first_of(" \t#=;") != std::string::npos)
+                return "\"" + value + "\"";
+            return value;
+        }
+
         std::string getEnv(const char* name)
         {
             const char* value = std::getenv(name);
@@ -198,6 +269,7 @@ namespace vkPost
         appConfigFilePath.clear();
         appConfigFileSignature = FileSignature();
         watchedFiles.clear();
+        envKeys.clear();
 
         if (!readFirstExisting(getConfigSearchPaths(), configFilePath, configFileSignature, "config file"))
         {
@@ -223,6 +295,14 @@ namespace vkPost
             currentSection.clear();
             readConfigFromEnv(customConfigString);
             currentSection.clear();
+            std::stringstream stream(customConfigString);
+            std::string       part;
+            while (std::getline(stream, part, ';'))
+            {
+                ConfigLine line = parseConfigLine(part);
+                if (!line.key.empty())
+                    envKeys.push_back(line.key);
+            }
         }
 
         // keep the active preset across reloads as long as it still exists
@@ -244,6 +324,36 @@ namespace vkPost
     }
 
     const std::string* Config::findOption(const std::string& option) const
+    {
+        if (const std::string* value = findOverride(option))
+        {
+            return value;
+        }
+        return findConfiguredOption(option);
+    }
+
+    const std::string* Config::findOverride(const std::string& key) const
+    {
+        auto found = overrides.find(key);
+        return found == overrides.end() ? nullptr : &found->second;
+    }
+
+    void Config::setOverride(const std::string& key, const std::string& value)
+    {
+        overrides[key] = value;
+    }
+
+    bool Config::removeOverride(const std::string& key)
+    {
+        return overrides.erase(key) > 0;
+    }
+
+    void Config::clearOverrides()
+    {
+        overrides.clear();
+    }
+
+    const std::string* Config::findConfiguredOption(const std::string& option) const
     {
         if (!activePreset.empty())
         {
@@ -527,5 +637,192 @@ namespace vkPost
         if (!builtin || (config && config->hasOption(effectName)))
             return "";
         return name;
+    }
+
+    std::string setConfigOptionsInText(const std::string& text, const std::string& section, const std::vector<std::pair<std::string, std::string>>& values)
+    {
+        std::vector<std::string> lines;
+        {
+            std::stringstream stream(text);
+            std::string       line;
+            while (std::getline(stream, line))
+                lines.push_back(line);
+        }
+        const bool crlf = !lines.empty() && !lines[0].empty() && lines[0].back() == '\r';
+
+        // where each section is: its lines from begin to end (the header is before begin)
+        struct Range
+        {
+            size_t begin = 0, end = 0;
+            bool   found = false;
+        };
+        Range       range;
+        std::string current;
+        range.found = section.empty();
+        for (size_t i = 0; i <= lines.size(); i++)
+        {
+            const std::optional<std::string> header = i < lines.size() ? sectionOfLine(lines[i]) : std::optional<std::string>(std::string("\x01"));
+            if (!header)
+                continue;
+            if (current == section && (section.empty() || range.found))
+            {
+                range.end = i;
+                break;
+            }
+            current = *header;
+            if (current == section)
+            {
+                range.found = true;
+                range.begin = i + 1;
+            }
+        }
+
+        std::vector<bool> done(values.size(), false);
+        auto              lineFor = [&](size_t v, const std::string& comment) {
+            std::string line = values[v].first + " = " + quotedValue(values[v].second);
+            if (!comment.empty())
+                line += "  " + comment;
+            return crlf ? line + "\r" : line;
+        };
+        if (range.found)
+        {
+            // options that are there
+            for (size_t i = range.begin; i < range.end; i++)
+            {
+                const ConfigLine parsed = parseConfigLine(lines[i]);
+                for (size_t v = 0; v < values.size(); v++)
+                {
+                    if (!parsed.key.empty() && parsed.key == values[v].first)
+                    {
+                        std::string comment = parsed.comment == std::string::npos ? std::string() : lines[i].substr(parsed.comment);
+                        if (!comment.empty() && comment.back() == '\r')
+                            comment.pop_back();
+                        lines[i] = lineFor(v, comment);
+                        done[v]  = true;
+                    }
+                }
+            }
+            // options that are only there commented out: the first such line
+            for (size_t i = range.begin; i < range.end; i++)
+            {
+                const size_t first = lines[i].find_first_not_of(" \t");
+                if (first == std::string::npos || lines[i][first] != '#')
+                    continue;
+                const ConfigLine parsed = parseConfigLine(lines[i].substr(first + 1));
+                for (size_t v = 0; v < values.size(); v++)
+                {
+                    if (!done[v] && !parsed.key.empty() && parsed.key == values[v].first && parsed.key.find(' ') == std::string::npos)
+                    {
+                        lines[i] = lineFor(v, "");
+                        done[v]  = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // the rest at the end of the section, after its last line that isn't empty
+        std::vector<std::string> added;
+        for (size_t v = 0; v < values.size(); v++)
+            if (!done[v])
+                added.push_back(lineFor(v, ""));
+        if (!added.empty())
+        {
+            if (!range.found)
+            {
+                if (!lines.empty() && !lines.back().empty() && lines.back() != "\r")
+                    lines.push_back(crlf ? "\r" : "");
+                lines.push_back("[" + section + "]" + (crlf ? "\r" : ""));
+                lines.insert(lines.end(), added.begin(), added.end());
+            }
+            else
+            {
+                size_t at = range.end;
+                while (at > range.begin && (lines[at - 1].empty() || lines[at - 1] == "\r"))
+                    at--;
+                lines.insert(lines.begin() + at, added.begin(), added.end());
+            }
+        }
+
+        std::string result;
+        for (const auto& line : lines)
+            result += line + "\n";
+        return result;
+    }
+
+    Config::SaveResult Config::saveOptions(const std::vector<std::pair<std::string, std::string>>& values)
+    {
+        SaveResult result;
+        result.section = activePreset;
+        for (const auto& [key, value] : values)
+        {
+            if (std::find(envKeys.begin(), envKeys.end(), key) != envKeys.end())
+                result.shadowed.push_back(key);
+        }
+
+        auto writable = [](const std::string& path) {
+            if (path.empty() || access(path.c_str(), W_OK) != 0)
+                return false;
+            const size_t slash = path.rfind('/');
+            const std::string dir = slash == std::string::npos ? "." : slash == 0 ? "/" : path.substr(0, slash);
+            return access(dir.c_str(), W_OK) == 0; // it's replaced by a renamed copy
+        };
+        const std::string inUse = !appConfigFilePath.empty() ? appConfigFilePath : configFilePath;
+        std::string       text;
+        if (!inUse.empty())
+        {
+            std::ifstream     file(inUse, std::ios::binary);
+            std::stringstream content;
+            content << file.rdbuf();
+            text = content.str();
+            if (text.rfind("\xEF\xBB\xBF", 0) == 0)
+                text = text.substr(3);
+        }
+        std::string target = inUse;
+        if (!writable(inUse))
+        {
+            const std::string xdgConfig = getXdgDirectory("XDG_CONFIG_HOME", ".config");
+            if (xdgConfig.empty())
+            {
+                result.error = inUse.empty() ? "there is no config file and no home folder" : "can't write " + inUse;
+                return result;
+            }
+            target = xdgConfig + "/vkPost/vkPost.conf";
+            if (std::filesystem::exists(target) && target != inUse)
+            {
+                // a config of the user that isn't used (one before it in the search order is): leave it alone
+                result.error = "can't write " + inUse + ", and " + target + " exists but isn't the config in use";
+                return result;
+            }
+            std::error_code ignored;
+            std::filesystem::create_directories(xdgConfig + "/vkPost", ignored);
+        }
+
+        const std::string newText   = setConfigOptionsInText(text, activePreset, values);
+        const std::string temporary = target + ".vkpost-new";
+        {
+            std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+            file << newText;
+            file.close();
+            if (!file)
+            {
+                std::remove(temporary.c_str());
+                result.error = "can't write " + target;
+                return result;
+            }
+        }
+        struct stat old = {};
+        if (stat(target.c_str(), &old) == 0)
+            chmod(temporary.c_str(), old.st_mode & 07777);
+        if (std::rename(temporary.c_str(), target.c_str()) != 0)
+        {
+            std::remove(temporary.c_str());
+            result.error = "can't replace " + target;
+            return result;
+        }
+        result.saved = true;
+        result.path  = target;
+        Logger::info("saved " + std::to_string(values.size()) + " settings to " + target + (activePreset.empty() ? "" : " [" + activePreset + "]"));
+        return result;
     }
 } // namespace vkPost

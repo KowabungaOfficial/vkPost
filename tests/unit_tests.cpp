@@ -12,6 +12,7 @@
 #include "remote_control.hpp"
 #include "reshade_preset.hpp"
 #include "runtime_control.hpp"
+#include "settings.hpp"
 #include "reshade/effect_codegen.hpp"
 #include "reshade/effect_parser.hpp"
 #include "reshade/effect_preprocessor.hpp"
@@ -116,6 +117,189 @@ namespace
             std::ofstream(dir / relative, std::ios::binary) << content;
         }
     };
+
+    std::string readFile(const fs::path& path)
+    {
+        std::ifstream     file(path, std::ios::binary);
+        std::stringstream content;
+        content << file.rdbuf();
+        return content.str();
+    }
+
+    void testConfigOverridesAndSaving()
+    {
+        // the text of a config with options set: existing ones keep their comments, commented-out ones are uncommented,
+        // others go to the end of their section, before the next one
+        const std::string text = "# vkPost config\n"
+                                 "effects = cas\n"
+                                 "casSharpness = 0.4 # how sharp\n"
+                                 "#lutDither = on\n"
+                                 "\n"
+                                 "[sharp]\n"
+                                 "casSharpness = 1.0\n"
+                                 "\n"
+                                 "[soft]\n"
+                                 "casSharpness = 0.1\n";
+        CHECK(setConfigOptionsInText(text, "", {{"casSharpness", "0.6"}, {"lutDither", "off"}, {"grainSize", "2"}})
+              == "# vkPost config\n"
+                 "effects = cas\n"
+                 "casSharpness = 0.6  # how sharp\n"
+                 "lutDither = off\n"
+                 "grainSize = 2\n"
+                 "\n"
+                 "[sharp]\n"
+                 "casSharpness = 1.0\n"
+                 "\n"
+                 "[soft]\n"
+                 "casSharpness = 0.1\n");
+        CHECK(setConfigOptionsInText(text, "sharp", {{"casSharpness", "1.5"}, {"Vibrance.Vibrance", "0.3"}})
+              == "# vkPost config\n"
+                 "effects = cas\n"
+                 "casSharpness = 0.4 # how sharp\n"
+                 "#lutDither = on\n"
+                 "\n"
+                 "[sharp]\n"
+                 "casSharpness = 1.5\n"
+                 "Vibrance.Vibrance = 0.3\n"
+                 "\n"
+                 "[soft]\n"
+                 "casSharpness = 0.1\n");
+        // a new section at the end, values with spaces in quotes, Windows line endings stay
+        CHECK(setConfigOptionsInText("effects = cas\r\n", "new", {{"lutFile", "/my luts/a.cube"}})
+              == "effects = cas\r\n\r\n[new]\r\nlutFile = \"/my luts/a.cube\"\r\n");
+        CHECK(setConfigOptionsInText("", "", {{"casSharpness", "0.5"}}) == "casSharpness = 0.5\n");
+
+        Sandbox sandbox;
+        sandbox.write("config/vkPost/vkPost.conf", text);
+        setenv("VKPOST_CONFIG", "grainSize=3", 1);
+        Config config;
+        // overrides win over the files, VKPOST_CONFIG and the presets, and stay through reloads and preset switches
+        config.setOverride("casSharpness", "0.9");
+        config.setOverride("grainSize", "1.5");
+        CHECK(config.getOption<float>("casSharpness") == 0.9f);
+        CHECK(config.setActivePreset("sharp"));
+        CHECK(config.getOption<float>("casSharpness") == 0.9f);
+        CHECK(*config.findConfiguredOption("casSharpness") == "1.0");
+        config.reload();
+        CHECK(config.getOption<float>("grainSize") == 1.5f);
+        CHECK(config.removeOverride("casSharpness") && !config.removeOverride("casSharpness"));
+        CHECK(config.getOption<float>("casSharpness") == 1.0f);
+
+        // saved into the active preset's section of the file in use; VKPOST_CONFIG still wins for its options
+        const Config::SaveResult saved = config.saveOptions({{"casSharpness", "1.2"}, {"grainSize", "2"}});
+        CHECK(saved.saved && saved.section == "sharp" && saved.path == (sandbox.dir / "config/vkPost/vkPost.conf").string());
+        CHECK(saved.shadowed == std::vector<std::string>{"grainSize"});
+        const std::string written = readFile(sandbox.dir / "config/vkPost/vkPost.conf");
+        CHECK(written.find("[sharp]\ncasSharpness = 1.2\ngrainSize = 2\n") != std::string::npos);
+        CHECK(written.find("# vkPost config\neffects = cas\ncasSharpness = 0.4 # how sharp\n") == 0);
+        CHECK(config.fileChanged());
+        config.reload();
+        CHECK(config.getOption<float>("casSharpness") == 1.2f);
+        unsetenv("VKPOST_CONFIG");
+
+        // a config file that can't be written is copied to the user's config with the changes (root can write anything)
+        if (geteuid() == 0)
+            return;
+        Sandbox other;
+        other.write("system/vkPost.conf", "effects = cas\ncasSharpness = 0.4\n");
+        fs::permissions(other.dir / "system", fs::perms::owner_read | fs::perms::owner_exec);
+        setenv("VKPOST_CONFIG_FILE", (other.dir / "system/vkPost.conf").c_str(), 1);
+        Config systemConfig;
+        const Config::SaveResult copied = systemConfig.saveOptions({{"casSharpness", "0.7"}});
+        fs::permissions(other.dir / "system", fs::perms::owner_all);
+        unsetenv("VKPOST_CONFIG_FILE");
+        CHECK(copied.saved && copied.path == (other.dir / "config/vkPost/vkPost.conf").string());
+        CHECK(readFile(other.dir / "config/vkPost/vkPost.conf") == "effects = cas\ncasSharpness = 0.7\n");
+        CHECK(readFile(other.dir / "system/vkPost.conf") == "effects = cas\ncasSharpness = 0.4\n");
+    }
+
+    void testSettings()
+    {
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf", "effects = cas:smaa:lut\ncasSharpness = 0.7\nsmaaEdgeDetection = color\nlutDither = off\n");
+        Config config;
+
+        // the built-in effects' settings with their values from the config
+        auto cas = builtinSettings(&config, "cas", "cas");
+        CHECK(!cas.empty() && cas[0].key == "casSharpness" && cas[0].values[0] == 0.7 && cas[0].configValue() == "0.7");
+        CHECK(!cas[0].isDefault());
+        auto smaa = builtinSettings(&config, "smaa", "smaa");
+        CHECK(smaa[0].key == "smaaEdgeDetection" && smaa[0].type == Setting::Type::Choice && smaa[0].shownValue(0) == "color");
+        smaa[0].nudge(0, 1, false);
+        CHECK(smaa[0].configValue() == "depth");
+        smaa[0].nudge(0, 1, false); // round and round
+        CHECK(smaa[0].configValue() == "luma");
+        auto lut = builtinSettings(&config, "lut", "lut");
+        auto dither = std::find_if(lut.begin(), lut.end(), [](const Setting& s) { return s.key == "lutDither"; });
+        CHECK(dither != lut.end() && dither->configValue() == "off");
+
+        // steps on the grid of the step, within the range; Shift is ten steps
+        Setting sharpness = cas[0];
+        sharpness.nudge(0, 1, false);
+        CHECK(sharpness.configValue() == "0.75");
+        sharpness.nudge(0, 1, true);
+        CHECK(sharpness.configValue() == "1.25");
+        for (int i = 0; i < 100; i++)
+            sharpness.nudge(0, 1, true);
+        CHECK(sharpness.values[0] == sharpness.max);
+
+        // values as the config writes them
+        Setting vector;
+        vector.type       = Setting::Type::Float;
+        vector.components = 3;
+        vector.values     = {0, 0, 0};
+        CHECK(vector.parse("0.5, 1,2") && vector.configValue() == "0.5,1,2");
+        CHECK(!vector.parse("0.5,1") && !vector.parse("a,b,c"));
+        Setting flag;
+        flag.type   = Setting::Type::Bool;
+        flag.values = {0};
+        CHECK(flag.parse("yes") && flag.configValue() == "on" && !flag.parse("maybe"));
+
+        // the menu: the selected row is marked, changed settings have a *, a long list shows a window around the selection
+        const std::string menu = settingsMenuText(cas, 1, "vkPost settings", {"casDenoise"}, "saved");
+        CHECK(menu.find("> casDenoise") != std::string::npos && menu.find("0.00 *") != std::string::npos);
+        CHECK(menu.find("\nsaved") != std::string::npos);
+        std::vector<Setting> many;
+        for (int i = 0; i < 40; i++)
+        {
+            Setting s  = cas[0];
+            s.label    = "setting" + std::to_string(i);
+            s.key      = s.label;
+            many.push_back(s);
+        }
+        const std::string window = settingsMenuText(many, 30, "t", {}, "");
+        CHECK(window.find("> setting30") != std::string::npos && window.find("setting5 ") == std::string::npos && window.find("...") != std::string::npos);
+
+        // the settings file: a line per setting
+        CHECK(settingsText(smaa).find("smaa\tsmaaEdgeDetection\tchoice\t1\tluma\t") == 0);
+
+        // commands: set (a known setting checks its value), unset, reset, save into the config file
+        RuntimeControl control;
+        control.applyConfig(&config);
+        std::vector<Setting> all = cas;
+        all.insert(all.end(), smaa.begin(), smaa.end());
+        control.setSettings(all);
+        bool reload = false, preset = false;
+        control.runCommand("set casSharpness=1.1 lutFile=\"/my luts/a.cube\" casDenoise=nonsense", reload, preset, &config);
+        CHECK(config.getOption<float>("casSharpness") == 1.1f && config.getOption<std::string>("lutFile") == "/my luts/a.cube");
+        CHECK(config.findOverride("casDenoise") == nullptr);
+        bool                     all_ = false;
+        std::vector<std::string> names = control.takeRebuild(all_);
+        CHECK(all_ && names == std::vector<std::string>{"cas"}); // lutFile isn't a setting: everything is built again
+        control.runCommand("unset lutFile", reload, preset, &config);
+        CHECK(config.findOverride("lutFile") == nullptr);
+        CHECK(control.stateText(&config).find("\nchanged=casSharpness\n") != std::string::npos);
+        control.runCommand("save", reload, preset, &config);
+        CHECK(config.getOverrides().empty());
+        CHECK(readFile(sandbox.dir / "vkPost.conf") == "effects = cas:smaa:lut\ncasSharpness = 1.1\nsmaaEdgeDetection = color\nlutDither = off\n");
+        control.runCommand("set casSharpness=0.2", reload, preset, &config);
+        control.runCommand("reset", reload, preset, &config);
+        CHECK(config.getOverrides().empty() && !reload);
+        control.runCommand("menu on", reload, preset, &config);
+        CHECK(control.menuOpen);
+        control.runCommand("menu", reload, preset, &config);
+        CHECK(!control.menuOpen);
+    }
 
     void testConfigParsing()
     {
@@ -1025,6 +1209,63 @@ namespace
         CHECK(static_cast<int32_t>(value("i", 0)) == INT32_MIN && value("i", 1) == 3);
     }
 
+    void testReshadeSettings()
+    {
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf", "effects = Look\nLook = look.fx\nStrength = 0.9\nLook.Mode = 2\nShared = 0.25\n");
+        sandbox.write("look.fx", "// the file is only looked for, the module below is compiled from the same source\n");
+        Config config;
+        const auto module = compileReshade(R"(
+            uniform float Strength < ui_type = "slider"; ui_min = 0.0; ui_max = 2.0; ui_step = 0.1; ui_label = "Effect strength";
+                                     ui_tooltip = "How much of the look"; > = 0.5;
+            uniform int Mode < ui_type = "combo"; ui_items = "Off\0Soft\0Strong\0"; > = 1;
+            uniform float3 Tint < ui_type = "color"; > = float3(1.0, 0.5, 0.25);
+            uniform bool Enabled = true;
+            uniform float Hidden < hidden = true; > = 3.0;
+            uniform float Shared = 0.5;
+            uniform float Timer < source = "timer"; >;
+            void VS(uint id : SV_VertexID, out float4 p : SV_Position) { p = 0.0; }
+            float4 PS(float4 p : SV_Position) : SV_Target { return Strength + Mode + Tint.x + Enabled + Hidden + Shared + Timer; }
+            technique T { pass { VertexShader = VS; PixelShader = PS; } }
+        )");
+        const std::vector<Setting> settings = reshadeSettings(module, &config, "Look");
+        auto find = [&](const std::string& key) -> const Setting* {
+            auto it = std::find_if(settings.begin(), settings.end(), [&](const Setting& s) { return s.key == key; });
+            return it == settings.end() ? nullptr : &*it;
+        };
+        const Setting* strength = find("Look.Strength");
+        CHECK(strength && strength->label == "Effect strength" && strength->tooltip == "How much of the look" && strength->min == 0.0
+              && strength->max == 2.0 && std::fabs(strength->step - 0.1) < 1e-6);
+        CHECK(strength && std::fabs(strength->values[0] - 0.9) < 1e-6 && std::fabs(strength->defaults[0] - 0.5) < 1e-6); // "Strength" of the config
+        const Setting* mode = find("Look.Mode");
+        const std::vector<std::string> modes = {"Off", "Soft", "Strong"};
+        CHECK(mode && mode->type == Setting::Type::Choice && mode->choices == modes && mode->shownValue(0) == "Strong");
+        const Setting* tint = find("Look.Tint");
+        CHECK(tint && tint->components == 3 && tint->configValue() == "1,0.5,0.25");
+        const Setting* enabled = find("Look.Enabled");
+        CHECK(enabled && enabled->type == Setting::Type::Bool && enabled->configValue() == "on");
+        CHECK(!find("Look.Hidden") && !find("Look.Timer"));
+
+        // "<effect>.<uniform>" wins over "<uniform>"; a runtime override of "<uniform>" too
+        config.setOverride("Look.Strength", "1.7");
+        config.setOverride("Shared", "0.75");
+        const auto again = reshadeSettings(module, &config, "Look");
+        auto       value = [&](const std::string& key) {
+            auto it = std::find_if(again.begin(), again.end(), [&](const Setting& s) { return s.key == key; });
+            return it == again.end() ? -1.0 : it->values[0];
+        };
+        CHECK(std::fabs(value("Look.Strength") - 1.7) < 1e-6 && std::fabs(value("Look.Shared") - 0.75) < 1e-6);
+        // the values the shader is built with are the same
+        bool found = false;
+        for (const auto& [id, bits] : reshadeSpecConstants(module, &config, "Look"))
+        {
+            float f;
+            std::memcpy(&f, &bits, sizeof(f));
+            found = found || std::fabs(f - 1.7f) < 1e-6f;
+        }
+        CHECK(found);
+    }
+
     void testReshadeWindowsIncludes()
     {
         Sandbox sandbox;
@@ -1228,6 +1469,8 @@ namespace
 int main()
 {
     testConfigParsing();
+    testConfigOverridesAndSaving();
+    testSettings();
     testEnvOverrides();
     testBuiltinEffectNames();
     testFloatParsingIgnoresLocale();
@@ -1251,6 +1494,7 @@ int main()
     testDiskCache();
     testReshadeTechniques();
     testReshadeConstantCasts();
+    testReshadeSettings();
     testTimings();
     testReshadeWindowsIncludes();
     testReshadePreprocessorEdges();

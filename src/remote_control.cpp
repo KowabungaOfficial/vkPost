@@ -238,4 +238,18 @@ namespace vkPost
         if (std::rename(temporary.c_str(), (m_folder + "/state").c_str()) == 0)
             m_lastState = state;
     }
+
+    bool RemoteControl::publishFile(const std::string& name, const std::string& content)
+    {
+        if (m_folder.empty())
+            return false;
+        const std::string temporary = m_folder + "/." + name;
+        {
+            std::ofstream file(temporary, std::ios::trunc);
+            file << content;
+            if (!file)
+                return false;
+        }
+        return std::rename(temporary.c_str(), (m_folder + "/" + name).c_str()) == 0;
+    }
 } // namespace vkPost

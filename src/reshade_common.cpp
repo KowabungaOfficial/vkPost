@@ -1,6 +1,7 @@
 #include "reshade_common.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <map>
 #include <cctype>
@@ -576,6 +577,146 @@ namespace vkPost
         }
     }
 
+    std::string reshadeUniformSetting(Config* config, const ReshadeEffectSource& source, const std::string& effectName, const std::string& uniform)
+    {
+        if (config->hasOption(effectName + "." + uniform))
+            return config->getOption<std::string>(effectName + "." + uniform);
+        if (const std::string* value = config->findOverride(uniform))
+            return *value;
+        if (const std::string* value = source.preset ? source.preset->setting(source.presetFile, uniform) : nullptr)
+            return *value;
+        return config->getOption<std::string>(uniform);
+    }
+
+    std::vector<Setting> reshadeSettings(const reshadefx::effect::effect_module& module, Config* config, const std::string& effectName)
+    {
+        const ReshadeEffectSource source = resolveReshadeEffect(config, effectName);
+        using Annotation = std::decay_t<decltype(module.spec_constants[0].annotations[0])>;
+        auto annotation  = [](const auto& opt, const char* name) -> const Annotation* {
+            auto found = std::find_if(opt.annotations.begin(), opt.annotations.end(), [&](const auto& a) { return a.name == name; });
+            return found == opt.annotations.end() ? nullptr : &*found;
+        };
+        // an annotation's number, whatever its type
+        auto numberOf = [](const Annotation& a, int component = 0) -> double {
+            switch (a.type.base)
+            {
+                case reshadefx::type::t_int: return a.value.as_int[component];
+                case reshadefx::type::t_uint: return a.value.as_uint[component];
+                case reshadefx::type::t_bool: return a.value.as_uint[component] != 0 ? 1.0 : 0.0;
+                case reshadefx::type::t_float: return a.value.as_float[component];
+                default: return 0.0;
+            }
+        };
+
+        std::vector<Setting> settings;
+        for (const auto& opt : module.spec_constants)
+        {
+            const auto* hidden = annotation(opt, "hidden");
+            if (opt.name.empty() || (hidden && numberOf(*hidden) != 0.0))
+                continue;
+            const uint32_t components = opt.type.components();
+            if (components < 1 || components > 4 || opt.type.rows > 4)
+                continue;
+
+            Setting setting;
+            setting.effect     = effectName;
+            setting.key        = effectName + "." + opt.name;
+            setting.components = static_cast<int>(components);
+            const auto* label   = annotation(opt, "ui_label");
+            const auto* tooltip = annotation(opt, "ui_tooltip");
+            const auto* uiType  = annotation(opt, "ui_type");
+            const auto* items   = annotation(opt, "ui_items");
+            setting.label   = label && !label->value.string_data.empty() ? label->value.string_data : opt.name;
+            setting.tooltip = tooltip ? tooltip->value.string_data : "";
+            switch (opt.type.base)
+            {
+                case reshadefx::type::t_bool: setting.type = Setting::Type::Bool; break;
+                case reshadefx::type::t_int:
+                case reshadefx::type::t_uint: setting.type = Setting::Type::Int; break;
+                case reshadefx::type::t_float: setting.type = Setting::Type::Float; break;
+                default: continue;
+            }
+            const std::string kind = uiType ? uiType->value.string_data : "";
+            if (setting.type == Setting::Type::Int && items && (kind == "combo" || kind == "radio" || kind == "list" || kind.empty()))
+            {
+                // ui_items = "first\0second\0"
+                std::string item;
+                for (char c : items->value.string_data)
+                {
+                    if (c == '\0')
+                    {
+                        setting.choices.push_back(item);
+                        item.clear();
+                    }
+                    else
+                    {
+                        item += c;
+                    }
+                }
+                if (!item.empty())
+                    setting.choices.push_back(item);
+                if (!setting.choices.empty() && components == 1)
+                    setting.type = Setting::Type::Choice;
+            }
+
+            for (uint32_t c = 0; c < components; c++)
+            {
+                double value = 0.0;
+                if (opt.has_initializer_value)
+                {
+                    switch (opt.type.base)
+                    {
+                        case reshadefx::type::t_bool: value = opt.initializer_value.as_uint[c] != 0 ? 1.0 : 0.0; break;
+                        case reshadefx::type::t_int: value = opt.initializer_value.as_int[c]; break;
+                        case reshadefx::type::t_uint: value = opt.initializer_value.as_uint[c]; break;
+                        default: value = opt.initializer_value.as_float[c]; break;
+                    }
+                }
+                setting.defaults.push_back(value);
+            }
+            setting.values = setting.defaults;
+
+            const auto* uiMin  = annotation(opt, "ui_min");
+            const auto* uiMax  = annotation(opt, "ui_max");
+            const auto* uiStep = annotation(opt, "ui_step");
+            const double first = setting.defaults.empty() ? 0.0 : *std::min_element(setting.defaults.begin(), setting.defaults.end());
+            const double last  = setting.defaults.empty() ? 0.0 : *std::max_element(setting.defaults.begin(), setting.defaults.end());
+            if (setting.type == Setting::Type::Choice)
+            {
+                setting.min = 0;
+                setting.max = static_cast<double>(setting.choices.size()) - 1;
+                setting.step = 1;
+            }
+            else if (setting.type == Setting::Type::Bool)
+            {
+                setting.min = 0, setting.max = 1, setting.step = 1;
+            }
+            else
+            {
+                // without limits: around the default, as wide as ReShade's drag would go in a few moves
+                setting.min  = uiMin ? numberOf(*uiMin) : std::min(0.0, first < 0 ? first * 2.0 : 0.0);
+                setting.max  = uiMax ? numberOf(*uiMax) : std::max({1.0, last * 2.0, last + 1.0});
+                if (setting.max < setting.min)
+                    std::swap(setting.min, setting.max);
+                setting.step = uiStep && numberOf(*uiStep) > 0.0 ? numberOf(*uiStep)
+                                                                  : setting.type == Setting::Type::Int ? 1.0 : std::max(0.001, (setting.max - setting.min) / 100.0);
+                if (setting.type == Setting::Type::Int)
+                    setting.step = std::max(1.0, std::round(setting.step));
+            }
+
+            const std::string value = reshadeUniformSetting(config, source, effectName, opt.name);
+            if (!value.empty())
+            {
+                Setting parsed = setting;
+                // the config writes bools as on/off and vectors comma separated, like the shader's own values
+                if (parsed.parse(value))
+                    setting.values = parsed.values;
+            }
+            settings.push_back(std::move(setting));
+        }
+        return settings;
+    }
+
     std::vector<std::pair<uint32_t, uint32_t>> reshadeSpecConstants(const reshadefx::effect::effect_module& module, Config* config, const std::string& effectName)
     {
         const ReshadeEffectSource                  source = resolveReshadeEffect(config, effectName);
@@ -584,12 +725,7 @@ namespace vkPost
         for (auto& opt : module.spec_constants)
         {
             // the preset's value for this effect file, else the config's
-            std::string setting;
-            if (!opt.name.empty())
-            {
-                const std::string* presetValue = source.preset ? source.preset->setting(source.presetFile, opt.name) : nullptr;
-                setting                        = presetValue ? *presetValue : config->getOption<std::string>(opt.name);
-            }
+            const std::string setting = opt.name.empty() ? std::string() : reshadeUniformSetting(config, source, effectName, opt.name);
             const uint32_t components = opt.type.components();
             for (uint32_t component = 0; component < components; component++, specId++)
             {

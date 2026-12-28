@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "gl_api.hpp"
+#include "../settings.hpp"
 
 namespace vkPost
 {
@@ -89,6 +90,9 @@ namespace vkPost::gl
 
         // the number of image units the effect binds (compute shaders), whose bindings the runtime restores
         virtual int imageUnits() const { return 0; }
+
+        // the settings of a ReShade or RetroArch shader, for the settings menu (built-in effects' come from the config)
+        virtual const std::vector<Setting>* settings() const { return nullptr; }
     };
 
     // sRGB encoding of writes into sRGB images: switched on desktop OpenGL, always on in OpenGL ES (and kept on there)

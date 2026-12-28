@@ -104,6 +104,29 @@ def tests():
         check(not os.path.exists(gone), "the folder of a game that is gone is removed")
         os.close(gone_lock)
 
+        # the settings file of a game: a line per setting, the changed ones from the state; broken lines are skipped
+        with open(os.path.join(game, "settings"), "w") as file:
+            file.write("cas\tcasSharpness\tfloat\t1\t0.6\t0\t3\t0.05\tcasSharpness\t\t\n"
+                       "smaa\tsmaaEdgeDetection\tchoice\t1\tluma\t0\t2\t1\tsmaaEdgeDetection\tluma|color|depth\t\n"
+                       "Look\tLook.Tint\tfloat\t3\t1,0.5,0.25\t0\t1\t0.01\tTint\t\t\n"
+                       "Look\tLook.On\tbool\t1\ton\t0\t1\t1\tOn\t\t\n"
+                       "broken\tline\n"
+                       "x\ty\tfloat\t2\t1\t0\t1\t0.1\tmismatch\t\t\n")
+        with open(os.path.join(game, "state"), "a") as file:
+            file.write("changed=casSharpness\n")
+        info = {g["id"]: g for g in asyncio.run(plugin.status())}.get("100-vulkan-abcdef", {})
+        settings = {s["key"]: s for s in info.get("settings", [])}
+        check(set(settings) == {"casSharpness", "smaaEdgeDetection", "Look.Tint", "Look.On"}, "settings: %r" % sorted(settings))
+        check(settings.get("casSharpness", {}).get("values") == [0.6] and settings["casSharpness"]["changed"] is True
+              and settings["casSharpness"]["max"] == 3.0, "casSharpness: %r" % settings.get("casSharpness"))
+        check(settings.get("smaaEdgeDetection", {}).get("choices") == ["luma", "color", "depth"], "choices: %r" % settings.get("smaaEdgeDetection"))
+        check(settings.get("Look.Tint", {}).get("values") == [1.0, 0.5, 0.25] and settings["Look.Tint"]["components"] == 3, "vector")
+        check(info.get("changed") == ["casSharpness"], "changed: %r" % info.get("changed"))
+        for command in ("set casSharpness=0.7", "set Look.Tint=1,0.5,0", "set smaaEdgeDetection=color", "save", "reset"):
+            check(backend.valid_command(command), "%s is allowed" % command)
+        for command in ("set casSharpness", "set =1", "set a=b c", "set a=1;reload", "set a=1\nreload", "set a=$(rm -rf /)"):
+            check(not backend.valid_command(command), "%r is refused" % command)
+
         # commands: only known ones, to a game that runs; the game takes them and the backend waits for that
         check(asyncio.run(plugin.send("100-vulkan-abcdef", "rm -rf /")) is False, "unknown command refused")
         check(asyncio.run(plugin.send("100-vulkan-abcdef", "preset a\nreload")) is False, "line break refused")
