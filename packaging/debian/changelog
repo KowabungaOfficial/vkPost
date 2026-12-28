@@ -1,3 +1,11 @@
+vkpost (1.1.0-1) unstable; urgency=medium
+
+  * Auto HDR, temporal anti-aliasing, CMAA2, colorblind filters, NIS
+    sharpening, a frame rate limiter and effects for the whole desktop;
+    deband, RCAS and FXAA updated; see CHANGELOG.md.
+
+ -- Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com>  Mon, 28 Dec 2026 10:45:00 -0600
+
 vkpost (1.0.1-1) unstable; urgency=medium
 
   * Saving settings into configs with a preset in them twice, an empty []
