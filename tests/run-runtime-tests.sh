@@ -110,7 +110,8 @@ run_cube dls "effects=dls"
 run_cube fxaa "effects=fxaa"
 run_cube smaa-luma "effects=smaa;smaaEdgeDetection=luma"
 run_cube smaa-color "effects=smaa;smaaEdgeDetection=1"
-run_cube smaa-depth "effects=smaa;smaaEdgeDetection=depth;depthCapture=on"
+# vkcube's depth buffer is chosen though its render pass discards it (VK_ATTACHMENT_STORE_OP_DONT_CARE)
+VKPOST_LOG_LEVEL=info run_cube smaa-depth "effects=smaa;smaaEdgeDetection=depth;depthCapture=on" "depth buffer: [0-9]*x[0-9]* D16_UNORM"
 
 # frames vkPost presents between vkcube's (in images it acquires itself), with the validation layers
 VKPOST_LOG_LEVEL=info run_cube extra-bfi "effects=cas;bfi=on" "black frame insertion (2x"
@@ -625,6 +626,46 @@ FX
         fi
     else
         echo "SKIP  remote-control (no vkpost launcher, the OpenGL version isn't built)"
+    fi
+
+    echo "== frames in between and upscaling turned on and off while vkcube runs (it gets a new swapchain each time)"
+    if [ -f "$BUILD_DIR/src/vkpost" ]; then
+        log="$WORK/live-presentation.log"
+        printf 'effects = cas\n' >"$WORK/live.conf"
+        export XDG_CACHE_HOME="$WORK/cache-live"
+        VKPOST_LOG_LEVEL=info VKPOST_CONFIG_FILE="$WORK/live.conf" timeout 120 vkcube --width 200 --height 160 >"$log" 2>&1 &
+        CUBE_PID=$!
+        sleep 4
+        problems=""
+        # live_step <vkpost set arguments> <log line to wait for>
+        live_step() {
+            local settings="$1" expected="$2" count
+            count="$(grep -c "$expected" "$log")"
+            sh "$BUILD_DIR/src/vkpost" set $settings >>"$WORK/live-cli.log" 2>&1 || problems+="set $settings failed; "
+            for _ in $(seq 150); do
+                [ "$(grep -c "$expected" "$log")" -gt "$count" ] && return 0
+                sleep 0.1
+            done
+            problems+="after set $settings no '$expected'; "
+        }
+        live_step "frameGeneration=on" "frame generation (2x the game's frames)"
+        live_step "frameGeneration=off crtBeam=on crtBeamFrames=3" "the CRT beam simulator (3x the game's frames)"
+        live_step "crtBeam=off bfi=on" "black frame insertion (2x the game's frames)"
+        live_step "bfi=off upscale=fsr renderScale=0.5" "upscale: the game renders at 100x80, upscaled to 200x160"
+        live_step "frameGeneration=on" "frame generation (2x the game's frames)"
+        live_step "frameGeneration=off" "frame generation off"
+        live_step "renderScale=0.75" "upscale: the game renders at 150x120, upscaled to 200x160"
+        live_step "upscale=off" "upscale off"
+        kill "$CUBE_PID" 2>/dev/null
+        wait "$CUBE_PID" 2>/dev/null
+        unset XDG_CACHE_HOME
+        if [ -n "$problems" ]; then
+            echo "FAIL  live-presentation: $problems"
+            FAILED=$((FAILED + 1))
+            FAILED_NAMES+=("live-presentation")
+        else
+            check_log live-presentation 0 "$log"
+        fi
     fi
 
     echo "== ReShade presets and techniques"

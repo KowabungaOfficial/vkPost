@@ -4,7 +4,7 @@
 # architectures of one package, like openSUSE's own -32bit packages.
 # packaging/build-rpm.sh builds both in a Fedora container and sets Version from meson.build.
 Name:           vkpost%{?name_suffix}
-Version:        1.1.0
+Version:        1.2.0
 Release:        1%{?dist}
 Summary:        Vulkan post processing layer for games, the continuation of vkBasalt%{?name_suffix: (32-bit)}
 License:        Zlib AND BSD-3-Clause AND (MIT OR Unlicense) AND LicenseRef-Fedora-Public-Domain AND MIT
@@ -66,6 +66,11 @@ rm %{buildroot}%{_bindir}/vkpost
 %config(noreplace) %{_sysconfdir}/vkPost.conf
 
 %changelog
+* Mon Dec 28 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 1.2.0-1
+- Upscaling (FSR 1, NIS, sharp bilinear, integer), frame generation, black frame insertion, a CRT beam simulator, HDR
+  tone mapping, HDR screenshots, a low latency mode, controller buttons, shader hot reload, effects added in the
+  settings menu and the scene's depth buffer; see CHANGELOG.md
+
 * Mon Dec 28 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 1.1.0-1
 - Auto HDR, temporal anti-aliasing, CMAA2, colorblind filters, NIS sharpening, a frame rate limiter and effects for
   the whole desktop; deband, RCAS and FXAA updated; see CHANGELOG.md

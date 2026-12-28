@@ -73,7 +73,7 @@ namespace vkPost
             VkFormat      format = VK_FORMAT_UNDEFINED;
             VkExtent2D    extent = {0, 0};
             VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED; // the layout the game left it in
-            uint64_t      uses   = 0;                         // render passes that stored it since the last choice
+            uint64_t      uses   = 0;                         // render passes that used it since the last choice
         };
 
         // whether an image like this can be a depth buffer the effects read (it then needs SAMPLED usage); the format must
@@ -124,8 +124,9 @@ namespace vkPost
         {
             VkFormat      format;
             VkExtent2D    extent;
-            VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
-            uint64_t      uses   = 0;
+            VkImageLayout layout     = VK_IMAGE_LAYOUT_UNDEFINED;
+            uint64_t      uses       = 0;
+            uint64_t      storedUses = 0; // of them the ones that stored its depth (not VK_ATTACHMENT_STORE_OP_DONT_CARE)
         };
         struct RenderPass
         {
@@ -141,7 +142,7 @@ namespace vkPost
         struct CommandState
         {
             std::vector<std::pair<VkImage, VkImageLayout>> layouts; // the last layout of each image
-            std::vector<VkImage>                           uses;
+            std::vector<std::pair<VkImage, bool>>          uses;    // and whether the depth was stored
         };
 
         mutable std::mutex                                mutex;
@@ -160,9 +161,15 @@ namespace vkPost
 
         // with the lock: the state of a command buffer (nullptr if there are too many to follow)
         CommandState* stateOf(VkCommandBuffer commandBuffer);
-        // a use of the image (if stored) and the layout it leaves it in (UNDEFINED: keeps the layout it had)
-        void        use(VkCommandBuffer commandBuffer, VkImage image, VkImageLayout layout, bool stored);
-        static void record(CommandState& state, VkImage image, VkImageLayout layout, bool stored);
+        // a use of the image (Use::None for a barrier) and the layout it leaves it in (UNDEFINED: keeps the layout it had)
+        enum class Use
+        {
+            None,
+            Discarded, // a render pass that doesn't store the depth
+            Stored,
+        };
+        void        use(VkCommandBuffer commandBuffer, VkImage image, VkImageLayout layout, Use kind);
+        static void record(CommandState& state, VkImage image, VkImageLayout layout, Use kind);
         template<typename Map>
         void rebuild(HandleSet& set, const Map& map);
     };

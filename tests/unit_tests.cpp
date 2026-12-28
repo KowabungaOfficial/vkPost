@@ -1958,7 +1958,48 @@ namespace
             dynamicTracker.beginRendering(a, rendering);
             dynamicTracker.submitted(&a, 1);
             choice = dynamicTracker.choose({320, 240});
-            CHECK(choice.image == scene && choice.uses == 1 && choice.layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+            // the discarded one is a use too (its depth is still there on most GPUs), the resumed one isn't
+            CHECK(choice.image == scene && choice.uses == 2 && choice.layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+        }
+
+        // a depth buffer whose depth is discarded (vkcube's) is taken when there is no other; one that is stored wins
+        {
+            DepthTracker discarded;
+            discarded.imageCreated(ui, info);
+            discarded.imageCreated(scene, info);
+            discarded.viewCreated(uiView, ui);
+            discarded.viewCreated(sceneView, scene);
+            VkRenderingAttachmentInfo depth = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+            depth.imageLayout               = attachment;
+            VkRenderingInfo rendering       = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+            rendering.pDepthAttachment      = &depth;
+            auto pass = [&](VkImageView v, VkAttachmentStoreOp store) {
+                depth.imageView = v;
+                depth.storeOp   = store;
+                discarded.beginRendering(a, rendering);
+            };
+            discarded.beginCommandBuffer(a);
+            pass(uiView, VK_ATTACHMENT_STORE_OP_DONT_CARE);
+            discarded.submitted(&a, 1);
+            CHECK(discarded.choose({320, 240}).image == ui);
+            DepthTracker both;
+            both.imageCreated(ui, info);
+            both.imageCreated(scene, info);
+            both.viewCreated(uiView, ui);
+            both.viewCreated(sceneView, scene);
+            discarded.beginCommandBuffer(a);
+            auto bothPass = [&](VkImageView v, VkAttachmentStoreOp store) {
+                depth.imageView = v;
+                depth.storeOp   = store;
+                both.beginRendering(a, rendering);
+            };
+            both.beginCommandBuffer(a);
+            for (int i = 0; i < 3; i++)
+                bothPass(uiView, VK_ATTACHMENT_STORE_OP_DONT_CARE);
+            bothPass(sceneView, VK_ATTACHMENT_STORE_OP_STORE);
+            both.submitted(&a, 1);
+            choice = both.choose({320, 240});
+            CHECK(choice.image == scene && choice.uses == 1);
         }
 
         // imageless framebuffers: the attachments come with the render pass

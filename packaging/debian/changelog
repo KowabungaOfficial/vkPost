@@ -1,3 +1,12 @@
+vkpost (1.2.0-1) unstable; urgency=medium
+
+  * Upscaling (FSR 1, NIS, sharp bilinear, integer), frame generation, black
+    frame insertion, a CRT beam simulator, HDR tone mapping, HDR screenshots,
+    a low latency mode, controller buttons, shader hot reload, effects added
+    in the settings menu and the scene's depth buffer; see CHANGELOG.md.
+
+ -- Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com>  Mon, 28 Dec 2026 16:30:00 -0600
+
 vkpost (1.1.0-1) unstable; urgency=medium
 
   * Auto HDR, temporal anti-aliasing, CMAA2, colorblind filters, NIS

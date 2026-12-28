@@ -123,14 +123,14 @@ The `vkpost` package installs the default config to `/etc/vkPost.conf`, with `re
 <!-- tests/check-readme-links.sh (in CI) checks that these links exist, or that a release being prepared will have them. -->
 64bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v1.1.0/vkPost-1.1.0-Arch-64bit.pkg.tar.zst
-sudo pacman -U vkPost-1.1.0-Arch-64bit.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v1.2.0/vkPost-1.2.0-Arch-64bit.pkg.tar.zst
+sudo pacman -U vkPost-1.2.0-Arch-64bit.pkg.tar.zst
 ```
 
 32bit Version:
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v1.1.0/vkPost-1.1.0-Arch-32bit.pkg.tar.zst
-sudo pacman -U vkPost-1.1.0-Arch-32bit.pkg.tar.zst
+wget https://github.com/KowabungaOfficial/vkPost/releases/download/v1.2.0/vkPost-1.2.0-Arch-32bit.pkg.tar.zst
+sudo pacman -U vkPost-1.2.0-Arch-32bit.pkg.tar.zst
 ```
 
 Like the AUR package, these install the default config to `/etc/vkPost.conf`.
@@ -208,7 +208,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 ```
 or check the signature with the [GitHub CLI](https://cli.github.com/):
 ```ini
-gh attestation verify vkPost-1.1.0-SteamDeck-Linux.tar.gz --repo KowabungaOfficial/vkPost
+gh attestation verify vkPost-1.2.0-SteamDeck-Linux.tar.gz --repo KowabungaOfficial/vkPost
 ```
 
 ---------------------------------------------------------
@@ -408,7 +408,7 @@ This works where the window has a fixed size that the game takes from Vulkan: X1
 
 ### Frame Generation
 
-`frameGeneration = on` shows a frame between each two of the game's: the motion of the picture is estimated from the frames (the block matching of vkPost's [TAA](#anti-aliasing)), and each pixel of the frame in between is taken half way along it from both frames. Where nothing matches (something appears or disappears) the newer frame is taken. A game at 60 frames per second then shows 120 on a 120 Hz screen. The frame in between is shown before the game's frame, so the game's frame comes half a frame later: frame generation adds a little latency, like every frame generation. It works best when the game runs at half the refresh rate (`fpsLimit = 60` on a 120 Hz screen) with vsync; without vsync vkPost shows the game's frame half a frame after the generated one. Fast motion (more than about 30 pixels per frame), transparency and things that move differently in front of each other can show artifacts. On-screen messages are only in the game's frames.
+`frameGeneration = on` shows a frame between each two of the game's: the motion of the picture is estimated from the frames (the block matching of vkPost's [TAA](#anti-aliasing)), and each pixel of the frame in between is taken half way along it from both frames. Where nothing matches (something appears or disappears) the newer frame is taken. A game at 60 frames per second then shows 120 on a 120 Hz screen. The frame in between is shown before the game's frame, so the game's frame comes half a frame later: frame generation adds a little latency, like every frame generation. It works best when the game runs at half the refresh rate (`fpsLimit = 60` on a 120 Hz screen) with vsync. Without vsync vkPost shows the game's frame half a frame after the generated one and the game waits meanwhile, so set `fpsLimit` to a rate the game reaches easily. Fast motion (more than about 30 pixels per frame), transparency and things that move differently in front of each other can show artifacts. On-screen messages are only in the game's frames.
 
 ### Black Frame Insertion And CRT Beam Simulator
 
@@ -423,7 +423,7 @@ Both need the game to run at exactly the refresh rate divided by the number of f
 
 Effects that use depth (SMAA's `smaaEdgeDetection = depth`, ReShade's depth of field, ambient occlusion, fog and the like) read the game's depth buffer with `depthCapture = on`. It can be turned on and off while the game runs, in the [settings menu](#settings-menu) under "vkPost", with `vkpost set depthCapture=on` or in the config, in Vulkan and OpenGL games.
 
-Games have more than one depth buffer: the scene's, and often one for the UI, the weapon, reflections or shadow maps. In Vulkan games vkPost follows the depth buffers the game creates and how its render passes use them, and takes the one of the window's size that the render passes store the most in a frame (for games that render at a lower resolution, the most used one of the window's aspect ratio). A new one has to win for 30 frames in a row before it replaces the one in use, so the effects don't flicker between two. vkPost also follows the layouts the game's barriers and render passes leave the depth buffer in, in the order the game submits its work, and gives it back in the same layout. This works with render passes, imageless framebuffers and dynamic rendering (DXVK, VKD3D-Proton and newer engines). The log says which one it took: `depth buffer: 1920x1080 D32_SFLOAT, stored by 12 render passes in the last frame, left in DEPTH_STENCIL_ATTACHMENT_OPTIMAL`.
+Games have more than one depth buffer: the scene's, and often one for the UI, the weapon, reflections or shadow maps. In Vulkan games vkPost follows the depth buffers the game creates and how its render passes use them, and takes the one of the window's size that its render passes use the most in a frame, one whose depth they keep before one they discard (for games that render at a lower resolution, the most used one of the window's aspect ratio). A new one has to win for 30 frames in a row before it replaces the one in use, so the effects don't flicker between two. vkPost also follows the layouts the game's barriers and render passes leave the depth buffer in, in the order the game submits its work, and gives it back in the same layout. This works with render passes, imageless framebuffers and dynamic rendering (DXVK, VKD3D-Proton and newer engines). The log says which one it took: `depth buffer: 1920x1080 D32_SFLOAT, used by 12 render passes in the last frame, left in DEPTH_STENCIL_ATTACHMENT_OPTIMAL`.
 
 So that it can be turned on later, vkPost creates the game's depth buffers readable by shaders from the start (`depthCaptureLive = on`, the default). If a game runs worse or has problems with that, `depthCaptureLive = off` leaves its depth buffers alone unless `depthCapture = on` when the game starts, as before; turning it on later then needs a restart of the game.
 
