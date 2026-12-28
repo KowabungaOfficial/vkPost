@@ -319,6 +319,12 @@ vignette = /opt/reshade/shaders/Vignette.fx
 
 `menuKey` (`End` by default) opens a menu of the settings of the effects in use: the built-in effects' options, the uniforms of ReShade shaders with their names, ranges and steps from the shader (`ui_label`, `ui_min`, `ui_max`, `ui_step`, `ui_items`, `ui_tooltip`), and the parameters of [RetroArch presets](#retroarch-shaders).
 
+![The settings menu with the built-in effects smaa, cas and color, casSharpness selected and a changed smaaDepthThreshold marked with a red star](misc/screenshots/menu-built-in-effects.png)
+
+| A ReShade shader (prod80's contrast, brightness and saturation) | A RetroArch preset (crt-geom) | An OpenGL game |
+|---|---|---|
+| ![The menu with the settings of a ReShade shader, by their labels from the shader](misc/screenshots/menu-reshade-shader.png) | ![The menu with the parameters of RetroArch's crt-geom preset over the curved CRT picture](misc/screenshots/menu-retroarch-preset.png) | ![The menu in an OpenGL program, with cas and color](misc/screenshots/menu-opengl-game.png) |
+
 * **Up/Down** select a setting, **PgUp/PgDn** jump to the previous or next effect.
 * **Left/Right** change it, with **Shift** ten steps at a time. Held down, the keys repeat. The effect is built again with the new value right away, the others stay as they are.
 * **Backspace** sets it back to its default, **Enter** saves all changed settings into the config file.
@@ -337,6 +343,8 @@ The game gets the keys too, since a Vulkan layer can't take them away from it: t
 * **`screenshotKey`** saves the frame with the effects as a PNG in `screenshotDir` (default: your pictures folder + `/vkPost`, e.g. `~/Pictures/vkPost/Cyberpunk2077_2026-12-24_18-30-05-123.png`). With `screenshotOriginal = on` the frame without effects is saved next to it (`..._original.png`), for comparisons. On-screen messages are never in screenshots. The PNG is written on a separate thread; HDR (HDR10 and scRGB) frames are saved clipped to SDR. `screenshotAtFrame = 300:600` takes screenshots at those frames, e.g. to compare presets in a script.
 * **On-screen messages**, in vkPost's red and white like the logo, show what happens: effects on/off, the preset and its effects, reloads, screenshots, and effects that failed to load (also at startup, the most common reason for "vkPost does nothing"). `osd = off` turns them off, `osdDuration`, `osdPosition` (`top-left`, `top-right`, `bottom-left`, `bottom-right`) and `osdScale` change them, `osdOnLaunch = on` shows the effects when the game starts.
 * **GPU times**: `showTimings = on` shows how long each effect takes on the GPU, averaged over half a second, below the messages; `timingsKey` shows and hides them in game. Vulkan games measure them with timestamp queries and OpenGL games with timer queries, read a few frames later so that the game never waits for them.
+
+![The before/after view: the original in color left of a red line, with effects (gray) right of it, labeled original and vkPost, and the message vkPost 1.0.0: color at the top left](misc/screenshots/before-after-view.png)
 
 These are drawn with copies, without shaders, in formats `B8G8R8A8`, `R8G8B8A8`, `A2B10G10R10`, `A2R10G10B10` and `R16G16B16A16_SFLOAT` (the formats games use), with the brightness adjusted for HDR.
 
