@@ -4,7 +4,7 @@
 # architectures of one package, like openSUSE's own -32bit packages.
 # packaging/build-rpm.sh builds both in a Fedora container and sets Version from meson.build.
 Name:           vkpost%{?name_suffix}
-Version:        1.0.1
+Version:        1.1.0
 Release:        1%{?dist}
 Summary:        Vulkan post processing layer for games, the continuation of vkBasalt%{?name_suffix: (32-bit)}
 License:        Zlib AND BSD-3-Clause AND (MIT OR Unlicense) AND LicenseRef-Fedora-Public-Domain AND MIT
@@ -66,6 +66,10 @@ rm %{buildroot}%{_bindir}/vkpost
 %config(noreplace) %{_sysconfdir}/vkPost.conf
 
 %changelog
+* Mon Dec 28 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 1.1.0-1
+- Auto HDR, temporal anti-aliasing, CMAA2, colorblind filters, NIS sharpening, a frame rate limiter and effects for
+  the whole desktop; deband, RCAS and FXAA updated; see CHANGELOG.md
+
 * Mon Dec 28 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 1.0.1-1
 - Saving settings into configs with a preset in them twice, an empty [] line, a link, or a folder that can't be
   written; vkpost set checks the values of effects that aren't in use; see CHANGELOG.md

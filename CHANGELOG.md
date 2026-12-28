@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
 ### New
 - Auto HDR for SDR games (`autohdr`): on an HDR screen, the game's window gets an HDR10 swapchain (or scRGB with `autoHdrFormat = scrgb`) and vkPost converts the game's SDR picture at the end of the effects. SDR white is shown at `autoHdrPaperWhite` (200 nits) and the brightest parts go up to `autoHdrPeakBrightness` (1000 nits), with `autoHdrHighlights` and `autoHdrGamma` for how. The HDR metadata is sent to the screen. Turned on or off while the game runs, the game is asked to create its swapchain again. A window that can't show HDR keeps SDR, with a message, and the other effects keep working. Vulkan games only. Screenshots are the SDR picture with the effects, before the conversion to HDR. A game that doesn't make its swapchain again at once is asked again every two seconds or so, and an HDR game gets "autohdr isn't needed" instead of an error about the screen
