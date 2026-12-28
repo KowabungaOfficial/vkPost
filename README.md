@@ -334,7 +334,7 @@ effects = smaa:cas
 | `dls` | `dlsSharpness`, `dlsDenoise` |
 | `fxaa` | `fxaaQualitySubpix`, `fxaaQualityEdgeThreshold`, `fxaaQualityEdgeThresholdMin` |
 | `smaa` | `smaaEdgeDetection` (`luma`, `color`, `depth`), `smaaThreshold`, `smaaDepthThreshold`, `smaaMaxSearchSteps`, `smaaMaxSearchStepsDiag`, `smaaCornerRounding`, `depthInput...` |
-| `lut` | `lutFile`: a 3D `.cube` file or a `.png` with width = height × height |
+| `lut` | `lutFile`: a 3D `.cube` file or a `.png` with width = height × height. `lutInterpolation` (`tetrahedral` or `trilinear`), `lutDither` |
 | `deband` | `debandAvgdiff`, `debandMaxdiff`, `debandMiddiff`, `debandRange`, `debandIterations` |
 | `color` | `colorBrightness`, `colorContrast`, `colorGamma`, `colorSaturation`, `colorVibrance`, `colorTemperature` |
 | `rcas` | `rcasSharpness` (0.0 to 1.0, default 0.8), `rcasDenoise`: the sharpening of AMD FidelityFX Super Resolution 1, without upscaling |
@@ -378,7 +378,7 @@ SMAA with `smaaEdgeDetection = depth` and ReShade shaders that use depth need `d
 
 #### Reshade Fx Shaders
 
-`vkpost shaders install` downloads ReShade shader collections for every game: ReShade's own shaders, SweetFX, prod80, qUINT, FXShaders, AstrayFX, Marty's iMMERSE and Lilium's HDR shaders, the versions vkPost's tests run every shader of. `vkpost shaders list` shows them, `vkpost shaders install SweetFX iMMERSE` downloads only those (and ReShade's own, whose include files the others need), `vkpost shaders update` gets the versions of a newer vkPost and `vkpost shaders remove NAME` deletes one. They go into `~/.local/share/vkPost/shaders` (or `$XDG_DATA_HOME/vkPost/shaders`), and games find them by file name:
+`vkpost shaders install` downloads ReShade shader collections for every game: ReShade's own shaders, SweetFX, prod80, qUINT, FXShaders, AstrayFX, Marty's iMMERSE, Lilium's HDR shaders and the ReShade port of CRT-Royale, the versions vkPost's tests run every shader of. `vkpost shaders list` shows them, `vkpost shaders install SweetFX iMMERSE` downloads only those (and ReShade's own, whose include files the others need), `vkpost shaders update` gets the versions of a newer vkPost and `vkpost shaders remove NAME` deletes one. They go into `~/.local/share/vkPost/shaders` (or `$XDG_DATA_HOME/vkPost/shaders`), and games find them by file name:
 
 ```ini
 effects = clarity:vibrance

@@ -82,12 +82,12 @@ jobs:
 
       - name: Runtime tests
         env:
-          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR
+          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR:/tmp/shaders/crt-royale
         run: tests/run-runtime-tests.sh build
 
       - name: OpenGL tests
         env:
-          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR
+          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR:/tmp/shaders/crt-royale
         run: tests/run-gl-tests.sh build
 
       - name: The portable installer (odd home folders, AppImage environment, no /bin/true, sh, uninstall)
@@ -137,12 +137,12 @@ jobs:
 
       - name: Runtime tests
         env:
-          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR
+          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR:/tmp/shaders/crt-royale
         run: tests/run-runtime-tests.sh build
 
       - name: OpenGL tests
         env:
-          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR
+          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR:/tmp/shaders/crt-royale
         run: tests/run-gl-tests.sh build
 
       - name: The portable installer (odd home folders, AppImage environment, no /bin/true, sh, uninstall)

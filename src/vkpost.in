@@ -206,6 +206,7 @@ FXShaders luluco250/FXShaders - 76365e35c48e30170985ca371e67d8daf8eb9a98 luluco2
 AstrayFX BlueSkyDefender/AstrayFX - 59bae8b33e34f37a8e521e666864085ccbf08535 BlueSkyDefender's AstrayFX (Clarity, Smart Sharp, NFAA, BloomingHDR, ...)
 iMMERSE martymcmodding/iMMERSE - f57d3afa1ebe5d1fd6152d4f6fb9a2e75bd1d1cb Marty McFly's iMMERSE (SMAA, MXAO, Sharpen, Solaris, film grain)
 LiliumHDR EndlesslyFlowering/ReShade_HDR_shaders - b1ada21b27666aa0703c6f9b9d83c389e92063a1 Lilium's HDR shaders (analysis, tone mapping, inverse tone mapping, ...)
+crt-royale akgunter/crt-royale-reshade - 7ca7f7cbb7e7d016ca1756d0855879c3b7d0cc05 CRT-Royale, ported to ReShade by akgunter (the CRT shader of RetroArch: scanlines, phosphor masks, bloom, curvature)
 EOF
 }
 
@@ -250,6 +251,13 @@ install_collection()
         return 1
     fi
     top=$(find "$work/unpacked" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+    # the Shaders folder may be in a folder of the repository (crt-royale-reshade/reshade-shaders/Shaders)
+    if [ -n "$top" ] && [ ! -d "$top/Shaders" ]; then
+        for file in "$top"/LICENSE* "$top"/README*; do
+            [ -f "$file" ] && [ -d "$top/reshade-shaders" ] && mv "$file" "$top/reshade-shaders/"
+        done
+        [ -d "$top/reshade-shaders/Shaders" ] && top="$top/reshade-shaders"
+    fi
     if [ -z "$top" ] || [ ! -d "$top/Shaders" ]; then
         rm -rf "$work"
         echo "vkpost: $name has no Shaders folder" >&2

@@ -486,7 +486,8 @@ namespace vkPost::gl
         class LutEffect : public SimpleEffect
         {
         public:
-            LutEffect(Device& device, const LutData& lut, bool hdr) : SimpleEffect(device, "lut", shaders::lut_frag, lut.constants(hdr), false)
+            LutEffect(Device& device, const LutData& lut, bool hdr, int bits)
+                : SimpleEffect(device, "lut", shaders::lut_frag, lut.constants(hdr, bits), false)
             {
                 Functions& gl = *device;
                 gl.GenTextures(1, &lutTexture);
@@ -645,7 +646,7 @@ namespace vkPost::gl
         if (name == "grain")
             return std::make_unique<GrainEffect>(device, grainConstants(config, hdr));
         if (name == "lut")
-            return std::make_unique<LutEffect>(device, loadLut(config), hdr);
+            return std::make_unique<LutEffect>(device, loadLut(config), hdr, bits);
         if (name == "smaa")
             return std::make_unique<SmaaEffect>(device, config, width, height, hdr);
         return createReshadeEffect(device, config, effectName, width, height, format);
