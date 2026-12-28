@@ -8,15 +8,16 @@ import asyncio
 import fcntl
 import glob
 import os
+import re
 import shutil
 import stat
 import time
 
 import decky
 
-# what the panel may send; preset takes a name, split and timings on or off
+# what the panel may send; preset takes a name, split and timings on or off, set a setting of the game's settings file
 COMMANDS = {"toggle", "on", "off", "screenshot", "reload", "split on", "split off", "timings on", "timings off",
-            "preset next", "preset previous", "preset default"}
+            "preset next", "preset previous", "preset default", "save", "reset"}
 
 
 def control_roots():
@@ -72,19 +73,66 @@ def live_folders():
     return folders
 
 
-def read_state(folder):
+def read_file(folder, name, limit):
     try:
-        fd = os.open(os.path.join(folder, "state"), OPEN_FLAGS)
+        fd = os.open(os.path.join(folder, name), OPEN_FLAGS)
     except OSError:
         return None
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        data = os.read(fd, STATE_LIMIT)
+        return os.read(fd, limit)
     except OSError:
         return None
     finally:
         os.close(fd)
+
+
+# the settings of the effects in use (vkPost's settings file: a tab-separated line per setting), at most this many
+SETTINGS_LIMIT = 200
+SETTING_TYPES = {"float", "int", "bool", "choice"}
+
+
+def read_settings(folder, changed):
+    data = read_file(folder, "settings", STATE_LIMIT)
+    if data is None:
+        return []
+    settings = []
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        fields = line.split("\t")
+        if len(fields) < 10 or fields[2] not in SETTING_TYPES:
+            continue
+        try:
+            components = int(fields[3])
+            values = [float(v) for v in fields[4].split(",")] if fields[2] in ("float", "int") else []
+            low, high, step = float(fields[5]), float(fields[6]), float(fields[7])
+        except ValueError:
+            continue
+        if not 1 <= components <= 4 or (values and len(values) != components):
+            continue
+        settings.append({
+            "effect": fields[0][:NAME_LIMIT],
+            "key": fields[1][:NAME_LIMIT],
+            "type": fields[2],
+            "components": components,
+            "value": fields[4][:NAME_LIMIT],
+            "values": values,
+            "min": low,
+            "max": high,
+            "step": step,
+            "label": fields[8][:NAME_LIMIT],
+            "choices": [c[:NAME_LIMIT] for c in fields[9].split("|") if c][:LIST_LIMIT],
+            "changed": fields[1] in changed,
+        })
+        if len(settings) >= SETTINGS_LIMIT:
+            break
+    return settings
+
+
+def read_state(folder):
+    data = read_file(folder, "state", STATE_LIMIT)
+    if data is None:
+        return None
     state = {}
     for line in data.decode("utf-8", errors="replace").splitlines():
         key, _, value = line.partition("=")
@@ -111,6 +159,8 @@ def game_info(folder, state):
         "split": state.get("split") == "on",
         "timings": state.get("timings") == "on",
         "version": text("version"),
+        "changed": names("changed"),
+        "settings": read_settings(folder, set(names("changed"))),
     }
 
 
@@ -122,9 +172,17 @@ def commands_done(folder):
         return 0
 
 
+SETTING_KEY = re.compile(r"[A-Za-z0-9_.\-/@]{1,200}")
+SETTING_VALUE = re.compile(r"[A-Za-z0-9_.,+\- ]{1,200}")
+
+
 def valid_command(command):
     if command in COMMANDS:
         return True
+    # set KEY=VALUE: a setting of the settings file, a number, numbers or a choice
+    if command.startswith("set "):
+        key, equals, value = command[len("set "):].partition("=")
+        return bool(equals) and bool(SETTING_KEY.fullmatch(key)) and bool(SETTING_VALUE.fullmatch(value)) and " " not in value
     # a preset by name, as the config has it ([name]: no line breaks, not too long)
     if command.startswith("preset ") and len(command) <= 200 and "\n" not in command and "\r" not in command:
         return bool(command[len("preset "):].strip())

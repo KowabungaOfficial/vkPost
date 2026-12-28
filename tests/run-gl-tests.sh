@@ -523,6 +523,52 @@ sh "$LAUNCHER" status 2>&1 | grep -q "no game with vkPost is running" || problem
 [ -z "$(ls -A "$XDG_CACHE_HOME/vkPost/control" 2>/dev/null)" ] || problems+="its folder wasn't removed; "
 if [ -z "$problems" ]; then pass remote-control-killed; else fail remote-control-killed "$problems"; fi
 
+# settings changed while the game runs: vkpost set (a wrong value is refused), settings, save into the config file
+SETTINGS_CONF="$WORK/settings/vkPost.conf"
+mkdir -p "$WORK/settings"
+printf 'effects = color\ncolorContrast = 1.0 # my contrast\n' >"$SETTINGS_CONF"
+VKPOST_CONFIG_FILE="$SETTINGS_CONF" interactive live-settings "" --frames 120
+problems=""
+sh "$LAUNCHER" set colorSaturation=0 >>"$WORK/live-settings-cli.log" 2>&1 || problems+="set failed; "
+sh "$LAUNCHER" settings 2>&1 | grep -q "colorSaturation = 0  (0 to 2)  \[changed, not saved\]" ||
+    problems+="vkpost settings: $(sh "$LAUNCHER" settings 2>&1 | tr '\n' ' '); "
+sh "$LAUNCHER" set colorSaturation=nonsense >>"$WORK/live-settings-cli.log" 2>&1
+grep -q colorSaturation "$SETTINGS_CONF" && problems+="saved before vkpost save; "
+sh "$LAUNCHER" save >>"$WORK/live-settings-cli.log" 2>&1 || problems+="save failed; "
+sleep 0.3
+finish
+problems+="$(check_run live-settings "$CODE" "$WORK/live-settings.log" "isn't a value for colorSaturation")"
+grep -q "saved 1 setting to $SETTINGS_CONF" "$WORK/live-settings.log" || problems+="no message about saving; "
+[ "$(cat "$SETTINGS_CONF")" = "$(printf 'effects = color\ncolorContrast = 1.0 # my contrast\ncolorSaturation = 0')" ] ||
+    problems+="the config is now: $(tr '\n' '|' <"$SETTINGS_CONF"); "
+color_near "$(awk '/^pixel top/ { print $3 }' "$WORK/live-settings.log")" "$GRAY_TOP" || problems+="not gray at the end; "
+if [ -z "$problems" ]; then pass live-settings; else fail live-settings "$problems"; fi
+
+# the settings menu: colorSaturation is the fourth setting of color; Shift+Left ten times takes it from 1 to 0, Enter saves
+printf 'effects = color\n' >"$SETTINGS_CONF"
+# (short presses: a key held for half a second repeats)
+tap() {
+    xdotool keydown "$1"
+    sleep 0.2
+    xdotool keyup "$1"
+    sleep 0.15
+}
+VKPOST_LOG_LEVEL=debug VKPOST_CONFIG_FILE="$SETTINGS_CONF" interactive settings-menu "menuKey=F9" --frames 260
+tap F9
+for _ in 1 2 3; do tap Down; done
+xdotool keydown Shift_L
+for _ in $(seq 10); do tap Left; done
+xdotool keyup Shift_L
+tap Return
+sleep 0.5
+tap F9
+finish
+problems="$(check_run settings-menu "$CODE" "$WORK/settings-menu.log" "saved 1 setting to")"
+grep -q "^colorSaturation = 0$" "$SETTINGS_CONF" || problems+="the config is now: $(tr '\n' '|' <"$SETTINGS_CONF"); "
+grep -q "> colorSaturation" "$WORK/settings-menu.log" || problems+="the menu didn't show colorSaturation selected; "
+color_near "$(awk '/^pixel top/ { print $3 }' "$WORK/settings-menu.log")" "$GRAY_TOP" || problems+="not gray at the end; "
+if [ -z "$problems" ]; then pass settings-menu; else fail settings-menu "$problems"; fi
+
 # remoteControl = off: no folder
 VKPOST_CONFIG_FILE="$WORK/control.conf" VKPOST_CONFIG="remoteControl=off" LD_PRELOAD="$PRELOAD" timeout 120 "$APP" --frames 6 \
     --debug >"$WORK/remote-control-off.log" 2>&1

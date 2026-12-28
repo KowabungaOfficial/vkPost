@@ -3,6 +3,18 @@
 ## Unreleased
 
 ### New
+- A settings menu in the game ([vkBasalt#163](https://github.com/DadSchoorse/vkBasalt/issues/163), [#241](https://github.com/DadSchoorse/vkBasalt/issues/241), [#98](https://github.com/DadSchoorse/vkBasalt/issues/98)), opened with `menuKey` (`End` by default), in Vulkan and OpenGL games. It lists the settings of the effects in use, the built-in effects' options and the uniforms of ReShade shaders with their labels, ranges, steps, choices and tooltips from the shader:
+  - Up/Down select a setting, PgUp/PgDn jump between effects, Left/Right change it (Shift: ten steps, repeating while held).
+  - Backspace sets it back to its default, Enter saves the changed settings into the config file.
+  - Only the changed effect is built again, in a few milliseconds.
+  - Saving keeps the file's comments and order, uncomments a commented-out option, writes into the active preset's section and into the game's per-game config if it has one, and copies a config that can't be written (the system-wide one) to `~/.config/vkPost/vkPost.conf`.
+- Settings changed from outside the game ([vkBasalt#201](https://github.com/DadSchoorse/vkBasalt/issues/201), [#226](https://github.com/DadSchoorse/vkBasalt/pull/226)):
+  - `vkpost set KEY=VALUE...` changes any option while the game runs; a known setting's value is checked first.
+  - `vkpost unset KEY...` and `vkpost reset` go back to the config's values, `vkpost save` writes the changes into the config file, and `vkpost menu` opens the menu.
+  - `vkpost settings` lists the settings of the effects in use with their values and ranges; each game also writes them into `settings` in its control folder, for tools.
+  - Changes stay until the game ends, also through reloads and preset switches.
+- The Steam Deck plugin has sliders, switches and lists for the settings of the effects in use, with "Save to the config" and "Undo the changes"
+- A ReShade shader's uniform can be set for that shader only: `<effect>.<uniform> = value` (`Vibrance.Vibrance = 0.3`). It wins over a ReShade preset's value and over `<uniform> = value`, which sets the uniform of every shader that has one of that name (vkBasalt's way, still the same)
 - The ReShade port of CRT-Royale (RetroArch's CRT shader: scanlines, phosphor masks, bloom, curvature) is one of the collections `vkpost shaders install` downloads, and CI runs it in Vulkan and OpenGL games like every shader of the other collections. vkBasalt couldn't compile it ([vkBasalt#223](https://github.com/DadSchoorse/vkBasalt/issues/223)). Its phosphor mask is drawn in strips over the first frames (about two seconds), as in ReShade
 - `lutInterpolation = tetrahedral` (the default) or `trilinear`, and `lutDither = on` (the default)
 

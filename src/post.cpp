@@ -315,6 +315,64 @@ namespace vkPost
 
     // Creates the effects listed in the config, the images between them and the command buffers that apply them.
     // An effect that fails to load (missing shader, bad LUT, ...) is replaced by a copy so that the game keeps running.
+    // the images effect i of a chain of effectCount reads and writes: the game's image first, the swapchain's last (or a
+    // set of images that is copied to it without mutable format support), intermediate images between them
+    void chainEffectImages(LogicalSwapchain* pLogicalSwapchain, size_t i, size_t effectCount, std::vector<VkImage>& inputImages, std::vector<VkImage>& outputImages)
+    {
+        const uint32_t imageCount = pLogicalSwapchain->imageCount;
+        auto           imageSet   = [&](size_t set) {
+            return std::vector<VkImage>(pLogicalSwapchain->intermediateImages.begin() + imageCount * set,
+                                        pLogicalSwapchain->intermediateImages.begin() + imageCount * (set + 1));
+        };
+        inputImages  = i == 0 ? pLogicalSwapchain->fakeImages : imageSet(i - 1);
+        outputImages = i == effectCount - 1 && pLogicalSwapchain->mutableFormat ? pLogicalSwapchain->images : imageSet(i);
+    }
+
+    // effect i of the chain; one that can't be created is a copy, and its error is recorded
+    std::shared_ptr<Effect> createChainEffect(LogicalSwapchain* pLogicalSwapchain, const std::string& name, size_t i, size_t effectCount)
+    {
+        std::vector<VkImage> inputImages, outputImages;
+        chainEffectImages(pLogicalSwapchain, i, effectCount, inputImages, outputImages);
+        try
+        {
+            std::shared_ptr<Effect> effect = createEffect(name, pLogicalSwapchain, inputImages, outputImages);
+            Logger::debug("created effect " + name);
+            return effect;
+        }
+        catch (const std::exception& e)
+        {
+            Logger::err("effect \"" + name + "\" could not be loaded and is skipped: " + e.what());
+            pLogicalSwapchain->effectErrors.push_back(name + ": " + e.what());
+            return std::make_shared<TransferEffect>(pLogicalSwapchain->pLogicalDevice, pLogicalSwapchain->format, pLogicalSwapchain->imageExtent,
+                                                    inputImages, outputImages, pConfig.get());
+        }
+    }
+
+    // the settings of the effects of a swapchain, for the settings menu and `vkpost settings`
+    std::vector<Setting> collectSettings(LogicalSwapchain* pLogicalSwapchain)
+    {
+        std::vector<Setting>     result;
+        std::vector<std::string> seen;
+        for (size_t i = 0; i < pLogicalSwapchain->effectNames.size() && i < pLogicalSwapchain->effects.size(); i++)
+        {
+            const std::string& name = pLogicalSwapchain->effectNames[i];
+            if (std::find(seen.begin(), seen.end(), name) != seen.end())
+                continue;
+            seen.push_back(name);
+            const std::string builtin = builtinEffectName(pConfig.get(), name);
+            if (!builtin.empty())
+            {
+                for (auto& setting : builtinSettings(pConfig.get(), name, builtin))
+                    result.push_back(std::move(setting));
+            }
+            else if (const std::vector<Setting>* settings = pLogicalSwapchain->effects[i]->settings())
+            {
+                result.insert(result.end(), settings->begin(), settings->end());
+            }
+        }
+        return result;
+    }
+
     void buildEffectChain(LogicalSwapchain* pLogicalSwapchain)
     {
         LogicalDevice* pLogicalDevice = pLogicalSwapchain->pLogicalDevice;
@@ -344,31 +402,7 @@ namespace vkPost
         for (size_t i = 0; i < effectCount; i++)
         {
             Logger::debug("current effectString " + effectStrings[i]);
-            std::vector<VkImage> inputImages = i == 0 ? pLogicalSwapchain->fakeImages : imageSet(i - 1);
-            std::vector<VkImage> outputImages;
-            if (i == effectCount - 1 && pLogicalSwapchain->mutableFormat)
-            {
-                outputImages = pLogicalSwapchain->images;
-            }
-            else
-            {
-                outputImages = imageSet(i);
-            }
-
-            std::shared_ptr<Effect> effect;
-            try
-            {
-                effect = createEffect(effectStrings[i], pLogicalSwapchain, inputImages, outputImages);
-                Logger::debug("created effect " + effectStrings[i]);
-            }
-            catch (const std::exception& e)
-            {
-                Logger::err("effect \"" + effectStrings[i] + "\" could not be loaded and is skipped: " + e.what());
-                pLogicalSwapchain->effectErrors.push_back(effectStrings[i] + ": " + e.what());
-                effect = std::make_shared<TransferEffect>(
-                    pLogicalDevice, pLogicalSwapchain->format, pLogicalSwapchain->imageExtent, inputImages, outputImages, pConfig.get());
-            }
-            pLogicalSwapchain->effects.push_back(effect);
+            pLogicalSwapchain->effects.push_back(createChainEffect(pLogicalSwapchain, effectStrings[i], i, effectCount));
             pLogicalSwapchain->effectNames.push_back(effectStrings[i]);
         }
 
@@ -389,6 +423,30 @@ namespace vkPost
         savePipelineCache(pLogicalDevice);
 
         recordEffectCommandBuffers(pLogicalSwapchain);
+        control.setSettings(collectSettings(pLogicalSwapchain));
+    }
+
+    // Builds the effects of these names again (their settings changed), keeps the others
+    void rebuildEffectsNamed(LogicalSwapchain* pLogicalSwapchain, VkQueue uploadQueue, const std::vector<std::string>& names)
+    {
+        LogicalDevice* pLogicalDevice = pLogicalSwapchain->pLogicalDevice;
+        pLogicalDevice->uploadQueue   = uploadQueue;
+        pLogicalSwapchain->waitForSubmissions();
+        const size_t effectCount = pLogicalSwapchain->effectNames.size();
+        for (size_t i = 0; i < effectCount; i++)
+        {
+            const std::string& name = pLogicalSwapchain->effectNames[i];
+            if (std::find(names.begin(), names.end(), name) == names.end())
+                continue;
+            auto& errors = pLogicalSwapchain->effectErrors;
+            errors.erase(std::remove_if(errors.begin(), errors.end(), [&](const std::string& e) { return e.rfind(name + ": ", 0) == 0; }), errors.end());
+            pLogicalSwapchain->effects[i].reset(); // its images and pipelines are gone before the new one makes its own
+            pLogicalSwapchain->effects[i] = createChainEffect(pLogicalSwapchain, name, i, effectCount);
+        }
+        savePipelineCache(pLogicalDevice);
+        recordEffectCommandBuffers(pLogicalSwapchain); // gives them the depth image too
+        pLogicalDevice->uploadQueue = pLogicalDevice->queue;
+        control.setSettings(collectSettings(pLogicalSwapchain));
     }
 
     // Whether the effects of a swapchain of pLogicalDevice can be built while presentQueue is presented on: their uploads
@@ -1063,6 +1121,47 @@ namespace vkPost
     }
 
     // Keys, presets, reload on config change and screenshot results. Runs at the start of every present.
+    // Settings changed (the menu, `vkpost set`): the effects they belong to are built again, without reading the files
+    void applySettings(LogicalDevice* pPresentDevice, VkQueue presentQueue)
+    {
+        bool                           all   = false;
+        const std::vector<std::string> names = control.takeRebuild(all);
+        const auto                     start = std::chrono::steady_clock::now();
+        if (all)
+        {
+            control.applyConfig(pConfig.get());
+            std::vector<std::string> effectNames = getConfiguredEffects();
+            const std::vector<std::string> errors = rebuildEffectChains(pPresentDevice, presentQueue, effectNames);
+            if (!errors.empty())
+                notify(chainSummary("settings applied: ", effectNames, errors), true);
+        }
+        else
+        {
+            for (auto& it : swapchainMap)
+            {
+                LogicalSwapchain* pLogicalSwapchain = it.second.get();
+                if (pLogicalSwapchain->fakeImages.empty())
+                    continue;
+                if (!canUploadOn(pLogicalSwapchain->pLogicalDevice, pPresentDevice, presentQueue))
+                {
+                    pLogicalSwapchain->rebuildPending = true;
+                    continue;
+                }
+                rebuildEffectsNamed(pLogicalSwapchain, presentQueue, names);
+                for (const auto& error : pLogicalSwapchain->effectErrors)
+                {
+                    for (const auto& name : names)
+                    {
+                        if (error.rfind(name + ": ", 0) == 0)
+                            control.menuMessage("failed: " + error);
+                    }
+                }
+            }
+        }
+        Logger::info("settings applied in " + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count())
+                     + " ms");
+    }
+
     void handleRuntimeControl(LogicalDevice* pLogicalDevice, VkQueue queue)
     {
         if (!control.initialized)
@@ -1083,6 +1182,7 @@ namespace vkPost
         {
             case RuntimeControl::Action::Reload: reloadConfig(pLogicalDevice, queue); break;
             case RuntimeControl::Action::NextPreset: nextPreset(pLogicalDevice, queue); break;
+            case RuntimeControl::Action::Apply: applySettings(pLogicalDevice, queue); break;
             case RuntimeControl::Action::None: break;
         }
 

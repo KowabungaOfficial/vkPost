@@ -301,6 +301,35 @@ void main()
             state.built = false;
         }
 
+        // the settings of the effects of a context, for the settings menu and `vkpost settings`
+        std::vector<Setting> collectSettings(ContextState& state)
+        {
+            std::vector<Setting>     result;
+            std::vector<std::string> seen;
+            for (const auto& name : getConfiguredEffects(config.get()))
+            {
+                if (std::find(seen.begin(), seen.end(), name) != seen.end())
+                    continue;
+                seen.push_back(name);
+                const std::string builtin = builtinEffectName(config.get(), name);
+                if (!builtin.empty())
+                {
+                    for (auto& setting : builtinSettings(config.get(), name, builtin))
+                        result.push_back(std::move(setting));
+                    continue;
+                }
+                for (const auto& effect : state.effects)
+                {
+                    if (effect.name == name && effect.effect->settings())
+                    {
+                        result.insert(result.end(), effect.effect->settings()->begin(), effect.effect->settings()->end());
+                        break;
+                    }
+                }
+            }
+            return result;
+        }
+
         // the effects of the config; one that fails to load is left out (and reported), the game keeps running
         void buildChain(ContextState& state, uint32_t width, uint32_t height, GLenum format)
         {
@@ -329,6 +358,47 @@ void main()
                 }
             }
             state.built = true;
+            control.setSettings(collectSettings(state));
+        }
+
+        // Builds the effects of these names again (their settings changed), keeps the others
+        void rebuildEffectsNamed(ContextState& state, const std::vector<std::string>& names)
+        {
+            for (const auto& name : names)
+            {
+                state.errors.erase(std::remove_if(state.errors.begin(), state.errors.end(), [&](const std::string& e) { return e.rfind(name + ": ", 0) == 0; }),
+                                   state.errors.end());
+            }
+            // an effect that failed before isn't in the chain: then all of it is built again, in the configured order
+            const auto configured = getConfiguredEffects(config.get());
+            size_t     present    = 0;
+            for (const auto& name : configured)
+                present += std::any_of(state.effects.begin(), state.effects.end(), [&](const auto& e) { return e.name == name; }) ? 1 : 0;
+            if (present != configured.size())
+            {
+                buildChain(state, state.width, state.height, state.format);
+                return;
+            }
+            for (auto& effect : state.effects)
+            {
+                if (std::find(names.begin(), names.end(), effect.name) == names.end())
+                    continue;
+                effect.effect->destroy(state.device);
+                effect.effect.reset();
+                try
+                {
+                    effect.effect = createEffect(state.device, config.get(), effect.name, state.width, state.height, state.format);
+                }
+                catch (const std::exception& e)
+                {
+                    Logger::err("effect \"" + effect.name + "\" could not be loaded and is skipped: " + e.what());
+                    state.errors.push_back(effect.name + ": " + e.what());
+                    control.menuMessage("failed: " + effect.name + ": " + e.what());
+                }
+            }
+            // the ones that failed now are left out
+            state.effects.erase(std::remove_if(state.effects.begin(), state.effects.end(), [](const auto& e) { return !e.effect; }), state.effects.end());
+            control.setSettings(collectSettings(state));
         }
 
         std::vector<std::string> allErrors()
@@ -531,6 +601,27 @@ void main()
                 for (const auto& effect : state.effects)
                     names.push_back(effect.name);
                 control.notify(chainSummary(prefix, names, state.errors), !state.errors.empty());
+            }
+            else if (action == RuntimeControl::Action::Apply)
+            {
+                bool                           all   = false;
+                const std::vector<std::string> names = control.takeRebuild(all);
+                const auto                     start = nowNs();
+                for (auto& [context, other] : contexts)
+                {
+                    if (other.get() != &state)
+                        other->built = false;
+                }
+                if (all)
+                {
+                    control.applyConfig(config.get());
+                    buildChain(state, state.width, state.height, state.format);
+                }
+                else
+                {
+                    rebuildEffectsNamed(state, names);
+                }
+                Logger::info("settings applied in " + std::to_string((nowNs() - start) / 1000000) + " ms");
             }
             control.reportScreenshots();
         }

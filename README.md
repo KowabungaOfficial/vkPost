@@ -25,7 +25,7 @@ vkPost is a continuation of where vkBasalt left off.
 
 | | vkBasalt | vkPost |
 |---|---|---|
-| Change settings while the game runs | Restart the game | Save the config, effects reload instantly |
+| Change settings while the game runs | Restart the game | **Settings menu in the game** (arrow keys, saved into the config), `vkpost set casSharpness=0.8`, or save the config: effects reload instantly |
 | A missing shader, texture or LUT, or a typo in `effects` | Game crashes | The effect is skipped with a clear error, the game keeps running |
 | `reshadeIncludePath` not set | Game aborts | Includes and textures are found next to the shader |
 | SMAA edge detection | luma, color | luma, color, **depth** (doesn't touch the UI) |
@@ -33,6 +33,7 @@ vkPost is a continuation of where vkBasalt left off.
 | Starting games | `ENABLE_VKBASALT=1`, Vulkan games only | **One command for every game**, Vulkan, DirectX and OpenGL: [`vkpost %command%`](#-how-to-enable) |
 | Color correction without ReShade | No | `color` effect |
 | Built-in effects | cas, dls, fxaa, smaa, lut, deband | Also `rcas` (FSR 1 sharpening), `grain`, `vignette` and `color` |
+| LUTs | Banding in smooth gradients (8-bit interpolation of the GPU) | Interpolated in the shader in full precision (tetrahedral) and dithered |
 | Built-in effects in HDR games | Clip highlights to SDR white | **Every effect works in HDR10 and scRGB**, nothing clipped, checked in CI |
 | How expensive each effect is | | **GPU time of each effect on screen** (`showTimings`) |
 | Key bindings | One key, X11 only | Key combinations, e.g. `Control_L+F12`, and a reload key, on X11 **and native Wayland** |
@@ -44,11 +45,11 @@ vkPost is a continuation of where vkBasalt left off.
 | Screenshots | | **PNG with the effects**, optionally also without, from a key (also HDR and 10-bit swapchains) |
 | Feedback in game | None, check the terminal | **On-screen messages**: on/off, presets, reloads, screenshots and effects that failed to load |
 | Excluding games when enabled globally | | `bypassApps = steamwebhelper:obs` or `bypass = on` per game |
-| ReShade compiler | ReShade 4.x | **ReShade 6.9.1** (latest), tested in CI with SweetFX, prod80, qUINT, FXShaders, AstrayFX, iMMERSE and Lilium's HDR shaders, and fuzzed |
+| ReShade compiler | ReShade 4.x | **ReShade 6.9.1** (latest), tested in CI with SweetFX, prod80, qUINT, FXShaders, AstrayFX, iMMERSE, Lilium's HDR shaders and CRT-Royale, and fuzzed |
 | ReShade compute shaders, 1D and 3D textures | No | **Yes**, in Vulkan and OpenGL games |
 | ReShade passes that discard pixels or blend with the screen | Show old frames there | Work as in ReShade |
 | Several shader collections | One include and texture path | `:`-separated paths, `**` searches subfolders |
-| ReShade shader settings in the config | Single values | Single values, vectors (`Tint = 1.0,0.8,0.6`) and on/off switches |
+| ReShade shader settings in the config | Single values | Single values, vectors (`Tint = 1.0,0.8,0.6`) and on/off switches, also per shader (`Vibrance.Vibrance = 0.3`) |
 | ReShade presets | | **`ReShadePreset.ini` files used as they are**, with their order, settings and preprocessor definitions, and `Technique@File.fx` for files with several techniques |
 | Config after installing from the AUR | Copy the example yourself | Ready to use in `/etc/vkPost.conf`, set up for reshade-shaders-git |
 | Steam Deck / distros without a package | Build it yourself | [`install.sh`](#-steam-deck-and-other-distros), no root needed |
@@ -303,6 +304,21 @@ vignette = /opt/reshade/shaders/Vignette.fx
 
 `presetKey` goes through `sharp`, `cinematic` and back to the settings without a preset. Per-game configs can have presets too, they are added to the main config's (a preset with the same name in both is merged). The active preset is kept when the config is reloaded.
 
+### Settings Menu
+
+`menuKey` (`End` by default) opens a menu of the settings of the effects in use: the built-in effects' options, and the uniforms of ReShade shaders with their names, ranges and steps from the shader (`ui_label`, `ui_min`, `ui_max`, `ui_step`, `ui_items`, `ui_tooltip`).
+
+* **Up/Down** select a setting, **PgUp/PgDn** jump to the previous or next effect.
+* **Left/Right** change it, with **Shift** ten steps at a time. Held down, the keys repeat. The effect is built again with the new value right away, the others stay as they are.
+* **Backspace** sets it back to its default, **Enter** saves all changed settings into the config file.
+* `menuKey` closes the menu. Changes that weren't saved stay until the game ends or the config is reloaded with other values, marked `*` in the menu.
+
+Saving keeps the rest of the file as it is: comments, the order, other options. An option that is already there gets its new value, one that is only there commented out (`#lutDither = on`) is uncommented, and others are added at the end. With a preset active they go into the preset's section. A per-game config is written if the game has one. A config that can't be written, like the system-wide `/etc/vkPost.conf` of a package, is copied to `~/.config/vkPost/vkPost.conf` with the changes.
+
+A ReShade shader's settings are saved as `<effect>.<uniform>`, e.g. `Vibrance.Vibrance = 0.3` for `effects = Vibrance`. That's for this shader only, and it wins over a ReShade preset's value and over `Vibrance = ...` without the effect's name (vkBasalt's way, which still works and sets every shader's uniform of that name).
+
+The game gets the keys too, since a Vulkan layer can't take them away from it: the arrow keys may move you in the game while the menu is open. Pausing the game helps. On Wayland the keys work while the game's window has focus.
+
 ### Before/After View, Screenshots And Messages
 
 * **`splitKey`** shows the frame without effects left of a line and with effects right of it, labeled "original" and "vkPost". `splitPosition` moves the line (0.0 to 1.0) and `splitViewOnLaunch = on` starts with it.
@@ -457,7 +473,14 @@ vkpost split                   # before/after view on/off (vkpost split on, vkpo
 vkpost timings                 # GPU times on/off
 vkpost screenshot
 vkpost reload
+vkpost settings                # the settings of the effects in use, their values and ranges
+vkpost set casSharpness=0.8    # changes settings while the game runs (several: KEY=VALUE KEY=VALUE)
+vkpost unset casSharpness      # back to the config's value (vkpost reset: all of them)
+vkpost save                    # writes the changed settings into the config file
+vkpost menu                    # the settings menu on/off
 ```
+
+`vkpost set` takes any option of the config, also ones that aren't in `vkpost settings` (a changed `effects` or `lutFile` builds all effects again). A ReShade shader's uniform is `<effect>.<uniform>`, e.g. `vkpost set Vibrance.Vibrance=0.3`. Each game also writes its settings into `settings` in its control folder, a tab-separated line per setting (effect, key, type, components, value, min, max, step, label, choices), for tools.
 
 A command goes to every game with vkPost, `--app NAME` sends it to one (the name `vkpost status` shows). Games take it with their next frame, Vulkan and OpenGL games, native and Proton games, also in Steam's container runtime and in Flatpak apps. Each game has a folder in `~/.cache/vkPost/control` for that, which it removes when it ends; `remoteControl = off` in the config turns it off.
 
@@ -586,7 +609,7 @@ Yes, start them with the `vkpost` launcher like any other game, see [OpenGL Game
 Only the Vulkan loader reads it, to load the Vulkan layer, and OpenGL has no layers. vkPost gets into an OpenGL game by being loaded with the game (`LD_PRELOAD`), which is what the `vkpost` launcher does. Making `ENABLE_VKPOST=1` alone work would mean loading vkPost into every program on the computer (`/etc/ld.so.preload`), just to check the variable, so vkPost doesn't do that. `vkpost %command%` is the one thing to remember instead: it sets `ENABLE_VKPOST=1` for Vulkan games and loads the OpenGL version for OpenGL games.
 #### Does it work on Wayland?
 Yes. Effects and key bindings work in native Wayland games and in XWayland games.
-#### Will there be a GUI in the future?
-Not a settings editor: since the config reloads live, any text editor works as one, and tools that write a `vkBasalt.conf` such as GOverlay work too. In game, presets, the before/after view and on-screen messages cover what a menu is mostly used for, and on the Steam Deck the [Decky plugin](decky/README.md) turns the effects on and off and switches presets from the Quick Access menu. Anything else can control a game with the [`vkpost` command](#control-from-outside-the-game).
+#### Is there a GUI?
+In the game, the [settings menu](#settings-menu) (`menuKey`, `End` by default) changes the settings of the effects in use and saves them. Outside of it, the config reloads live, so any text editor works as a settings editor, and tools that write a `vkBasalt.conf` such as GOverlay work too. On the Steam Deck the [Decky plugin](decky/README.md) turns the effects on and off and switches presets from the Quick Access menu. Anything else can control a game with the [`vkpost` command](#control-from-outside-the-game).
 #### Do ReShade shaders work?
 Yes, see [Reshade Fx Shaders](#reshade-fx-shaders). The built in compiler is ReShade 6.9.1, and compute shaders work too, in Vulkan, OpenGL and OpenGL ES games. Shaders that use depth need `depthCapture = on`.

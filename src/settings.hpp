@@ -1,0 +1,62 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace vkPost
+{
+    class Config;
+
+    // A setting of an effect in the chain, for the settings menu and `vkpost settings`: a built-in effect's option, a
+    // ReShade shader's uniform (with its ui_ annotations) or a RetroArch shader's parameter. The same for Vulkan and
+    // OpenGL.
+    struct Setting
+    {
+        enum class Type
+        {
+            Float,
+            Int,
+            Bool,
+            Choice, // one of choices: built-in options store the name, ReShade combos the index
+        };
+
+        std::string effect;  // the entry of "effects" it belongs to
+        std::string key;     // the config option ("casSharpness", "Vibrance.Vibrance")
+        std::string label;   // what the menu shows
+        std::string tooltip; // ui_tooltip
+        Type        type       = Type::Float;
+        int         components = 1;
+        std::vector<double>      values;   // per component; the index for Choice
+        std::vector<double>      defaults; // what it is without a value in the config
+        double                   min  = 0.0;
+        double                   max  = 1.0;
+        double                   step = 0.01;
+        std::vector<std::string> choices;
+        bool                     choiceByName = false; // the config value of a Choice is its name, else its index
+        bool                     live         = false; // changes without rebuilding the effect (RetroArch parameters)
+
+        // the value for the config: "0.4", "on", "0.2,0.5,1", "luma" or "2"
+        std::string configValue() const;
+        // what the menu shows for a component
+        std::string shownValue(int component) const;
+        // one step up (direction 1) or down (-1), coarse is ten steps; within min and max
+        void nudge(int component, int direction, bool coarse);
+        // reads a value written like the config's (the same as configValue's), false if it doesn't fit
+        bool parse(const std::string& text);
+        bool isDefault() const;
+    };
+
+    // the settings of a built-in effect ("cas", "smaa", ...), with their values from the config; entry is the name in
+    // "effects" (the same unless the config gives a built-in effect a name of its own)
+    std::vector<Setting> builtinSettings(Config* config, const std::string& entry, const std::string& builtin);
+
+    // A line per setting, tab separated, for the remote control's settings file and `vkpost settings`:
+    //   effect key type components value min max step label choices(|-separated) live
+    std::string settingsText(const std::vector<Setting>& settings);
+
+    // the menu's lines: a title, the effects with their settings (a window around the selected one), and the keys
+    std::string settingsMenuText(const std::vector<Setting>& settings, size_t selected, const std::string& title,
+                                 const std::vector<std::string>& changed, const std::string& status);
+
+    std::string formatNumber(double value, double step);
+} // namespace vkPost

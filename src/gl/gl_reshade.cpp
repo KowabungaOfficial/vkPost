@@ -307,6 +307,7 @@ namespace vkPost::gl
 
                 // the values set in the config, as the 'SPEC_CONSTANT_<ID>' macros of ReShade's GLSL code
                 std::string defines;
+                settingsList = reshadeSettings(module, config, effectName);
                 for (const auto& [id, bits] : reshadeSpecConstants(module, config, effectName))
                 {
                     defines += "#define SPEC_CONSTANT_" + std::to_string(id) + " " + std::to_string(bits) + "u\n";
@@ -518,6 +519,11 @@ namespace vkPost::gl
                 }
             }
 
+            const std::vector<Setting>* settings() const override
+            {
+                return &settingsList;
+            }
+
             int imageUnits() const override
             {
                 int units = 0;
@@ -563,6 +569,7 @@ namespace vkPost::gl
             }
 
         private:
+            std::vector<Setting> settingsList;
             void createPrograms(Device& device, const reshadefx::codegen& codegen, const std::string& defines, const std::string& shaderFile)
             {
                 for (const auto* passPointer : passList.passes)

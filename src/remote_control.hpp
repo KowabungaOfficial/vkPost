@@ -35,6 +35,8 @@ namespace vkPost
 
         // writes the state file when it differs from the last one
         void publish(const std::string& state);
+        // writes another file of the folder (the settings of the effects in use), false if it couldn't
+        bool publishFile(const std::string& name, const std::string& content);
 
         // the folder of this process, empty until the first poll or if it couldn't be created
         const std::string& folder() const { return m_folder; }

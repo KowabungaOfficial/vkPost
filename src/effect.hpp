@@ -8,6 +8,7 @@
 #include <unordered_map>
 
 #include "vulkan_include.hpp"
+#include "settings.hpp"
 
 namespace vkPost
 {
@@ -22,6 +23,8 @@ namespace vkPost
         // recordSetup records it in a command buffer that is submitted before the effect's own one
         bool virtual needsSetup() { return false; }
         void virtual recordSetup(uint32_t /*imageIndex*/, VkCommandBuffer /*commandBuffer*/){};
+        // the settings of a ReShade or RetroArch shader, for the settings menu (built-in effects' come from the config)
+        virtual const std::vector<Setting>* settings() const { return nullptr; }
         virtual ~Effect(){};
 
     private:

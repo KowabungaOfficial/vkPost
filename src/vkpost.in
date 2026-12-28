@@ -22,6 +22,9 @@
 #   vkpost split [on | off]                  the before/after view
 #   vkpost timings [on | off]                the GPU time of each effect
 #   vkpost screenshot | reload
+#   vkpost settings                          the settings of the effects in use, with their values
+#   vkpost set KEY=VALUE... | unset KEY... | reset | save   change settings while the game runs, save them to the config
+#   vkpost menu [on | off]                   the settings menu in the game
 #   vkpost shaders list | install [NAME...] | update | remove NAME...
 #
 # The control commands go to every game with vkPost, or with --app NAME to the one of that name (as `vkpost status`
@@ -43,6 +46,11 @@ usage: vkpost [--zink] game [arguments...]
        vkpost split [on | off]             the before/after view
        vkpost timings [on | off]           the GPU time of each effect
        vkpost screenshot | reload
+       vkpost settings                     the settings of the effects in use and their values
+       vkpost set KEY=VALUE...             changes settings while the game runs, e.g. vkpost set casSharpness=0.6
+       vkpost unset KEY... | reset         back to the config's values (reset: all of them)
+       vkpost save                         writes the changed settings into the config file
+       vkpost menu [on | off]              the settings menu in the game (menuKey, End by default)
            add --app NAME for one game only (the name `vkpost status` shows)
 
        vkpost shaders list                 the ReShade shader collections vkPost can download
@@ -177,16 +185,63 @@ control_command()
         case "$1" in
             --app) [ $# -ge 2 ] || usage; app="$2"; shift 2 ;;
             --app=*) app="${1#--app=}"; shift ;;
-            *) words="${words:+$words }$1"; shift ;;
+            *)
+                word="$1"
+                # set KEY=VALUE: a value with spaces goes in quotes, the game splits the pairs at spaces
+                if [ "$verb" = set ]; then
+                    case "$word" in
+                        *=*) ;;
+                        *) fail "set takes KEY=VALUE, e.g. vkpost set casSharpness=0.6" ;;
+                    esac
+                    case "$word" in *" "* | *"	"*) word="${word%%=*}=\"$(printf '%s' "${word#*=}" | tr -d '"')\"" ;; esac
+                fi
+                words="${words:+$words }$word"
+                shift
+                ;;
         esac
     done
     case "$verb" in
-        toggle | on | off | screenshot | reload) [ -z "$words" ] || usage ;;
-        split | timings) case "$words" in "" | on | off) ;; *) usage ;; esac ;;
+        toggle | on | off | screenshot | reload | reset | save) [ -z "$words" ] || usage ;;
+        split | timings | menu) case "$words" in "" | on | off) ;; *) usage ;; esac ;;
+        set | unset) [ -n "$words" ] || usage ;;
         preset) case "$words" in *"
 "*) usage ;; esac ;;
     esac
     control_send "$app" "$verb${words:+ $words}"
+}
+
+# control_settings <app or "">: the settings file of each matching game (see RuntimeControl), readable
+control_settings()
+{
+    app="$1"
+    found=0
+    folders=$(control_folders)
+    lines
+    for folder in $folders; do
+        [ -f "$folder/settings" ] || continue
+        if [ -n "$app" ] && [ "$(lower "$(state_value "$folder" app)")" != "$(lower "$app")" ]; then
+            continue
+        fi
+        found=1
+        changed=$(state_value "$folder" changed)
+        printf '%s (pid %s):\n' "$(state_value "$folder" app)" "$(state_value "$folder" pid)"
+        if [ ! -s "$folder/settings" ]; then
+            echo "  the effects in use have no settings"
+            continue
+        fi
+        awk -F '\t' -v changed=",$changed," '{
+            range = ""
+            if ($3 == "float" || $3 == "int") range = "  (" $6 " to " $7 ")"
+            else if ($3 == "choice") { gsub(/\|/, ", ", $10); range = "  (" $10 ")" }
+            mark = index(changed, "," $2 ",") ? "  [changed, not saved]" : ""
+            if ($1 != effect) { print "  " $1; effect = $1 }
+            printf "    %s = %s%s%s\n", $2, $5, range, mark
+        }' "$folder/settings"
+    done
+    if [ "$found" = 0 ]; then
+        if [ -n "$app" ]; then fail "no game called $app runs with vkPost (vkpost status shows the ones that do)"; fi
+        fail "no game with vkPost is running"
+    fi
 }
 
 # ---- ReShade shader collections --------------------------------------------------------------------------------------
@@ -388,7 +443,17 @@ EOF
 
 case "${1:-}" in
     status) [ $# = 1 ] || usage; control_status; exit 0 ;;
-    toggle | on | off | preset | split | timings | screenshot | reload) control_command "$@"; exit 0 ;;
+    toggle | on | off | preset | split | timings | screenshot | reload | set | unset | reset | save | menu) control_command "$@"; exit 0 ;;
+    settings)
+        shift
+        case "${1:-}" in
+            "") control_settings "" ;;
+            --app) [ $# = 2 ] || usage; control_settings "$2" ;;
+            --app=*) [ $# = 1 ] || usage; control_settings "${1#--app=}" ;;
+            *) usage ;;
+        esac
+        exit 0
+        ;;
     shaders) shift; shaders_command "$@"; exit $? ;;
 esac
 
