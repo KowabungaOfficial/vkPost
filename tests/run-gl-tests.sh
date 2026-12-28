@@ -712,7 +712,8 @@ if [ -x "$STRESS_APP" ]; then
     touch "$WORK/stress-flooding"
     (
         i=0
-        commands=("toggle" "preset next" "split" "timings" "reload" "preset a" "preset nope" "screenshot" "on" "preset b" "dance")
+        commands=("toggle" "preset next" "split" "timings" "reload" "preset a" "preset nope" "screenshot" "on" "preset b" "dance"
+            "menu" "set casSharpness=0.9 colorSaturation=nan" "set effects=grain:color" "save" "reset" "set casSharpness=1e309" "menu off")
         while [ -e "$WORK/stress-flooding" ]; do
             for folder in "$XDG_CACHE_HOME"/vkPost/control/*/commands; do
                 [ -d "$folder" ] || continue

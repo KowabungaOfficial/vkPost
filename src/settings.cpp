@@ -84,12 +84,16 @@ namespace vkPost
             return text;
         }
 
+        // a finite number and nothing after it ("0.5x" isn't one, as in the config)
         bool parseNumber(const std::string& text, double& value)
         {
             std::istringstream stream(text);
             stream.imbue(std::locale::classic());
             stream >> value;
-            return !stream.fail() && std::isfinite(value);
+            if (stream.fail() || !std::isfinite(value))
+                return false;
+            stream >> std::ws;
+            return stream.eof();
         }
 
         std::string lower(std::string text)
@@ -242,6 +246,24 @@ namespace vkPost
                 return false;
         }
         return true;
+    }
+
+    bool findBuiltinSetting(Config* config, const std::string& key, Setting& setting)
+    {
+        for (const auto& option : builtinOptions())
+        {
+            if (option.key != key)
+                continue;
+            for (const Setting& s : builtinSettings(config, option.effect, option.effect))
+            {
+                if (s.key == key)
+                {
+                    setting = s;
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     std::vector<Setting> builtinSettings(Config* config, const std::string& entry, const std::string& builtin)

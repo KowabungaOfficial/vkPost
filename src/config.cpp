@@ -73,6 +73,9 @@ namespace vkPost
                 return std::nullopt;
             std::string name = line.substr(first + 1, close - first - 1);
             name.erase(std::remove_if(name.begin(), name.end(), [](unsigned char c) { return std::isspace(c); }), name.end());
+            // as the config's reader: [] is no section, its lines stay in the one before
+            if (name.empty())
+                return std::nullopt;
             return name;
         }
 
@@ -650,30 +653,25 @@ namespace vkPost
         }
         const bool crlf = !lines.empty() && !lines[0].empty() && lines[0].back() == '\r';
 
-        // where each section is: its lines from begin to end (the header is before begin)
+        // where the section is: its lines from begin to end (the header is before begin). A section can be there more
+        // than once ([warm] ... [cold] ... [warm]): the reader takes the options of each, the later ones win
         struct Range
         {
             size_t begin = 0, end = 0;
-            bool   found = false;
         };
-        Range       range;
-        std::string current;
-        range.found = section.empty();
-        for (size_t i = 0; i <= lines.size(); i++)
+        std::vector<Range> ranges;
         {
-            const std::optional<std::string> header = i < lines.size() ? sectionOfLine(lines[i]) : std::optional<std::string>(std::string("\x01"));
-            if (!header)
-                continue;
-            if (current == section && (section.empty() || range.found))
+            std::string current; // the options before the first section
+            size_t      begin = 0;
+            for (size_t i = 0; i <= lines.size(); i++)
             {
-                range.end = i;
-                break;
-            }
-            current = *header;
-            if (current == section)
-            {
-                range.found = true;
-                range.begin = i + 1;
+                const std::optional<std::string> header = i < lines.size() ? sectionOfLine(lines[i]) : std::optional<std::string>(std::string("\x01"));
+                if (!header)
+                    continue;
+                if (current == section)
+                    ranges.push_back({begin, i});
+                current = *header;
+                begin   = i + 1;
             }
         }
 
@@ -684,9 +682,9 @@ namespace vkPost
                 line += "  " + comment;
             return crlf ? line + "\r" : line;
         };
-        if (range.found)
+        // options that are there, in each part of the section
+        for (const Range& range : ranges)
         {
-            // options that are there
             for (size_t i = range.begin; i < range.end; i++)
             {
                 const ConfigLine parsed = parseConfigLine(lines[i]);
@@ -702,7 +700,10 @@ namespace vkPost
                     }
                 }
             }
-            // options that are only there commented out: the first such line
+        }
+        // options that are only there commented out: the first such line
+        for (const Range& range : ranges)
+        {
             for (size_t i = range.begin; i < range.end; i++)
             {
                 const size_t first = lines[i].find_first_not_of(" \t");
@@ -721,14 +722,14 @@ namespace vkPost
             }
         }
 
-        // the rest at the end of the section, after its last line that isn't empty
+        // the rest at the end of the section's last part, after its last line that isn't empty
         std::vector<std::string> added;
         for (size_t v = 0; v < values.size(); v++)
             if (!done[v])
                 added.push_back(lineFor(v, ""));
         if (!added.empty())
         {
-            if (!range.found)
+            if (ranges.empty())
             {
                 if (!lines.empty() && !lines.back().empty() && lines.back() != "\r")
                     lines.push_back(crlf ? "\r" : "");
@@ -737,8 +738,9 @@ namespace vkPost
             }
             else
             {
-                size_t at = range.end;
-                while (at > range.begin && (lines[at - 1].empty() || lines[at - 1] == "\r"))
+                const Range& last = ranges.back();
+                size_t       at   = last.end;
+                while (at > last.begin && (lines[at - 1].empty() || lines[at - 1] == "\r"))
                     at--;
                 lines.insert(lines.begin() + at, added.begin(), added.end());
             }
@@ -760,13 +762,6 @@ namespace vkPost
                 result.shadowed.push_back(key);
         }
 
-        auto writable = [](const std::string& path) {
-            if (path.empty() || access(path.c_str(), W_OK) != 0)
-                return false;
-            const size_t slash = path.rfind('/');
-            const std::string dir = slash == std::string::npos ? "." : slash == 0 ? "/" : path.substr(0, slash);
-            return access(dir.c_str(), W_OK) == 0; // it's replaced by a renamed copy
-        };
         const std::string inUse = !appConfigFilePath.empty() ? appConfigFilePath : configFilePath;
         std::string       text;
         if (!inUse.empty())
@@ -778,13 +773,55 @@ namespace vkPost
             if (text.rfind("\xEF\xBB\xBF", 0) == 0)
                 text = text.substr(3);
         }
+        const std::string newText = setConfigOptionsInText(text, activePreset, values);
+
+        // the file a link points to (a config kept with the user's other dotfiles): it's written, the link stays
         std::string target = inUse;
-        if (!writable(inUse))
+        if (!inUse.empty())
         {
+            std::error_code       error;
+            std::filesystem::path real = std::filesystem::canonical(inUse, error);
+            if (!error)
+                target = real.string();
+        }
+        auto folderOf = [](const std::string& path) {
+            const size_t slash = path.rfind('/');
+            return slash == std::string::npos ? std::string(".") : slash == 0 ? std::string("/") : path.substr(0, slash);
+        };
+
+        // written to a copy that replaces it (a crash can't leave half a file); a file that can be written in a folder
+        // that can't, in place
+        enum class Way
+        {
+            Replace,
+            InPlace,
+            None
+        };
+        auto wayFor = [&](const std::string& path) {
+            const bool exists = access(path.c_str(), F_OK) == 0;
+            if (path.empty() || (exists && access(path.c_str(), W_OK) != 0))
+                return Way::None;
+            if (access(folderOf(path).c_str(), W_OK) == 0)
+                return Way::Replace;
+            return exists ? Way::InPlace : Way::None;
+        };
+        Way  way    = wayFor(target);
+        bool copied = false;
+        if (way == Way::None)
+        {
+            // a config the user can't write (the system's /etc/vkPost.conf): a copy in ~/.config/vkPost, which is used
+            // instead of it from then on. Not for a config that's chosen with VKPOST_CONFIG_FILE or is a game's own:
+            // a copy wouldn't be used
+            const bool chosen = !getEnv("VKPOST_CONFIG_FILE").empty() || (!getEnv("VKBASALT_CONFIG_FILE").empty() && inUse == getEnv("VKBASALT_CONFIG_FILE"));
             const std::string xdgConfig = getXdgDirectory("XDG_CONFIG_HOME", ".config");
-            if (xdgConfig.empty())
+            if (inUse.empty() && xdgConfig.empty())
             {
-                result.error = inUse.empty() ? "there is no config file and no home folder" : "can't write " + inUse;
+                result.error = "there is no config file and no home folder";
+                return result;
+            }
+            if (xdgConfig.empty() || chosen || !appConfigFilePath.empty())
+            {
+                result.error = "can't write " + inUse;
                 return result;
             }
             target = xdgConfig + "/vkPost/vkPost.conf";
@@ -796,33 +833,47 @@ namespace vkPost
             }
             std::error_code ignored;
             std::filesystem::create_directories(xdgConfig + "/vkPost", ignored);
+            way    = Way::Replace;
+            copied = true;
         }
 
-        const std::string newText   = setConfigOptionsInText(text, activePreset, values);
-        const std::string temporary = target + ".vkpost-new";
+        if (way == Way::InPlace)
         {
-            std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+            std::ofstream file(target, std::ios::binary | std::ios::trunc);
             file << newText;
             file.close();
             if (!file)
             {
-                std::remove(temporary.c_str());
                 result.error = "can't write " + target;
                 return result;
             }
         }
-        struct stat old = {};
-        if (stat(target.c_str(), &old) == 0)
-            chmod(temporary.c_str(), old.st_mode & 07777);
-        if (std::rename(temporary.c_str(), target.c_str()) != 0)
+        else
         {
-            std::remove(temporary.c_str());
-            result.error = "can't replace " + target;
-            return result;
+            const std::string temporary = target + ".vkpost-new";
+            {
+                std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+                file << newText;
+                file.close();
+                if (!file)
+                {
+                    std::remove(temporary.c_str());
+                    result.error = "can't write " + target;
+                    return result;
+                }
+            }
+            struct stat old = {};
+            if (stat(target.c_str(), &old) == 0)
+                chmod(temporary.c_str(), old.st_mode & 07777);
+            if (std::rename(temporary.c_str(), target.c_str()) != 0)
+            {
+                std::remove(temporary.c_str());
+                result.error = "can't replace " + target;
+                return result;
+            }
         }
         result.saved = true;
-        result.path  = target;
-        Logger::info("saved " + std::to_string(values.size()) + " settings to " + target + (activePreset.empty() ? "" : " [" + activePreset + "]"));
+        result.path  = copied || inUse.empty() ? target : inUse; // the name the user knows, also of a link
         return result;
     }
 } // namespace vkPost

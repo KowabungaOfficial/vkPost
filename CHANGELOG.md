@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Saving settings (the menu's Enter, `vkpost save`):
+  - A preset that's in the config twice (`[warm]` ... `[cold]` ... `[warm]`) got the change only in its first part, and the second part's value still won. Both parts get it now, and a new option goes into the last part.
+  - An empty `[]` line was taken as the start of the settings outside of the presets, which put the change where the config doesn't read it.
+  - A config that is a link (kept with other dotfiles) was replaced by a file. The file the link points to gets the change now, and the link stays.
+  - A config file that can be written, in a folder that can't, was copied to `~/.config/vkPost/vkPost.conf`. It's written in place now.
+  - A config chosen with `VKPOST_CONFIG_FILE` that can't be written was copied to `~/.config/vkPost/vkPost.conf`, where it isn't used. It says it can't write it now.
+- A setting set back to its value from before the change (Backspace on a default, Right and then Left) stayed marked as changed and was saved. Now it doesn't count as a change
+- `vkpost set` checks a built-in effect's option also when that effect isn't in use, so `vkpost set casSharpness=nonsense` can't be saved into the config. Numbers with something after them (`0.5x`) aren't numbers there either, as in the config, and `vkpost set =1` says it has no key
+- A save was in the log twice, once as "saved 1 settings"
+
+### Tests
+- A fuzzer for the on-screen text and its markup, the menu with labels and tooltips from shaders, values typed in, and saving into config files (which has to read back what it wrote), also in CI
+- The command floods of the stress tests send the settings commands too: the menu, `set` with values that fit, don't fit or aren't numbers, effects changed by `set`, `unset`, `reset` and `save` while the config reloads
+
 ## 1.0.0
 
 ### New
