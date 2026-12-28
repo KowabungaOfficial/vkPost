@@ -53,6 +53,11 @@ namespace vkPost
         bool readScreenshot(std::vector<uint8_t>& processed, std::vector<uint8_t>* original);
 
         // whether the last screenshot was taken from the SDR picture before Auto HDR's pass
+        // the size of the pending screenshot (the original's is the game's, imageExtent)
+        VkExtent2D screenshotExtent() const
+        {
+            return screenshotSize;
+        }
         bool screenshotIsGameFormat() const
         {
             return screenshotFromSource;
@@ -99,8 +104,9 @@ namespace vkPost
         HostBuffer originalBuffer;
         bool       screenshotPending       = false;
         bool       originalPending         = false;
-        uint32_t   screenshotBytesPerPixel = 0;     // of the pending screenshot
-        bool       screenshotFromSource    = false; // it is of OverlayFrame::screenshotSource (the game's format)
+        uint32_t   screenshotBytesPerPixel = 0;      // of the pending screenshot
+        VkExtent2D screenshotSize          = {0, 0}; // of the pending screenshot (the window's, or the game's)
+        bool       screenshotFromSource    = false;  // it is of OverlayFrame::screenshotSource (the game's format)
 
         bool createHostBuffer(VkDeviceSize size, VkBufferUsageFlags usage, bool preferCached, HostBuffer& buffer);
         void destroyHostBuffer(HostBuffer& buffer);

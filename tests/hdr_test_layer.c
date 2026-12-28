@@ -2,7 +2,11 @@
 // 10-bit format it has (an X server of depth 30 has A2R10G10B10), and creates such swapchains in the SDR color space of
 // the same format. The images are the same, so what vkPost writes into the "HDR10" swapchain is on the screen as it is
 // and can be read back (xwd) and decoded as PQ. Only for the tests: enable with VK_INSTANCE_LAYERS after vkPost.
+// With VKPOST_TEST_WINDOW_SIZE=WIDTHxHEIGHT the surface has that fixed size, like an X11 window (a headless surface
+// has none), for the upscaling tests.
 
+#include <stdlib.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -108,6 +112,50 @@ static VkResult VKAPI_CALL GetPhysicalDeviceSurfaceFormats2KHR(VkPhysicalDevice 
     return copied < total ? VK_INCOMPLETE : VK_SUCCESS;
 }
 
+// VKPOST_TEST_WINDOW_SIZE: the window's fixed size
+static int fixedWindowSize(VkExtent2D* size)
+{
+    const char* value = getenv("VKPOST_TEST_WINDOW_SIZE");
+    unsigned    width = 0, height = 0;
+    if (!value || sscanf(value, "%ux%u", &width, &height) != 2 || !width || !height)
+        return 0;
+    size->width  = width;
+    size->height = height;
+    return 1;
+}
+
+static void fixSize(VkSurfaceCapabilitiesKHR* capabilities)
+{
+    VkExtent2D size;
+    if (!fixedWindowSize(&size))
+        return;
+    capabilities->currentExtent  = size;
+    capabilities->minImageExtent = size;
+    capabilities->maxImageExtent = size;
+}
+
+static VkResult VKAPI_CALL GetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR* capabilities)
+{
+    PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR next =
+        (PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR) nextGetInstanceProcAddr(layerInstance, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+    VkResult result = next(physicalDevice, surface, capabilities);
+    if (result == VK_SUCCESS)
+        fixSize(capabilities);
+    return result;
+}
+
+static VkResult VKAPI_CALL GetPhysicalDeviceSurfaceCapabilities2KHR(VkPhysicalDevice                       physicalDevice,
+                                                                    const VkPhysicalDeviceSurfaceInfo2KHR* surfaceInfo,
+                                                                    VkSurfaceCapabilities2KHR*             capabilities)
+{
+    PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR next =
+        (PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR) nextGetInstanceProcAddr(layerInstance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
+    VkResult result = next ? next(physicalDevice, surfaceInfo, capabilities) : VK_ERROR_EXTENSION_NOT_PRESENT;
+    if (result == VK_SUCCESS)
+        fixSize(&capabilities->surfaceCapabilities);
+    return result;
+}
+
 static VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR* info, const VkAllocationCallbacks* allocator, VkSwapchainKHR* swapchain)
 {
     VkSwapchainCreateInfoKHR real = *info;
@@ -136,6 +184,10 @@ EXPORT PFN_vkVoidFunction VKAPI_CALL vkPostTestHdr_GetInstanceProcAddr(VkInstanc
         return (PFN_vkVoidFunction) GetPhysicalDeviceSurfaceFormatsKHR;
     if (!strcmp(name, "vkGetPhysicalDeviceSurfaceFormats2KHR"))
         return (PFN_vkVoidFunction) GetPhysicalDeviceSurfaceFormats2KHR;
+    if (!strcmp(name, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))
+        return (PFN_vkVoidFunction) GetPhysicalDeviceSurfaceCapabilitiesKHR;
+    if (!strcmp(name, "vkGetPhysicalDeviceSurfaceCapabilities2KHR"))
+        return (PFN_vkVoidFunction) GetPhysicalDeviceSurfaceCapabilities2KHR;
     if (!strcmp(name, "vkCreateSwapchainKHR"))
         return (PFN_vkVoidFunction) CreateSwapchainKHR;
     if (!strcmp(name, "vkGetInstanceProcAddr"))

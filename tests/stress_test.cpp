@@ -171,13 +171,18 @@ namespace
         std::vector<VkFence>         fences; // per frame in flight
         std::vector<VkSemaphore>     acquired;
         std::vector<VkSemaphore>     rendered; // per swapchain image
-        uint32_t                     frame     = 0;
-        uint32_t                     lastImage = 0;
+        uint32_t                     frame      = 0;
+        uint32_t                     lastImage  = 0;
+        VkExtent2D                   requested  = {};
+        int                          formatUsed = 0;
+        int                          recreated  = 0; // after VK_SUBOPTIMAL_KHR
 
         void create(Device* device, VkSurfaceKHR surf, VkExtent2D size, bool recreate, int formatIndex = 0)
         {
-            pDevice = device;
-            surface = surf;
+            pDevice    = device;
+            surface    = surf;
+            requested  = size;
+            formatUsed = formatIndex;
 
             VkSurfaceCapabilitiesKHR caps;
             CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device->physicalDevice, surface, &caps));
@@ -355,7 +360,14 @@ namespace
             info.swapchainCount     = 1;
             info.pSwapchains        = &swapchain;
             info.pImageIndices      = &lastImage;
-            CHECK(vkQueuePresentKHR(pDevice->queue, &info));
+            VkResult result         = vkQueuePresentKHR(pDevice->queue, &info);
+            CHECK(result);
+            // like a game: vkPost asks for a new swapchain (Auto HDR or upscaling turned on or off)
+            if (result == VK_SUBOPTIMAL_KHR)
+            {
+                create(pDevice, surface, requested, true, formatUsed);
+                recreated++;
+            }
         }
     };
 
@@ -557,7 +569,7 @@ namespace
             if (written % 4 == 3)
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-        std::printf("rewrote the config %d times\n", written);
+        std::printf("rewrote the config %d times, made the swapchain again %d times\n", written, s.recreated);
         s.destroy();
         d.destroy();
         vkDestroySurfaceKHR(c.instance, surface, nullptr);

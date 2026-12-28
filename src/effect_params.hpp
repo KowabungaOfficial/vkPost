@@ -34,6 +34,8 @@ namespace vkPost
     // NVIDIA Image Scaling's sharpening: nisSharpness 0 .. 1; encoding: 0 SDR, 1 scRGB, 2 HDR10 (HDR uses the SDK's PQ
     // settings on the HDR10 signal)
     SpecConstants nisConstants(Config* config, int encoding);
+    // the same for a sharpness (NIS's upscaling: upscaleSharpness)
+    SpecConstants nisConstantsFor(float sharpness, int encoding);
     // Auto HDR's last pass: autoHdrPeakBrightness, autoHdrPaperWhite, autoHdrHighlights, autoHdrGamma; outputEncoding 1
     // scRGB, 2 HDR10; expand false for the image without effects
     SpecConstants autoHdrConstants(Config* config, int outputEncoding, bool expand);

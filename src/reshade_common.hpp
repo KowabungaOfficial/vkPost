@@ -16,6 +16,9 @@ namespace reshadefx
 
 namespace vkPost
 {
+    // the name of frame generation's ReShade effect (shader/fx/FrameGen.fx), made by vkPost for frameGeneration = on
+    inline const std::string frameGenerationEffect = "vkpost_framegen";
+
     class Config;
     struct ReshadePreset;
 

@@ -257,6 +257,19 @@ namespace vkPost
     ReshadeEffectSource resolveReshadeEffect(Config* config, const std::string& effectName)
     {
         ReshadeEffectSource source;
+        // frame generation's pass (not an effect of the chain)
+        if (effectName == frameGenerationEffect)
+        {
+            for (const auto& file : builtinfx::files)
+            {
+                if (std::string(file.effect) == "framegen")
+                {
+                    source.shaderFile = std::string("vkPost/") + file.name;
+                    source.embedded   = file.source;
+                    return source;
+                }
+            }
+        }
         // a built-in effect written in ReShade FX, unless the name is set to a shader of the config
         const std::string builtin = builtinEffectName(config, effectName);
         for (const auto& file : builtinfx::files)

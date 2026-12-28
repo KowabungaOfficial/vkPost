@@ -111,6 +111,27 @@ run_cube fxaa "effects=fxaa"
 run_cube smaa-luma "effects=smaa;smaaEdgeDetection=luma"
 run_cube smaa-color "effects=smaa;smaaEdgeDetection=1"
 run_cube smaa-depth "effects=smaa;smaaEdgeDetection=depth;depthCapture=on"
+
+# frames vkPost presents between vkcube's (in images it acquires itself), with the validation layers
+VKPOST_LOG_LEVEL=info run_cube extra-bfi "effects=cas;bfi=on" "black frame insertion (2x"
+VKPOST_LOG_LEVEL=info run_cube extra-crt "effects=cas;crtBeam=on;crtBeamFrames=3" "the CRT beam simulator (3x"
+VKPOST_LOG_LEVEL=info run_cube extra-framegen "effects=cas;frameGeneration=on" "frame generation (2x"
+
+# upscaling: vkcube takes the smaller window size vkPost tells it (X11), the screenshot has the window's size
+for mode in fsr nis sharp integer bilinear; do
+    VKPOST_LOG_LEVEL=info run_cube "upscale-$mode" "effects=cas;upscale=$mode;renderScale=0.5;screenshotAtFrame=10;screenshotDir=$WORK/upscale-$mode" \
+        "upscale: the game renders at"
+    size="$(python3 -c 'import sys,os; from PIL import Image; d=sys.argv[1]; f=sorted(os.listdir(d)); print("%dx%d" % Image.open(os.path.join(d, f[-1])).size if f else "none")' "$WORK/upscale-$mode" 2>/dev/null)"
+    window="$(grep -m1 -o 'upscaled to [0-9]*x[0-9]*' "$WORK/upscale-$mode.log" | cut -d' ' -f3)"
+    if [ -n "$window" ] && [ "$size" = "$window" ]; then
+        echo "PASS  upscale-$mode-screenshot"
+        PASSED=$((PASSED + 1))
+    else
+        echo "FAIL  upscale-$mode-screenshot: $size, the window is ${window:-unknown}"
+        FAILED=$((FAILED + 1))
+        FAILED_NAMES+=("upscale-$mode-screenshot")
+    fi
+done
 run_cube deband "effects=deband"
 run_cube color "effects=color;colorSaturation=0.5;colorVibrance=0.3;colorGamma=1.2;colorTemperature=0.4"
 run_cube lut-cube "effects=lut;lutFile=$LUT_CUBE"
@@ -973,6 +994,8 @@ PYEOF
         hdr_cube autohdr "effects=cas:autohdr" 5 7 450 1000
         hdr_cube autohdr-peak "effects=autohdr;autoHdrPeakBrightness=400" 5 7 200 400
         hdr_cube autohdr-paper-white "effects=autohdr;autoHdrPaperWhite=100" 2 4 300 1000
+        # upscaled after Auto HDR's pass, in the HDR10 format
+        hdr_cube autohdr-upscale "effects=cas:autohdr;upscale=fsr;renderScale=0.5" 5 7 400 1000
         hdr_cube autohdr-effects-off "effects=autohdr;enableOnLaunch=off" 5 7 100 200
         hdr_cube autohdr-split "effects=taa:autohdr;splitView=on;screenshotAtFrame=20;screenshotOriginal=on;screenshotDir=$WORK/hdr-shots" 5 7 100 1000
         ls "$WORK"/hdr-shots/*_original.png >/dev/null 2>&1 || { echo "FAIL  autohdr-screenshots: no screenshot"; FAILED=$((FAILED + 1)); FAILED_NAMES+=("autohdr-screenshots"); }

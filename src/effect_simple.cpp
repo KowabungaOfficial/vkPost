@@ -80,6 +80,11 @@ namespace vkPost
     }
     void SimpleEffect::applyEffect(uint32_t imageIndex, VkCommandBuffer commandBuffer)
     {
+        applyIndices(imageIndex, imageIndex, commandBuffer);
+    }
+
+    void SimpleEffect::applyIndices(uint32_t inputIndex, uint32_t outputIndex, VkCommandBuffer commandBuffer)
+    {
         Logger::debug("applying SimpleEffect to cb " + convertToString(commandBuffer));
         // Used to make the Image accessable by the shader
         VkImageMemoryBarrier memoryBarrier;
@@ -91,7 +96,7 @@ namespace vkPost
         memoryBarrier.newLayout           = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         memoryBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         memoryBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        memoryBarrier.image               = inputImages[imageIndex];
+        memoryBarrier.image               = inputImages[inputIndex];
 
         memoryBarrier.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
         memoryBarrier.subresourceRange.baseMipLevel   = 0;
@@ -109,7 +114,7 @@ namespace vkPost
         secondBarrier.newLayout           = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
         secondBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         secondBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        secondBarrier.image               = inputImages[imageIndex];
+        secondBarrier.image               = inputImages[inputIndex];
 
         secondBarrier.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
         secondBarrier.subresourceRange.baseMipLevel   = 0;
@@ -125,7 +130,7 @@ namespace vkPost
         renderPassBeginInfo.sType             = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         renderPassBeginInfo.pNext             = nullptr;
         renderPassBeginInfo.renderPass        = renderPass;
-        renderPassBeginInfo.framebuffer       = framebuffers[imageIndex];
+        renderPassBeginInfo.framebuffer       = framebuffers[outputIndex];
         renderPassBeginInfo.renderArea.offset = {0, 0};
         renderPassBeginInfo.renderArea.extent = imageExtent;
         VkClearValue clearValue               = {{{0.0f, 0.0f, 0.0f, 1.0f}}};
@@ -137,7 +142,7 @@ namespace vkPost
         Logger::debug("after beginn renderpass");
 
         pLogicalDevice->vkd.CmdBindDescriptorSets(
-            commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &(imageDescriptorSets[imageIndex]), 0, nullptr);
+            commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &(imageDescriptorSets[inputIndex]), 0, nullptr);
         Logger::debug("after binding image sampler");
 
         pLogicalDevice->vkd.CmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, graphicsPipeline);

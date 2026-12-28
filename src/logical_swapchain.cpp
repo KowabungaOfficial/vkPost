@@ -12,6 +12,12 @@ namespace vkPost
                 pending.push_back(fences[i]);
             }
         }
+        // the extra frames' command buffers (created signaled: done unless submitted)
+        for (const auto& slot : extraSlots)
+        {
+            if (slot.fence != VK_NULL_HANDLE)
+                pending.push_back(slot.fence);
+        }
         if (!pending.empty())
         {
             VkResult result = pLogicalDevice->vkd.WaitForFences(pLogicalDevice->device, pending.size(), pending.data(), VK_TRUE, UINT64_MAX);
@@ -21,6 +27,7 @@ namespace vkPost
 
     void LogicalSwapchain::destroyEffectChain()
     {
+        subframePasses.clear();
         effects.clear();
         effectNames.clear();
 
@@ -86,6 +93,43 @@ namespace vkPost
                 pLogicalDevice->vkd.DestroyImage(pLogicalDevice->device, fakeImages[i], nullptr);
             }
             fakeImages.clear();
+            for (auto& slot : extraSlots)
+            {
+                if (slot.fence != VK_NULL_HANDLE)
+                {
+                    pLogicalDevice->vkd.WaitForFences(pLogicalDevice->device, 1, &slot.fence, VK_TRUE, 1000000000);
+                    pLogicalDevice->vkd.DestroyFence(pLogicalDevice->device, slot.fence, nullptr);
+                }
+                if (slot.acquired != VK_NULL_HANDLE)
+                    pLogicalDevice->vkd.DestroySemaphore(pLogicalDevice->device, slot.acquired, nullptr);
+                if (slot.commandBuffer != VK_NULL_HANDLE)
+                    pLogicalDevice->vkd.FreeCommandBuffers(pLogicalDevice->device, pLogicalDevice->commandPool, 1, &slot.commandBuffer);
+            }
+            extraSlots.clear();
+            for (VkImage image : presentSource)
+                pLogicalDevice->vkd.DestroyImage(pLogicalDevice->device, image, nullptr);
+            presentSource.clear();
+            if (presentSourceMemory != VK_NULL_HANDLE)
+            {
+                pLogicalDevice->vkd.FreeMemory(pLogicalDevice->device, presentSourceMemory, nullptr);
+                presentSourceMemory = VK_NULL_HANDLE;
+            }
+            for (VkImage image : generatedImages)
+                pLogicalDevice->vkd.DestroyImage(pLogicalDevice->device, image, nullptr);
+            generatedImages.clear();
+            if (generatedMemory != VK_NULL_HANDLE)
+            {
+                pLogicalDevice->vkd.FreeMemory(pLogicalDevice->device, generatedMemory, nullptr);
+                generatedMemory = VK_NULL_HANDLE;
+            }
+            for (VkImage image : upscaleInputs)
+                pLogicalDevice->vkd.DestroyImage(pLogicalDevice->device, image, nullptr);
+            upscaleInputs.clear();
+            if (upscaleInputMemory != VK_NULL_HANDLE)
+            {
+                pLogicalDevice->vkd.FreeMemory(pLogicalDevice->device, upscaleInputMemory, nullptr);
+                upscaleInputMemory = VK_NULL_HANDLE;
+            }
 
             if (fakeImageMemory != VK_NULL_HANDLE)
             {

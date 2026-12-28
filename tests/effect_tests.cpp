@@ -20,6 +20,7 @@
 #include "effect_smaa.hpp"
 #include "effect_vignette.hpp"
 #include "effect_reshade.hpp"
+#include "reshade_common.hpp"
 #include "effect_simple.hpp"
 #include "effect_params.hpp"
 #include "shader_sources.hpp"
@@ -999,6 +1000,30 @@ int main(int argc, char** argv)
         check(withMotion < 2.5 * sdr.step && withMotion < 0.6 * withoutMotion, "taa SDR follows moving content",
               "difference to the frame " + std::to_string(withMotion * 255) + " steps with motion estimation, "
                   + std::to_string(withoutMotion * 255) + " without");
+
+        // frame generation (shader/fx/FrameGen.fx, with taa's motion estimation): its frame is the one half way between
+        // the last frame and this one, not this one and not the two blended
+        {
+            const auto         framegen = reshadeFactory(frameGenerationEffect);
+            std::vector<Image> panning;
+            for (int f = 0; f < 6; f++)
+                panning.push_back(texture(6.0f * f, 4.0f * f, 0.2f, 0.8f));
+            const auto generated = gpu.runSequence(framegen, sdr, panning, still.get());
+            const Image halfway  = texture(6.0f * 4.5f, 4.0f * 4.5f, 0.2f, 0.8f);
+            Image       blend(size * size);
+            for (size_t p = 0; p < blend.size(); p++)
+                blend[p] = {0.5f * (panning[4][p].r + panning[5][p].r), 0.5f * (panning[4][p].g + panning[5][p].g), 0.5f * (panning[4][p].b + panning[5][p].b)};
+            const double toHalfway = difference(generated.back(), halfway), toBlend = difference(generated.back(), blend),
+                         toFrame = difference(generated.back(), panning[5]);
+            check(toHalfway < 2.5 * sdr.step && toHalfway < 0.6 * toBlend && toHalfway < 0.6 * toFrame, "frame generation SDR is half way",
+                  "difference to the frame half way " + std::to_string(toHalfway * 255) + " steps, to the two blended "
+                      + std::to_string(toBlend * 255) + ", to this frame " + std::to_string(toFrame * 255));
+            check(difference(generated[0], panning[0]) < 0.5 * sdr.step, "frame generation SDR's first frame is the frame itself", "");
+            const auto resumed = gpu.runSequence(framegen, sdr, panning, still.get(), {0, 0, 0, 0, 0, 300});
+            check(difference(resumed.back(), panning[5]) < 0.5 * sdr.step, "frame generation SDR after a pause is the frame itself", "");
+            const auto pq = gpu.runFrames(reshadeFactory(frameGenerationEffect, VK_COLOR_SPACE_HDR10_ST2084_EXT), hdr10, texture(0, 0, 0.5f, 0.75f), still.get(), 3);
+            check(maxDifference(texture(0, 0, 0.5f, 0.75f), pq.back(), false) < 2.0f / 1023.0f, "frame generation HDR10 keeps a still image", "");
+        }
 
         // frames from before a pause (the effects were off, the game stopped) are another picture: none of them is used
         std::vector<Image> paused(6, image);

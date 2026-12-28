@@ -353,6 +353,84 @@ else
     echo "SKIP  RetroArch shaders (librashader isn't installed)"
 fi
 
+# upscaling: tests/hdr_test_layer.c gives the surface a fixed size like an X11 window's (a headless one has none), the
+# program takes the smaller size vkPost tells it and vkPost upscales to the window's
+TEST_LAYER="$BUILD_DIR/tests/libvkpost-test-hdr-layer.so"
+if [ -f "$TEST_LAYER" ] && python3 -c 'import PIL' 2>/dev/null; then
+    mkdir -p "$WORK/test-layer"
+    printf '{"file_format_version": "1.1.2", "layer": {"name": "VK_LAYER_VKPOST_test_fake_hdr", "type": "GLOBAL", "library_path": "%s", "api_version": "1.3.0", "implementation_version": "1", "description": "fake HDR10 surfaces and window sizes", "functions": {"vkGetInstanceProcAddr": "vkPostTestHdr_GetInstanceProcAddr", "vkGetDeviceProcAddr": "vkPostTestHdr_GetDeviceProcAddr"}}}\n' \
+        "$TEST_LAYER" >"$WORK/test-layer/layer.json"
+    # run_upscale <name> <config> <expected screenshot: WIDTHxHEIGHT[:black-corner]> <scenario...>
+    run_upscale() {
+        local name="$1" config="$2" expected="$3"
+        shift 3
+        selected "$name" || return 0
+        local shots="$WORK/$name-shots"
+        mkdir -p "$shots"
+        VK_ADD_LAYER_PATH="$WORK/test-layer" VK_INSTANCE_LAYERS="$VK_INSTANCE_LAYERS:VK_LAYER_VKPOST_test_fake_hdr" \
+            VKPOST_TEST_WINDOW_SIZE=640x480 VKPOST_LOG_LEVEL=info run "$name" "$config;screenshotDir=$shots" "$@"
+        [ -n "$expected" ] || return 0
+        local found
+        found="$(python3 - "$shots" <<'EOF'
+import os, sys
+from PIL import Image
+files = sorted(f for f in os.listdir(sys.argv[1]) if not f.endswith("_original.png"))
+if files:
+    image = Image.open(os.path.join(sys.argv[1], files[-1])).convert("RGB")
+    corner = image.getpixel((1, 1))
+    print("%dx%d%s" % (image.width, image.height, ":black-corner" if max(corner) < 4 else ""))
+else:
+    print("no screenshot")
+EOF
+)"
+        if [ "$found" = "$expected" ]; then
+            echo "PASS  $name-screenshot"
+            PASSED=$((PASSED + 1))
+        else
+            echo "FAIL  $name-screenshot: $found, expected $expected"
+            FAILED=$((FAILED + 1))
+            FAILED_NAMES+=("$name-screenshot")
+        fi
+    }
+    run_upscale "upscale-fsr" "effects=cas;upscale=fsr;renderScale=0.5;screenshotAtFrame=50" 640x480 frames 60
+    run_upscale "upscale-nis" "effects=cas;upscale=nis;renderScale=0.6;upscaleSharpness=0.7;screenshotAtFrame=50" 640x480 frames 60
+    run_upscale "upscale-fsr-no-rcas" "effects=smaa;upscale=fsr;upscaleSharpness=0;renderScale=0.67;screenshotAtFrame=50" 640x480 frames 60
+    run_upscale "upscale-integer" "effects=cas;upscale=integer;renderResolution=300x200;screenshotAtFrame=50" 640x480:black-corner frames 60
+    run_upscale "upscale-sharp-overlay" "effects=none;upscale=sharp;renderScale=0.4;screenshotAtFrame=50;screenshotOriginal=on;splitViewOnLaunch=on;osdOnLaunch=on" \
+        640x480 frames 60
+    run_upscale "upscale-bilinear-multi" "effects=cas;upscale=bilinear" "" multi
+    run_upscale "upscale-resize" "effects=smaa:cas;upscale=fsr;renderScale=0.7" "" resize
+    run_upscale "upscale-threads" "effects=cas;upscale=fsr" "" threads
+    run_upscale "upscale-formats" "effects=color;upscale=fsr;renderScale=0.5" "" formats
+    # turned on and off while running: the program makes its swapchain again when vkPost asks (VK_SUBOPTIMAL_KHR)
+    STRESS_EXPECTED_ERRORS='upscale: unknown upscaler|some effects could not be loaded|config reloaded: ' \
+        VKPOST_STRESS_CHAINS=$'cas\nupscale = fsr\nrenderScale = 0.5|smaa\nupscale = off|none\nupscale = integer\nrenderScale = 0.5|cas\nupscale = sharp\nrenderScale = 0.6|cas\nupscale = nonsense' \
+        run_upscale "upscale-reload" "" "" reload
+else
+    echo "SKIP  upscaling (the test layer or python3-pil missing)"
+fi
+
+# frames vkPost presents between the game's: black frames, CRT subframes and generated frames, each in a swapchain image
+# vkPost acquires itself, under the validation layers (synchronization of its own submissions and presents)
+for mode in "bfi=on" "bfi=on;bfiFrames=3" "crtBeam=on" "crtBeam=on;crtBeamFrames=8" "frameGeneration=on"; do
+    tag="$(tr -c 'a-zA-Z0-9' '-' <<<"$mode" | sed 's/-*$//')"
+    run "extra-$tag-frames" "effects=cas;$mode" frames 60
+    run "extra-$tag-none" "effects=none;$mode" frames 30
+    run "extra-$tag-resize" "effects=smaa;$mode" resize
+    run "extra-$tag-multi" "effects=cas;$mode" multi
+    run "extra-$tag-threads" "effects=cas;$mode" threads 40
+    run "extra-$tag-overlay" "effects=color;$mode;$OVERLAY;screenshotAtFrame=5:20" frames 30
+done
+# with upscaling and the HDR formats (the subframes and generated frames in the window's size and format)
+run_upscale "extra-crt-upscale" "effects=cas;crtBeam=on;crtBeamFrames=3;upscale=fsr;renderScale=0.5" "" frames 40
+run_upscale "extra-framegen-upscale" "effects=cas;frameGeneration=on;upscale=sharp;renderScale=0.5" "" frames 40
+run "extra-crt-formats" "effects=color;crtBeam=on" formats
+run "extra-framegen-formats" "effects=color;frameGeneration=on" formats
+# switched while running: the program makes its swapchain again when vkPost asks (a new image count and present mode)
+STRESS_EXPECTED_ERRORS='only one of frameGeneration|config reloaded: |some effects could not be loaded|crtBeamFrames: ' \
+    VKPOST_STRESS_CHAINS=$'cas\nbfi = on|cas\ncrtBeam = on\ncrtBeamFrames = 4|none\nframeGeneration = on|smaa\nbfi = on\ncrtBeam = on|cas|cas\ncrtBeam = on\ncrtBeamFrames = 12' \
+    run "extra-reload" "" reload
+
 # depth capture: the scene's depth buffer of several, in the layouts games leave it in, turned on and off while running
 if [ -f "$DEPTH_TEST" ] && python3 -c 'import PIL' 2>/dev/null; then
     for variant in renderpass readonly dynamic stencil imageless secondary order resize memreq; do

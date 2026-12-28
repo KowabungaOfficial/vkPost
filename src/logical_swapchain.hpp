@@ -7,8 +7,10 @@
 #include <vector>
 #include <memory>
 #include <deque>
+#include <string>
 
 #include "effect.hpp"
+#include "presentation.hpp"
 #include "overlay.hpp"
 
 #include "vulkan_include.hpp"
@@ -23,7 +25,39 @@ namespace vkPost
         LogicalDevice*           pLogicalDevice;
         VkSwapchainCreateInfoKHR swapchainCreateInfo; // pNext is cleared, pQueueFamilyIndices points into queueFamilyIndices
         std::vector<uint32_t>    queueFamilyIndices;
-        VkExtent2D               imageExtent;
+        VkExtent2D               imageExtent;  // the game's images, and the effects'
+        VkExtent2D               outputExtent; // the swapchain's (the window's): larger than imageExtent with upscaling
+        // upscaling: the game renders at imageExtent, the last pass upscales into the swapchain (see effect_upscale.hpp)
+        bool        upscaled = false;
+        std::string upscaleError; // why upscaling wasn't possible for this swapchain
+        // Frames vkPost presents between the game's (presentation.hpp): black frame insertion, the CRT beam simulator
+        // and frame generation, fixed for a swapchain (they change its image count and present mode)
+        PresentationMode presentation;
+        VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR; // the swapchain's
+        // the picture after the effects, for the CRT beam simulator's subframes and frame generation (the window's size
+        // and format); empty: the effects write the swapchain images
+        std::vector<VkImage> presentSource;
+        VkDeviceMemory       presentSourceMemory = VK_NULL_HANDLE;
+        // frame generation: the frames in between, per image index of the game's frame
+        std::vector<VkImage> generatedImages;
+        VkDeviceMemory       generatedMemory = VK_NULL_HANDLE;
+        // the CRT beam simulator's pass of each subframe (the first one is the last effect of the chain)
+        std::vector<std::shared_ptr<class SimpleEffect>> subframePasses;
+        // the command buffers of the extra frames, with their fence and the semaphore of the image acquired for them
+        struct ExtraSlot
+        {
+            VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+            VkFence         fence         = VK_NULL_HANDLE;
+            VkSemaphore     acquired      = VK_NULL_HANDLE;
+        };
+        std::vector<ExtraSlot> extraSlots;
+        size_t                 nextExtraSlot = 0;
+        uint64_t               lastPresentNs = 0;   // frame generation's pacing without vsync
+        double                 frameNs       = 0.0; // the time between the game's frames, averaged
+        std::string            recreateMessage;     // shown when the game is asked for a new swapchain
+        // with Auto HDR and upscaling: Auto HDR's pass writes these (the window's HDR format, the game's size)
+        std::vector<VkImage> upscaleInputs;
+        VkDeviceMemory       upscaleInputMemory = VK_NULL_HANDLE;
         VkFormat                 format; // the game's, of the images it renders to and the effects use
         // Auto HDR: the swapchain itself is HDR (1 HDR10, 2 scRGB) though the game asked for SDR; outputFormat and
         // outputColorSpace are the swapchain's (the same as the game's without Auto HDR)
