@@ -3,6 +3,7 @@
 ## 1.0.0
 
 ### New
+- vkPost looks like its logo: the on-screen messages, the settings menu and the before/after view are drawn in the logo's red and white, in boxes with rounded corners and a white outline. Messages start with the README's red arrow, the menu has a red header, the selected setting is on a red strip, effect names and changed settings are red, the keys are gray. The before/after view's divider is red with white edges, and its "vkPost" label is red. The Steam Deck plugin has the arrow as its icon and in its title, and the effect names in red; `vkpost status` and `vkpost settings` print the names in red on a terminal (not into files or programs, and not with `NO_COLOR`)
 - A settings menu in the game ([vkBasalt#163](https://github.com/DadSchoorse/vkBasalt/issues/163), [#241](https://github.com/DadSchoorse/vkBasalt/issues/241), [#98](https://github.com/DadSchoorse/vkBasalt/issues/98)), opened with `menuKey` (`End` by default), in Vulkan and OpenGL games. It lists the settings of the effects in use, the built-in effects' options and the uniforms of ReShade shaders with their labels, ranges, steps, choices and tooltips from the shader:
   - Up/Down select a setting, PgUp/PgDn jump between effects, Left/Right change it (Shift: ten steps, repeating while held).
   - Backspace sets it back to its default, Enter saves the changed settings into the config file.

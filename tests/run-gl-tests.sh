@@ -453,7 +453,9 @@ if [ -z "$shot" ]; then
 else
     color_near "$(png_pixel "$shot" 160 120)" "$RED" || problems+="left half is $(png_pixel "$shot" 160 120), not the original; "
     color_near "$(png_pixel "$shot" 480 120)" "$GRAY_TOP" || problems+="right half is $(png_pixel "$shot" 480 120); "
-    color_near "$(png_pixel "$shot" 320 120)" "240,240,235" || problems+="no divider; "
+    # the divider: vkPost's red between two white edges
+    color_near "$(png_pixel "$shot" 320 120)" "164,30,34" || problems+="no divider ($(png_pixel "$shot" 320 120)); "
+    color_near "$(png_pixel "$shot" 319 120)" "247,236,237" || problems+="no white edge on the divider ($(png_pixel "$shot" 319 120)); "
     color_near "$(png_pixel "$shot" 20 20)" "$RED" || problems+="the message is in the screenshot; "
 fi
 # the message box at the top left of the window

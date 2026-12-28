@@ -6,6 +6,7 @@
 #include "vulkan_include.hpp"
 
 #include "logical_device.hpp"
+#include "pixels.hpp"
 
 namespace vkPost
 {
@@ -61,11 +62,12 @@ namespace vkPost
 
         struct TextRegion
         {
-            VkDeviceSize offset;
-            uint32_t     width;
-            uint32_t     height;
-            int32_t      x;
-            int32_t      y;
+            VkDeviceSize         offset;
+            uint32_t             width;
+            uint32_t             height;
+            int32_t              x;
+            int32_t              y;
+            std::vector<BoxSpan> spans; // what to copy of it: not the rounded corners
         };
 
         LogicalSwapchain* pLogicalSwapchain;

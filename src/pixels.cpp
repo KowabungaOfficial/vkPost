@@ -190,77 +190,227 @@ namespace vkPost
         }
     }
 
-    TextBox layoutText(const std::string& text, uint32_t scale, uint32_t maxColumns)
+    std::string plainText(const std::string& text)
+    {
+        std::string plain;
+        plain.reserve(text.size());
+        for (char c : text)
+        {
+            if (c == TextArrow)
+                plain += '>';
+            else if (c != TextTitle && c != TextSelected && c != TextMuted && c != TextRed && c != TextPlain)
+                plain += c;
+        }
+        return plain;
+    }
+
+    std::string withoutMarkup(const std::string& text)
+    {
+        std::string out = text;
+        for (char& c : out)
+        {
+            const unsigned char u = static_cast<unsigned char>(c);
+            if ((u < 0x20 && c != '\n') || u == 0x7F)
+                c = '?';
+        }
+        return out;
+    }
+
+    namespace
+    {
+        // the README's arrow: a triangle pointing right, in the 8x8 font's bit order (bit x is column x)
+        constexpr unsigned char arrowGlyph[8] = {0x06, 0x0E, 0x1E, 0x3E, 0x1E, 0x0E, 0x06, 0x00};
+
+        enum class LineStyle
+        {
+            Normal,
+            Title,
+            Selected,
+            Muted
+        };
+
+        struct Glyph
+        {
+            const unsigned char* bits;
+            bool                 red;
+        };
+
+        struct Line
+        {
+            LineStyle          style = LineStyle::Normal;
+            std::vector<Glyph> glyphs;
+        };
+
+        Line parseLine(const std::string& text)
+        {
+            Line   line;
+            size_t i = 0;
+            if (!text.empty() && (text[0] == TextTitle || text[0] == TextSelected || text[0] == TextMuted))
+            {
+                line.style = text[0] == TextTitle ? LineStyle::Title : text[0] == TextSelected ? LineStyle::Selected : LineStyle::Muted;
+                i          = 1;
+            }
+            bool red = false;
+            for (; i < text.size(); i++)
+            {
+                const unsigned char ch = static_cast<unsigned char>(text[i]);
+                if (text[i] == TextRed)
+                    red = true;
+                else if (text[i] == TextPlain)
+                    red = false;
+                else if (text[i] == TextArrow)
+                    line.glyphs.push_back({arrowGlyph, true});
+                else
+                    line.glyphs.push_back({font8x8[(ch < 0x20 || ch > 0x7E ? '?' : ch) - 0x20], red});
+            }
+            return line;
+        }
+    } // namespace
+
+    TextBox layoutText(const std::string& text, uint32_t scale, uint32_t maxColumns, bool arrow)
     {
         scale = std::max(scale, 1u);
 
-        std::vector<std::string> lines;
-        size_t                   start = 0;
+        std::vector<Line> lines;
+        size_t            start = 0;
         while (true)
         {
             size_t end = text.find('\n', start);
-            lines.push_back(text.substr(start, end == std::string::npos ? std::string::npos : end - start));
+            lines.push_back(parseLine(text.substr(start, end == std::string::npos ? std::string::npos : end - start)));
             if (end == std::string::npos)
                 break;
             start = end + 1;
+        }
+        if (arrow)
+        {
+            const Glyph space = {font8x8[0], false};
+            lines[0].glyphs.insert(lines[0].glyphs.begin(), {{arrowGlyph, true}, space});
         }
 
         maxColumns     = std::max(maxColumns, 4u);
         size_t columns = 1;
         for (auto& line : lines)
         {
-            if (line.size() > maxColumns)
+            if (line.glyphs.size() > maxColumns)
             {
-                line = line.substr(0, maxColumns - 3) + "...";
+                line.glyphs.resize(maxColumns - 3);
+                const Glyph dot = {font8x8['.' - 0x20], false};
+                line.glyphs.insert(line.glyphs.end(), {dot, dot, dot});
             }
-            columns = std::max(columns, line.size());
+            columns = std::max(columns, line.glyphs.size());
         }
 
+        const uint32_t border     = scale;
         const uint32_t padding    = 5 * scale;
-        const uint32_t accent     = 2 * scale;
         const uint32_t lineHeight = 10 * scale; // 8 rows of glyph and 2 of spacing
+        const uint32_t inset      = border + padding;
+
+        // where each line goes: a title in the first line is a header, a red strip from the outline down to a little below
+        // its text, with some space after it
+        const bool            header = lines[0].style == LineStyle::Title;
+        std::vector<uint32_t> lineY(lines.size());
+        uint32_t              headerEnd = 0;
+        // a box of only a title is all header, as large as a box of a line
+        const bool onlyTitle = header && lines.size() == 1;
+        for (size_t l = 0; l < lines.size(); l++)
+        {
+            if (l == 0)
+                lineY[l] = header && !onlyTitle ? border + 4 * scale : inset;
+            else if (l == 1 && header)
+                lineY[l] = headerEnd + 4 * scale;
+            else
+                lineY[l] = lineY[l - 1] + lineHeight;
+            if (l == 0 && header)
+                headerEnd = onlyTitle ? lineY[0] + 8 * scale + inset - border : lineY[0] + 11 * scale;
+        }
 
         TextBox box;
-        box.width  = accent + 2 * padding + uint32_t(columns) * 8 * scale;
-        box.height = 2 * padding + uint32_t(lines.size()) * lineHeight - 2 * scale;
+        box.width  = 2 * inset + uint32_t(columns) * 8 * scale;
+        box.height = std::max(lineY.back() + 8 * scale + inset, headerEnd + border);
         box.roles.assign(size_t(box.width) * box.height, TextBox::Background);
+        auto at = [&](uint32_t x, uint32_t y) -> uint8_t& { return box.roles[size_t(y) * box.width + x]; };
 
-        for (uint32_t y = 0; y < box.height; y++)
+        // the red strips behind the header and the selected lines, from outline to outline
+        for (size_t l = 0; l < lines.size(); l++)
         {
-            for (uint32_t x = 0; x < accent; x++)
-            {
-                box.roles[size_t(y) * box.width + x] = TextBox::Accent;
-            }
+            uint32_t top = 0, bottom = 0;
+            if (l == 0 && header)
+                top = border, bottom = headerEnd;
+            else if (lines[l].style == LineStyle::Title || lines[l].style == LineStyle::Selected)
+                top = lineY[l] - scale, bottom = lineY[l] + 9 * scale;
+            bottom = std::min(bottom, box.height - border);
+            for (uint32_t y = top; y < bottom; y++)
+                for (uint32_t x = border; x < box.width - border; x++)
+                    at(x, y) = TextBox::Accent;
         }
 
         for (size_t l = 0; l < lines.size(); l++)
         {
-            for (size_t c = 0; c < lines[l].size(); c++)
+            const bool onRed = lines[l].style == LineStyle::Title || lines[l].style == LineStyle::Selected;
+            for (size_t c = 0; c < lines[l].glyphs.size(); c++)
             {
-                unsigned char ch = static_cast<unsigned char>(lines[l][c]);
-                if (ch < 0x20 || ch > 0x7E)
-                {
-                    ch = '?';
-                }
-                const unsigned char* glyph = font8x8[ch - 0x20];
-                uint32_t             x0    = accent + padding + uint32_t(c) * 8 * scale;
-                uint32_t             y0    = padding + uint32_t(l) * lineHeight;
+                const Glyph&   glyph = lines[l].glyphs[c];
+                const uint8_t  role  = onRed ? TextBox::Text
+                                       : glyph.red ? TextBox::AccentText
+                                       : lines[l].style == LineStyle::Muted ? TextBox::Muted
+                                                                            : TextBox::Text;
+                const uint32_t x0    = inset + uint32_t(c) * 8 * scale;
+                const uint32_t y0    = lineY[l];
                 for (uint32_t gy = 0; gy < 8; gy++)
                 {
                     for (uint32_t gx = 0; gx < 8; gx++)
                     {
-                        if (!(glyph[gy] & (1u << gx)))
+                        if (!(glyph.bits[gy] & (1u << gx)))
                             continue;
                         for (uint32_t sy = 0; sy < scale; sy++)
                         {
-                            uint8_t* row = &box.roles[size_t(y0 + gy * scale + sy) * box.width + x0 + gx * scale];
-                            std::memset(row, TextBox::Text, scale);
+                            uint8_t* row = &at(x0 + gx * scale, y0 + gy * scale + sy);
+                            std::memset(row, role, scale);
                         }
                     }
                 }
             }
         }
+
+        // rounded corners with the outline following them
+        const float radius = float(std::min({4 * scale, box.width / 2, box.height / 2}));
+        for (uint32_t y = 0; y < box.height; y++)
+        {
+            for (uint32_t x = 0; x < box.width; x++)
+            {
+                const float cx = x + 0.5f < radius ? radius : (x + 0.5f > box.width - radius ? box.width - radius : x + 0.5f);
+                const float cy = y + 0.5f < radius ? radius : (y + 0.5f > box.height - radius ? box.height - radius : y + 0.5f);
+                const float d  = std::hypot(x + 0.5f - cx, y + 0.5f - cy); // from the inner rectangle the corners round
+                const bool  corner = cx != x + 0.5f && cy != y + 0.5f;
+                if (corner && d > radius)
+                    at(x, y) = TextBox::Transparent;
+                else if ((corner && d > radius - border) || x < border || y < border || x >= box.width - border || y >= box.height - border)
+                    at(x, y) = TextBox::Border;
+            }
+        }
         return box;
+    }
+
+    std::vector<BoxSpan> opaqueSpans(const TextBox& box)
+    {
+        std::vector<BoxSpan> spans;
+        for (uint32_t y = 0; y < box.height; y++)
+        {
+            uint32_t first = 0;
+            while (first < box.width && box.roles[size_t(y) * box.width + first] == TextBox::Transparent)
+                first++;
+            uint32_t last = box.width;
+            while (last > first && box.roles[size_t(y) * box.width + last - 1] == TextBox::Transparent)
+                last--;
+            if (last <= first)
+                continue;
+            // rows with the same inset make one rectangle
+            if (!spans.empty() && spans.back().x == first && spans.back().width == last - first && spans.back().y + spans.back().height == y)
+                spans.back().height++;
+            else
+                spans.push_back({first, y, last - first, 1});
+        }
+        return spans;
     }
 
     std::vector<uint8_t> packTextBox(const TextBox& box, VkFormat format, VkColorSpaceKHR colorSpace)
@@ -270,10 +420,10 @@ namespace vkPost
         if (layout == Layout::Unsupported)
             return {};
 
-        // background, text, accent as sRGB colors
-        const float colors[3][3] = {{0.07f, 0.075f, 0.09f}, {0.94f, 0.94f, 0.92f}, {0.23f, 0.78f, 0.69f}};
-        uint8_t     pixels[3][8];
-        for (int i = 0; i < 3; i++)
+        // the colors of the roles, in their order; a transparent pixel isn't drawn, it gets the background
+        const float* colors[7] = {palette::background, palette::text, palette::red, palette::lightRed, palette::muted, palette::text, palette::background};
+        uint8_t      pixels[7][8];
+        for (int i = 0; i < 7; i++)
         {
             writePixel(pixels[i], layout, encode(colors[i][0], colorSpace), encode(colors[i][1], colorSpace), encode(colors[i][2], colorSpace));
         }
@@ -281,7 +431,7 @@ namespace vkPost
         std::vector<uint8_t> out(box.roles.size() * bpp);
         for (size_t i = 0; i < box.roles.size(); i++)
         {
-            std::memcpy(&out[i * bpp], pixels[std::min<uint8_t>(box.roles[i], 2)], bpp);
+            std::memcpy(&out[i * bpp], pixels[std::min<uint8_t>(box.roles[i], 6)], bpp);
         }
         return out;
     }

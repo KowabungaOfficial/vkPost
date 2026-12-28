@@ -256,9 +256,17 @@ namespace
         CHECK(flag.parse("yes") && flag.configValue() == "on" && !flag.parse("maybe"));
 
         // the menu: the selected row is marked, changed settings have a *, a long list shows a window around the selection
-        const std::string menu = settingsMenuText(cas, 1, "vkPost settings", {"casDenoise"}, "saved");
-        CHECK(menu.find("> casDenoise") != std::string::npos && menu.find("0.00 *") != std::string::npos);
-        CHECK(menu.find("\nsaved") != std::string::npos);
+        // (with markup: the title is the header, the selected line on a red strip with the arrow, the keys gray)
+        const std::string menu  = settingsMenuText(cas, 1, "vkPost settings", {"casDenoise"}, "saved");
+        const std::string plain = plainText(menu);
+        CHECK(plain.find("> casDenoise") != std::string::npos && plain.find("0.00 *") != std::string::npos);
+        CHECK(plain.find("\nsaved") != std::string::npos && plain.rfind("vkPost settings\n", 0) == 0);
+        CHECK(menu[0] == TextTitle && menu.find(std::string("\n") + TextSelected + TextArrow + " casDenoise") != std::string::npos);
+        CHECK(menu.find(std::string("\n") + TextMuted + "Up/Down") != std::string::npos);
+        // a shader's label can't bring markup of its own
+        std::vector<Setting> odd = {cas[0]};
+        odd[0].label = std::string("a") + TextTitle + "b" + TextArrow;
+        CHECK(plainText(settingsMenuText(odd, 5, "t", {}, "")).find("a?b?") != std::string::npos);
         std::vector<Setting> many;
         for (int i = 0; i < 40; i++)
         {
@@ -267,7 +275,7 @@ namespace
             s.key      = s.label;
             many.push_back(s);
         }
-        const std::string window = settingsMenuText(many, 30, "t", {}, "");
+        const std::string window = plainText(settingsMenuText(many, 30, "t", {}, ""));
         CHECK(window.find("> setting30") != std::string::npos && window.find("setting5 ") == std::string::npos && window.find("...") != std::string::npos);
 
         // the settings file: a line per setting
@@ -977,19 +985,45 @@ namespace
 
     void testTextLayout()
     {
+        // an outline of one pixel per scale, padding of 5, rounded corners outside of which nothing is drawn
         TextBox box = layoutText("Hi", 1);
-        CHECK(box.width == 2 + 2 * 5 + 2 * 8);
-        CHECK(box.height == 2 * 5 + 8);
+        CHECK(box.width == 2 * (1 + 5) + 2 * 8);
+        CHECK(box.height == 2 * (1 + 5) + 8);
         CHECK(box.roles.size() == size_t(box.width) * box.height);
-        CHECK(box.roles[0] == TextBox::Accent && box.roles[box.width - 1] == TextBox::Background);
+        CHECK(box.roles[0] == TextBox::Transparent && box.roles[box.width / 2] == TextBox::Border);
+        CHECK(box.roles[size_t(box.height / 2) * box.width] == TextBox::Border && box.roles[size_t(box.height / 2) * box.width + 3] == TextBox::Background);
         CHECK(std::count(box.roles.begin(), box.roles.end(), TextBox::Text) > 10);
+        CHECK(std::count(box.roles.begin(), box.roles.end(), TextBox::AccentText) == 0);
+
+        // the parts to draw cover every pixel but the corners, once
+        size_t covered = 0;
+        for (const BoxSpan& span : opaqueSpans(box))
+        {
+            CHECK(span.x + span.width <= box.width && span.y + span.height <= box.height);
+            for (uint32_t y = span.y; y < span.y + span.height; y++)
+                for (uint32_t x = span.x; x < span.x + span.width; x++)
+                    covered += box.roles[size_t(y) * box.width + x] != TextBox::Transparent;
+        }
+        CHECK(covered == size_t(std::count_if(box.roles.begin(), box.roles.end(), [](uint8_t r) { return r != TextBox::Transparent; })));
+        CHECK(opaqueSpans(box).size() < box.height);
 
         TextBox two = layoutText("a\nlonger line", 2);
-        CHECK(two.width == 2 * 2 + 2 * 10 + 11 * 16);
-        CHECK(two.height == 2 * 10 + 2 * 20 - 4);
+        CHECK(two.width == 2 * (2 + 10) + 11 * 16);
+        CHECK(two.height == 2 * (2 + 10) + 20 + 16);
 
         TextBox cut = layoutText(std::string(200, 'x'), 1, 20);
-        CHECK(cut.width == 2 + 10 + 20 * 8);
+        CHECK(cut.width == 2 * (1 + 5) + 20 * 8);
+
+        // the README's arrow in red before the first line; red text; gray lines; a header and a selected line on red
+        TextBox arrow = layoutText("Hi", 1, 96, true);
+        CHECK(arrow.width == 2 * (1 + 5) + 4 * 8 && std::count(arrow.roles.begin(), arrow.roles.end(), TextBox::AccentText) > 10);
+        TextBox marked = layoutText(std::string(1, TextTitle) + "Title\n" + TextRed + "red\n" + TextMuted + "gray\n" + TextSelected + "sel", 1);
+        CHECK(marked.roles[size_t(3) * marked.width + marked.width / 2] == TextBox::Accent); // the header goes up to the outline
+        CHECK(std::count(marked.roles.begin(), marked.roles.end(), TextBox::AccentText) > 10);
+        CHECK(std::count(marked.roles.begin(), marked.roles.end(), TextBox::Muted) > 10);
+        CHECK(marked.roles[size_t(marked.height - 6 - 4) * marked.width + marked.width - 3] == TextBox::Accent); // the selected line's strip
+        CHECK(plainText(std::string(1, TextTitle) + "a" + TextArrow + TextRed + "b" + TextPlain) == "a>b");
+        CHECK(withoutMarkup(std::string("a\x01" "b\x7F\n")) == "a?b?\n");
 
         // characters outside of printable ASCII don't crash or go out of bounds
         TextBox odd = layoutText("\xC3\xA4\t\x01\x7F", 3);
