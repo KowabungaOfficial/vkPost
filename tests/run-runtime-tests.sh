@@ -698,8 +698,9 @@ CONF
     press F9
     press F11
     if [ -n "$WID" ] && timeout 20 import -window "$WID" "$WORK/split.png"; then
-        left=$(region_saturation "$WORK/split.png" 150x240+0+0)
-        right=$(region_saturation "$WORK/split.png" 150x240+170+0)
+        # above the labels at the bottom: the "vkPost" one is red
+        left=$(region_saturation "$WORK/split.png" 150x180+0+0)
+        right=$(region_saturation "$WORK/split.png" 150x180+170+0)
         awk -v l="$left" -v r="$right" 'BEGIN { exit !(l > 0.02 && r < 0.01) }' \
             || problems+="split view: left half should be in color, right half gray (left $left, right $right); "
     fi
