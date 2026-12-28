@@ -124,7 +124,7 @@ sudo pacman -U vkPost-1.0.1-Arch-32bit.pkg.tar.zst
 
 Like the AUR package, these install the default config to `/etc/vkPost.conf`.
 
-### Fedora and openSUSE (.rpm)
+### <img style="width: 30px; height: 30px;" src="misc/FedoraLogo.svg"> <img style="width: 30px; height: 30px;" src="misc/OpenSUSELogo.svg"> Fedora and openSUSE (.rpm)
 Download `vkPost-<version>-Fedora-openSUSE-64bit.rpm` and, for 32-bit games, `vkPost-<version>-Fedora-openSUSE-32bit.rpm` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) and install both (0.9.0 and earlier call them `vkpost-<version>-1.fc44.x86_64.rpm` and `vkpost-32bit-<version>-1.fc44.i686.rpm`).
 
 Fedora:
@@ -159,7 +159,7 @@ Then add the launcher to the launch options of a game, with the full path the in
 
 To remove it again: `./install.sh --uninstall` (your config is kept, the compiled shaders in `~/.cache/vkPost` are removed).
 
-### Flatpak (Flatpak Steam, Faugus Launcher and other Flatpak apps)
+### <img style="width: 45px; height: 45px;" src="misc/FlatpakLogo.svg"> Flatpak (Flatpak Steam, Faugus Launcher and other Flatpak apps)
 Flatpak apps can't use a vkPost installed on the system, they need vkPost's Flatpak extension `org.freedesktop.Platform.VulkanLayer.vkPost`. It contains the 64 and the 32-bit layer and works with apps whose runtime is freedesktop 26.08 or based on it (like GNOME 51), such as Steam (`com.valvesoftware.Steam`) and Faugus Launcher (`io.github.Faugus.faugus-launcher`).
 
 Download `vkPost-<version>-Flatpak.flatpak` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) (0.9.0 and earlier: `vkPost-<version>.flatpak`) and install it:
