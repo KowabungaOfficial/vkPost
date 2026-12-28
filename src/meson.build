@@ -1,6 +1,12 @@
 subdir('shader')
 subdir('reshade')
 
+# the built-in effects written as ReShade FX shaders (see shader/fx/embed_fx.py)
+builtin_fx = custom_target('builtin_fx',
+    input: files('shader/fx/TAA.fx', 'shader/fx/CMAA2.fx'),
+    output: 'builtin_fx.hpp',
+    command: [find_program('python3'), files('shader/fx/embed_fx.py'), '@OUTPUT@', '@INPUT@'])
+
 vkPost_src = [
     'buffer.cpp',
     'command_buffer.cpp',
@@ -17,6 +23,7 @@ vkPost_src = [
     'effect_lut.cpp',
     'effect_rcas.cpp',
     'effect_vignette.cpp',
+    'effect_autohdr.cpp',
     'effect_params.cpp',
     'effect_reshade.cpp',
     'effect_simple.cpp',
@@ -46,6 +53,7 @@ vkPost_src = [
     'remote_control.cpp',
     'reshade_uniforms.cpp',
     'runtime_control.cpp',
+    'frame_limiter.cpp',
     'sampler.cpp',
     'screenshot.cpp',
     'settings.cpp',
@@ -109,7 +117,7 @@ if get_option('static_libstdcxx')
 endif
 
 vkpost_layer = shared_library(meson.project_name().to_lower(),
-    vkPost_src, shader_include,
+    vkPost_src, shader_include, builtin_fx,
     link_with: [keyboard_input_x11_lib],
     cpp_args: vkPost_cpp_args,
     c_args: stb_c_args,
@@ -140,6 +148,7 @@ if get_option('opengl')
         'remote_control.cpp',
         'reshade_uniforms.cpp',
         'runtime_control.cpp',
+        'frame_limiter.cpp',
         'screenshot.cpp',
         'settings.cpp',
         'stb_image.c',
@@ -179,7 +188,7 @@ if get_option('opengl')
     endif
 
     shared_library('vkpost-gl',
-        gl_common_src, gl_src, gl_shader_sources,
+        gl_common_src, gl_src, gl_shader_sources, builtin_fx,
         link_with: [keyboard_input_x11_lib],
         cpp_args: vkPost_cpp_args,
         c_args: stb_c_args,
@@ -204,6 +213,7 @@ if get_option('opengl')
     endif
     gl_launcher_conf = configuration_data()
     gl_launcher_conf.set('gl_library', gl_library)
+    gl_launcher_conf.set('sysconfdir', get_option('prefix') / get_option('sysconfdir'))
     configure_file(input: 'vkpost.in',
         output: 'vkpost',
         configuration: gl_launcher_conf,

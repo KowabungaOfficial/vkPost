@@ -328,6 +328,8 @@ void main()
                     }
                 }
             }
+            for (auto& setting : generalSettings(config.get()))
+                result.push_back(std::move(setting));
             return result;
         }
 
@@ -1122,6 +1124,14 @@ void main()
             return;
         }
         render(*slot, width, height);
+    }
+
+    void limitFrame(bool afterSwap)
+    {
+        // the limiter has a lock of its own: the wait doesn't keep other contexts' threads waiting
+        if (bypassed || control.limiter.early() != afterSwap)
+            return;
+        control.limiter.wait();
     }
 
     namespace

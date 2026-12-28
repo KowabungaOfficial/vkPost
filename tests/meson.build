@@ -12,11 +12,14 @@ unit_tests = executable('vkpost-unit-tests',
     '../src/reshade_preset.cpp',
     '../src/remote_control.cpp',
     '../src/runtime_control.cpp',
+    '../src/frame_limiter.cpp',
+    '../src/effect_params.cpp',
     '../src/screenshot.cpp',
     '../src/settings.cpp',
     '../src/stb_image.c',
     '../src/stb_image_resize.c',
     '../src/stb_image_write.c',
+    builtin_fx,
     include_directories : vkPost_include_path,
     dependencies : [x11_dep, reshade_dep, stb_deps, dependency('threads')],
     install : false)
@@ -38,10 +41,23 @@ if vulkan_dep.found()
         install : false)
 endif
 
+# a layer that fakes an HDR10 surface on an X server of depth 30, for testing Auto HDR (see run-runtime-tests.sh)
+if vulkan_dep.found()
+    shared_module('vkpost-test-hdr-layer', 'hdr_test_layer.c',
+        dependencies : [vulkan_dep],
+        gnu_symbol_visibility : 'hidden',
+        install : false)
+    if x11_dep.found()
+        executable('vkpost-autohdr-switch-test', 'autohdr_switch_test.c',
+            dependencies : [vulkan_dep, x11_dep],
+            install : false)
+    endif
+endif
+
 # the built-in effects on images of SDR and HDR swapchains, with the layer's own objects (needs a Vulkan device)
 if vulkan_dep.found()
     effect_tests = executable('vkpost-effect-tests',
-        'effect_tests.cpp',
+        'effect_tests.cpp', shader_include,
         objects : vkpost_layer.extract_all_objects(recursive : true),
         link_with : [keyboard_input_x11_lib],
         include_directories : vkPost_include_path,

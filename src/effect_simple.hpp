@@ -58,6 +58,20 @@ namespace vkPost
                   std::vector<VkImage> outputImages,
                   Config*              pConfig);
     };
+
+    // A built-in effect of one fragment shader over the image, with its specialization constants
+    class FragmentEffect : public SimpleEffect
+    {
+    public:
+        FragmentEffect(LogicalDevice*               pLogicalDevice,
+                       VkFormat                     format,
+                       VkExtent2D                   imageExtent,
+                       std::vector<VkImage>         inputImages,
+                       std::vector<VkImage>         outputImages,
+                       Config*                      pConfig,
+                       const std::vector<uint32_t>& code,
+                       const struct SpecConstants&  constants);
+    };
 } // namespace vkPost
 
 #endif // EFFECT_SIMPLE_HPP_INCLUDED

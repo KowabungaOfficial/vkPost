@@ -124,6 +124,33 @@ run_cube no-effects "effects=none"
 run_cube reshade-missing-technique "effects=fx;fx=Nope@$TECH_FX" "technique Nope not found"
 run_cube reshade-preset-missing "effects=p;p=$WORK/none.ini" "can't read the ReShade preset"
 run_cube toggled-off "effects=cas;enableOnLaunch=false"
+run_cube nis "effects=nis;nisSharpness=0.8"
+run_cube colorblind-correct "effects=colorblind;colorblindType=protanopia"
+run_cube colorblind-simulate "effects=colorblind;colorblindType=tritan;colorblindMode=simulate;colorblindStrength=0.6"
+run_cube deband-options "effects=deband;debandThreshold=4;debandWeber=0.1;debandRange=24;debandIterations=4"
+run_cube taa "effects=taa"
+run_cube taa-still "effects=taa;taaMotionEstimation=off;taaSharpen=0"
+run_cube cmaa2 "effects=cmaa2"
+run_cube cmaa2-ultra "effects=cmaa2;cmaa2Quality=ultra;cmaa2ExtraSharpness=on"
+run_cube new-chain "effects=cmaa2:taa:nis:colorblind:deband:lut;lutFile=$LUT_CUBE;lutStrength=0.5;colorTint=0.3"
+# a window that can't show HDR: autohdr says so and the rest works
+VKPOST_LOG_LEVEL=info run_cube autohdr-sdr-window "effects=cas:autohdr" "autohdr: the window can't show HDR"
+
+echo "== fpsLimit: 40 frames at 20 fps take 2 seconds, in both methods"
+for method in late early; do
+    log="$WORK/fps-$method.log"
+    start=$(date +%s%N)
+    VKPOST_CONFIG="effects=cas;fpsLimit=20;fpsLimitMethod=$method" timeout 120 vkcube --c 41 >"$log" 2>&1
+    code=$?
+    ms=$(( ($(date +%s%N) - start) / 1000000 ))
+    if [ "$ms" -lt 1900 ]; then
+        echo "FAIL  fps-limit-$method: 40 frames at 20 fps took only $ms ms"
+        FAILED=$((FAILED + 1))
+        FAILED_NAMES+=("fps-limit-$method")
+    else
+        check_log "fps-limit-$method" "$code" "$log"
+    fi
+done
 
 echo "== pipeline cache: none for a program without effects; with effects, saved if the driver keeps data, and read by the next"
 export XDG_CACHE_HOME="$WORK/pipeline-cache"
@@ -843,6 +870,97 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
     fi
 else
     echo "== skipping native Wayland test (needs sway, wtype, grim, vkcube with Wayland support and ImageMagick)"
+fi
+
+# Auto HDR on an "HDR10" window: tests/hdr_test_layer.c says that an X server of depth 30 has HDR10 for its 10-bit format
+# and creates such swapchains as SDR, so what vkPost writes in PQ is on the screen as it is and can be decoded
+HDR_LAYER="$BUILD_DIR/tests/libvkpost-test-hdr-layer.so"
+if [ -f "$HDR_LAYER" ] && command -v xwd >/dev/null && command -v python3 >/dev/null; then
+    echo "== Auto HDR (a fake HDR10 surface)"
+    mkdir -p "$WORK/hdr-layer"
+    printf '{"file_format_version": "1.1.2", "layer": {"name": "VK_LAYER_VKPOST_test_fake_hdr", "type": "GLOBAL", "library_path": "%s", "api_version": "1.3.0", "implementation_version": "1", "description": "fake HDR10 surfaces", "functions": {"vkGetInstanceProcAddr": "vkPostTestHdr_GetInstanceProcAddr", "vkGetDeviceProcAddr": "vkPostTestHdr_GetDeviceProcAddr"}}}\n' \
+        "$HDR_LAYER" >"$WORK/hdr-layer/hdr.json"
+    HDR_DISPLAY=""
+    for n in $(seq 70 79); do
+        if [ ! -e "/tmp/.X11-unix/X$n" ]; then
+            Xvfb ":$n" -screen 0 640x480x30 >/dev/null 2>&1 &
+            HDR_XVFB=$!
+            HDR_DISPLAY=":$n"
+            sleep 2
+            break
+        fi
+    done
+    # nits <xwd file>: the green PQ signal of the middle and the brightest pixel of vkcube's window, as nits
+    nits() {
+        python3 - "$1" <<'PYEOF'
+import struct, sys
+data = open(sys.argv[1], 'rb').read()
+f = struct.unpack('>25I', data[:100])
+hs, w, h, bpl, nc = f[0], f[4], f[5], f[12], f[19]
+off, order = hs + nc * 12, '<' if f[7] == 0 else '>'
+def nits(e):
+    m1, m2, c1, c2, c3 = 0.1593017578125, 78.84375, 0.8359375, 18.8515625, 18.6875
+    p = e ** (1 / m2)
+    return 10000 * (max(p - c1, 0) / (c2 - c3 * p)) ** (1 / m1)
+values = []
+for y in range(0, h, 2):
+    for x in range(0, w, 2):
+        (v,) = struct.unpack(order + 'I', data[off + y * bpl + x * 4: off + y * bpl + x * 4 + 4])
+        values.append(((v >> 10) & 1023) / 1023)
+values.sort()
+print('%d %d' % (round(nits(values[len(values) // 2])), round(nits(values[-1]))))
+PYEOF
+    }
+    # hdr_cube <name> <config> <minimum median nits> <maximum median nits> <minimum brightest> <maximum brightest>
+    hdr_cube() {
+        local name="$1" config="$2" log="$WORK/$1.log"
+        DISPLAY="$HDR_DISPLAY" VK_ADD_LAYER_PATH="$WORK/hdr-layer" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation:VK_LAYER_VKPOST_test_fake_hdr \
+            VKPOST_LOG_LEVEL=info VKPOST_CONFIG="$config;fpsLimit=30" timeout 120 vkcube --c 120 >"$log" 2>&1 &
+        local cube=$!
+        sleep 2.5
+        local window
+        window="$(DISPLAY="$HDR_DISPLAY" xwininfo -root -children | awk '$1 ~ /^0x/ { print $1; exit }')"
+        DISPLAY="$HDR_DISPLAY" xwd -silent -id "${window:-root}" >"$WORK/$name.xwd"
+        wait "$cube"
+        local code=$?
+        read -r median brightest < <(nits "$WORK/$name.xwd")
+        local problems=""
+        grep -q "autohdr: the window gets an HDR swapchain (HDR10)" "$log" || problems+="no HDR swapchain; "
+        [ "$median" -ge "$3" ] && [ "$median" -le "$4" ] || problems+="middle $median nits, not $3 to $4; "
+        [ "$brightest" -ge "$5" ] && [ "$brightest" -le "$6" ] || problems+="brightest $brightest nits, not $5 to $6; "
+        if [ -n "$problems" ]; then
+            echo "FAIL  $name: $problems"
+            FAILED=$((FAILED + 1))
+            FAILED_NAMES+=("$name")
+        else
+            check_log "$name" "$code" "$log" "autohdr: the window gets an HDR swapchain"
+        fi
+    }
+    if [ -n "$HDR_DISPLAY" ]; then
+        # vkcube's background is 0.2 (5.8 nits at 200 nits paper white, gamma 2.2), its brightest parts near SDR white
+        hdr_cube autohdr "effects=cas:autohdr" 5 7 450 1000
+        hdr_cube autohdr-peak "effects=autohdr;autoHdrPeakBrightness=400" 5 7 200 400
+        hdr_cube autohdr-paper-white "effects=autohdr;autoHdrPaperWhite=100" 2 4 300 1000
+        hdr_cube autohdr-effects-off "effects=autohdr;enableOnLaunch=off" 5 7 100 200
+        hdr_cube autohdr-split "effects=taa:autohdr;splitView=on;screenshotAtFrame=20;screenshotOriginal=on;screenshotDir=$WORK/hdr-shots" 5 7 100 1000
+        ls "$WORK"/hdr-shots/*_original.png >/dev/null 2>&1 || { echo "FAIL  autohdr-screenshots: no screenshot"; FAILED=$((FAILED + 1)); FAILED_NAMES+=("autohdr-screenshots"); }
+        # turned on and off while the game runs: it is asked to make its swapchain again each time (the test program is
+        # built with the sanitizers in a sanitizer build: the driver's threads leave allocations that aren't vkPost's)
+        log="$WORK/autohdr-switch.log"
+        ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0:halt_on_error=1}" DISPLAY="$HDR_DISPLAY" VK_ADD_LAYER_PATH="$WORK/hdr-layer" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation:VK_LAYER_VKPOST_test_fake_hdr \
+            VKPOST_LOG_LEVEL=info VKPOST_CONFIG_FILE="$WORK/switch.conf" timeout 120 "$BUILD_DIR/tests/vkpost-autohdr-switch-test" "$WORK/switch.conf" >"$log" 2>&1
+        code=$?
+        if [ "$code" -ne 0 ] || [ "$(grep -c 'autohdr: the window switches to HDR\|autohdr off: the window goes back to SDR' "$log")" -lt 2 ]; then
+            echo "FAIL  autohdr-switch: $(grep -m1 recreated "$log")"
+            FAILED=$((FAILED + 1))
+            FAILED_NAMES+=("autohdr-switch")
+        else
+            check_log autohdr-switch 0 "$log"
+        fi
+        kill "$HDR_XVFB" 2>/dev/null
+    fi
+else
+    echo "== skipping the Auto HDR tests (needs the test layer of the build, xwd from x11-apps and python3)"
 fi
 
 echo

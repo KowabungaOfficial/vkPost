@@ -647,6 +647,13 @@ namespace vkPost::gl
             return std::make_unique<SimpleEffect>(device, "vignette", shaders::vignette_frag, vignetteConstants(config, width, height, hdr ? 1 : 0), false);
         if (name == "grain")
             return std::make_unique<GrainEffect>(device, grainConstants(config, hdr));
+        if (name == "autohdr")
+            throw std::runtime_error("Auto HDR is for Vulkan games (native, or DirectX through DXVK and VKD3D-Proton): OpenGL games can't "
+                                     "show HDR here");
+        if (name == "nis")
+            return std::make_unique<SimpleEffect>(device, "nis", shaders::nis_frag, nisConstants(config, hdr ? 1 : 0), false);
+        if (name == "colorblind")
+            return std::make_unique<SimpleEffect>(device, "colorblind", shaders::colorblind_frag, colorblindConstants(config, hdr ? 1 : 0), false);
         if (name == "lut")
             return std::make_unique<LutEffect>(device, loadLut(config), hdr, bits);
         if (name == "smaa")

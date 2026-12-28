@@ -17,6 +17,7 @@ layout(constant_id = 1) const int flipGB = 0;
 layout(constant_id = 2) const int colorEncoding = 0;
 layout(constant_id = 3) const int ditherBits = 0;    // the swapchain's bits per channel, 0 for none (float images)
 layout(constant_id = 4) const int tetrahedral = 1;   // 0 trilinear
+layout(constant_id = 5) const float strength = 1.0;  // 0 .. 1: how much of the LUT's change is applied (lutStrength)
 #include "hdr.h"
 
 layout(location = 0) in vec2 textureCoord;
@@ -31,7 +32,7 @@ vec3 texel(ivec3 position)
 
 vec3 lookup(vec3 color)
 {
-    const float last = float(lutSize - 1);
+    float last = float(lutSize - 1);
     vec3  position = clamp(color, 0.0, 1.0) * last;
     vec3  base     = min(floor(position), vec3(last - 1.0)); // the cell, its far corner is base + 1
     vec3  f        = position - base;
@@ -79,7 +80,7 @@ float hash(vec2 p)
 // white stay as they are
 vec3 dither(vec3 color)
 {
-    const float steps = exp2(float(ditherBits)) - 1.0;
+    float steps = exp2(float(ditherBits)) - 1.0;
     vec2  p     = gl_FragCoord.xy;
     vec3  noise = vec3(hash(p) + hash(p + vec2(17.3, 41.9)), hash(p + vec2(83.1, 5.7)) + hash(p + vec2(29.9, 61.3)),
                       hash(p + vec2(47.5, 97.1)) + hash(p + vec2(71.7, 13.9))) - 1.0;
@@ -89,13 +90,14 @@ vec3 dither(vec3 color)
 
 void main()
 {
-    vec4 color = toSignal(textureLod0(img, textureCoord));
+    vec4 original = toSignal(textureLod0(img, textureCoord));
+    vec4       color    = original;
     if(flipGB != 0)
     {
         color = color.rbga;
     }
 
-    vec3 graded = lookup(color.rgb);
+    vec3 graded = mix(original.rgb, lookup(color.rgb), strength);
     if (ditherBits > 0)
     {
         graded = dither(clamp(graded, 0.0, 1.0));

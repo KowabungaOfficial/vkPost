@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### New
+- Auto HDR for SDR games (`autohdr`): on an HDR screen, the game's window gets an HDR10 swapchain (or scRGB with `autoHdrFormat = scrgb`) and vkPost converts the game's SDR picture at the end of the effects. SDR white is shown at `autoHdrPaperWhite` (200 nits) and the brightest parts go up to `autoHdrPeakBrightness` (1000 nits), with `autoHdrHighlights` and `autoHdrGamma` for how. The HDR metadata is sent to the screen. Turned on or off while the game runs, the game is asked to create its swapchain again. A window that can't show HDR keeps SDR, with a message, and the other effects keep working. Vulkan games only
+- Temporal anti-aliasing with motion estimation (`taa`), against shimmering in games without TAA of their own ([vkBasalt#90](https://github.com/DadSchoorse/vkBasalt/issues/90), [#47](https://github.com/DadSchoorse/vkBasalt/issues/47)). vkPost estimates the motion itself (a search on a smaller copy of the frame, refined at full size to a fraction of a pixel), takes old frames only where they match, and sharpens the result a little (`taaBlend`, `taaMotionEstimation`, `taaSharpen`). Works in HDR10 and scRGB too
+- Intel's Conservative Morphological Anti-Aliasing 2.3 (`cmaa2`, [vkBasalt#202](https://github.com/DadSchoorse/vkBasalt/issues/202)): sharp anti-aliasing that handles thin lines and leaves text and textures alone, with `cmaa2Quality` (`low` to `ultra`) and `cmaa2ExtraSharpness`. `taa` and `cmaa2` are built into vkPost as ReShade effects, so they work in Vulkan and OpenGL games without any shaders installed
+- Colorblind filters (`colorblind`): `colorblindMode = correct` shifts colors that can't be told apart into ones that can (daltonization), `simulate` shows the game as someone with the deficiency sees it. Protanopia, deuteranopia, tritanopia and achromatopsia (Machado 2009), with `colorblindStrength` for weaker forms. Works in HDR in linear light
+- A frame rate limiter ([vkBasalt#36](https://github.com/DadSchoorse/vkBasalt/issues/36)): `fpsLimit = 60` for Vulkan and OpenGL games, per game, per preset, in the menu and with `vkpost set fpsLimit=40`, changed at once. `fpsLimitMethod = late` (smoothest frame times) or `early` (lowest input latency). It sleeps precisely and busy-waits only the last fraction of a millisecond
+- Effects for the whole desktop ([vkBasalt#166](https://github.com/DadSchoorse/vkBasalt/issues/166)): `vkpost desktop on | off | status` puts `desktopEffects` (`color`, `colorblind` and `vignette`) with the config's settings on everything on the screen, with Hyprland's screen shader, a KWin effect (KDE Plasma 5 and 6), a GNOME Shell extension (GNOME 45 and newer) or picom on other X11 desktops. `desktop.KEY` options are for the desktop only
+- NVIDIA Image Scaling's sharpening (`nis`, NIS SDK 1.0.3): it sharpens along edges and leaves lone hard edges alone, so they don't ring. `nisSharpness` from 0.0 to 1.0
+- `colorTint` (-1.0 green to 1.0 magenta) for `color`, next to the temperature
+- `lutStrength` (0.0 to 1.0): how much of a LUT's look is used
+
+### Changed
+- `deband` uses the detection of Deband.fx 3.1 ([vkBasalt#225](https://github.com/DadSchoorse/vkBasalt/issues/225)): a pixel is smoothed only where the pixels around it differ by less than `debandThreshold` (steps of an 8-bit image) and by less than `debandWeber` of their brightness, so dark scenes keep their detail. It compares rings of pixels (`debandIterations`, 1 to 4) and dithers only the pixels it changed. The old options `debandAvgdiff`, `debandMaxdiff` and `debandMiddiff` aren't used anymore; vkPost says so once
+- `rcas` has the lower limiter of the current FidelityFX SDK (2.4): a pixel darker than all of its neighbors (a thin dark line, a dark outline) isn't darkened further, which gave the first RCAS dark halos
+- `fxaa` finds edges from the brightness of all three colors instead of green alone, so red and blue edges are smoothed too, and it keeps the image's alpha
+- ReShade textures start cleared to zero in Vulkan and OpenGL games, as in ReShade
+- The default config has the new effects' options, and the new deband options instead of the old ones
+
+### Tests
+- The effect tests check the new effects on SDR, HDR10 and scRGB images: colorblind corrections and simulations against the models, NIS on fine detail, deband on gradients and edges, TAA on still and moving images and noise (it must not drift), CMAA2 on thin lines, `lutStrength` and `colorTint`
+- Auto HDR is tested with a test layer that gives an X server of 10 bits an HDR10 surface: the brightness of SDR white and highlights in nits, peak brightness, paper white, effects turned off, the before/after view, screenshots, and switching on and off while the game runs, with the validation layers
+- The runtime and OpenGL tests run the new effects, and the frame limiter's timing in both methods
+- `tests/run-desktop-tests.sh` checks `vkpost desktop` on Hyprland, KDE Plasma, GNOME (their shaders compile, their tools are called as they expect) and with a real picom on X11, also in CI
+
 ## 1.0.1
 
 ### Fixed

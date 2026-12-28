@@ -74,6 +74,7 @@ namespace vkPost
         LogicalDevice*    pLogicalDevice;
         bool              canReadBack;
         uint32_t          bytesPerPixel;
+        uint32_t          originalBytesPerPixel; // of the game's images (the swapchain's can be another with Auto HDR)
 
         VkCommandPool                commandPool = VK_NULL_HANDLE;
         std::vector<VkCommandBuffer> commandBuffers;

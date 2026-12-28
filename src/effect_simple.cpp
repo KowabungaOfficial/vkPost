@@ -11,6 +11,8 @@
 #include "shader.hpp"
 #include "sampler.hpp"
 #include "util.hpp"
+#include "shader_sources.hpp"
+#include "spec_info.hpp"
 
 namespace vkPost
 {
@@ -183,5 +185,25 @@ namespace vkPost
         }
         Logger::debug("after DestroyImageView");
         pLogicalDevice->vkd.DestroySampler(pLogicalDevice->device, sampler, nullptr);
+    }
+
+    FragmentEffect::FragmentEffect(LogicalDevice*               pLogicalDevice,
+                                   VkFormat                     format,
+                                   VkExtent2D                   imageExtent,
+                                   std::vector<VkImage>         inputImages,
+                                   std::vector<VkImage>         outputImages,
+                                   Config*                      pConfig,
+                                   const std::vector<uint32_t>& code,
+                                   const SpecConstants&         constants)
+    {
+        std::vector<VkSpecializationMapEntry> mapEntries;
+        VkSpecializationInfo                  fragmentSpecializationInfo = specializationInfo(constants, mapEntries);
+
+        vertexCode        = full_screen_triangle_vert;
+        fragmentCode      = code;
+        pVertexSpecInfo   = nullptr;
+        pFragmentSpecInfo = &fragmentSpecializationInfo;
+
+        init(pLogicalDevice, format, imageExtent, inputImages, outputImages, pConfig);
     }
 } // namespace vkPost

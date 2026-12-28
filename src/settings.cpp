@@ -36,6 +36,7 @@ namespace vkPost
                 {"cas", "casLumaOnly", T::Bool, 0, 0, 1, 1, {}},
                 {"dls", "dlsSharpness", T::Float, 0.5, -1.0, 1.0, 0.05, {}},
                 {"dls", "dlsDenoise", T::Float, 0.17, 0.0, 1.0, 0.01, {}},
+                {"nis", "nisSharpness", T::Float, 0.5, 0.0, 1.0, 0.05, {}},
                 {"fxaa", "fxaaQualitySubpix", T::Float, 0.75, 0.0, 1.0, 0.05, {}},
                 {"fxaa", "fxaaQualityEdgeThreshold", T::Float, 0.125, 0.063, 0.333, 0.005, {}},
                 {"fxaa", "fxaaQualityEdgeThresholdMin", T::Float, 0.0312, 0.0, 0.0833, 0.001, {}},
@@ -45,17 +46,17 @@ namespace vkPost
                 {"smaa", "smaaMaxSearchSteps", T::Int, 32, 0, 112, 1, {}},
                 {"smaa", "smaaMaxSearchStepsDiag", T::Int, 16, 0, 20, 1, {}},
                 {"smaa", "smaaCornerRounding", T::Int, 25, 0, 100, 1, {}},
-                {"deband", "debandAvgdiff", T::Float, 3.4, 0.0, 32.0, 0.1, {}},
-                {"deband", "debandMaxdiff", T::Float, 6.8, 0.0, 32.0, 0.1, {}},
-                {"deband", "debandMiddiff", T::Float, 3.3, 0.0, 32.0, 0.1, {}},
+                {"deband", "debandThreshold", T::Float, 2.0, 0.0, 16.0, 0.1, {}},
+                {"deband", "debandWeber", T::Float, 0.05, 0.0, 0.5, 0.005, {}},
                 {"deband", "debandRange", T::Float, 16.0, 1.0, 64.0, 1.0, {}},
-                {"deband", "debandIterations", T::Int, 4, 1, 16, 1, {}},
+                {"deband", "debandIterations", T::Int, 2, 1, 4, 1, {}},
                 {"color", "colorBrightness", T::Float, 0.0, -1.0, 1.0, 0.01, {}},
                 {"color", "colorContrast", T::Float, 1.0, 0.0, 2.0, 0.01, {}},
                 {"color", "colorGamma", T::Float, 1.0, 0.1, 3.0, 0.01, {}},
                 {"color", "colorSaturation", T::Float, 1.0, 0.0, 2.0, 0.01, {}},
                 {"color", "colorVibrance", T::Float, 0.0, -1.0, 1.0, 0.01, {}},
                 {"color", "colorTemperature", T::Float, 0.0, -1.0, 1.0, 0.01, {}},
+                {"color", "colorTint", T::Float, 0.0, -1.0, 1.0, 0.01, {}},
                 {"rcas", "rcasSharpness", T::Float, 0.8, 0.0, 1.0, 0.05, {}},
                 {"rcas", "rcasDenoise", T::Bool, 0, 0, 1, 1, {}},
                 {"grain", "grainIntensity", T::Float, 0.25, 0.0, 1.0, 0.01, {}},
@@ -64,8 +65,33 @@ namespace vkPost
                 {"vignette", "vignetteStrength", T::Float, 0.4, 0.0, 1.0, 0.01, {}},
                 {"vignette", "vignetteRadius", T::Float, 0.6, 0.0, 1.0, 0.01, {}},
                 {"vignette", "vignetteSoftness", T::Float, 0.6, 0.01, 2.0, 0.01, {}},
+                {"colorblind", "colorblindType", T::Choice, 1, 0, 3, 1, {"protanopia", "deuteranopia", "tritanopia", "achromatopsia"}},
+                {"colorblind", "colorblindMode", T::Choice, 0, 0, 1, 1, {"correct", "simulate"}},
+                {"colorblind", "colorblindStrength", T::Float, 1.0, 0.0, 1.0, 0.05, {}},
+                {"cmaa2", "cmaa2Quality", T::Choice, 2, 0, 3, 1, {"low", "medium", "high", "ultra"}},
+                {"cmaa2", "cmaa2ExtraSharpness", T::Bool, 0, 0, 1, 1, {}},
+                {"autohdr", "autoHdrPeakBrightness", T::Float, 1000.0, 200.0, 4000.0, 50.0, {}},
+                {"autohdr", "autoHdrPaperWhite", T::Float, 200.0, 80.0, 500.0, 10.0, {}},
+                {"autohdr", "autoHdrHighlights", T::Float, 2.75, 1.0, 8.0, 0.25, {}},
+                {"autohdr", "autoHdrGamma", T::Float, 2.2, 1.8, 2.6, 0.05, {}},
+                {"autohdr", "autoHdrFormat", T::Choice, 0, 0, 1, 1, {"hdr10", "scrgb"}},
+                {"taa", "taaBlend", T::Float, 0.85, 0.0, 0.95, 0.01, {}},
+                {"taa", "taaMotionEstimation", T::Bool, 1, 0, 1, 1, {}},
+                {"taa", "taaSharpen", T::Float, 0.25, 0.0, 1.0, 0.05, {}},
                 {"lut", "lutInterpolation", T::Choice, 0, 0, 1, 1, {"tetrahedral", "trilinear"}},
                 {"lut", "lutDither", T::Bool, 1, 0, 1, 1, {}},
+                {"lut", "lutStrength", T::Float, 1.0, 0.0, 1.0, 0.05, {}},
+            };
+            return options;
+        }
+
+        // vkPost's own options of the menu (generalSettingsGroup), not of an effect
+        const std::vector<BuiltinOption>& generalOptions()
+        {
+            using T = Setting::Type;
+            static const std::vector<BuiltinOption> options = {
+                {generalSettingsGroup, "fpsLimit", T::Int, 0, 0, 1000, 1, {}},
+                {generalSettingsGroup, "fpsLimitMethod", T::Choice, 0, 0, 1, 1, {"late", "early"}},
             };
             return options;
         }
@@ -250,6 +276,14 @@ namespace vkPost
 
     bool findBuiltinSetting(Config* config, const std::string& key, Setting& setting)
     {
+        for (const Setting& s : generalSettings(config))
+        {
+            if (s.key == key)
+            {
+                setting = s;
+                return true;
+            }
+        }
         for (const auto& option : builtinOptions())
         {
             if (option.key != key)
@@ -266,13 +300,10 @@ namespace vkPost
         return false;
     }
 
-    std::vector<Setting> builtinSettings(Config* config, const std::string& entry, const std::string& builtin)
+    namespace
     {
-        std::vector<Setting> settings;
-        for (const auto& option : builtinOptions())
+        Setting settingOf(Config* config, const std::string& entry, const BuiltinOption& option)
         {
-            if (builtin != option.effect)
-                continue;
             Setting setting;
             setting.effect       = entry;
             setting.key          = option.key;
@@ -289,7 +320,30 @@ namespace vkPost
             {
                 setting.values = setting.defaults; // an invalid value: the effect uses its default too
             }
+            return setting;
+        }
+    } // namespace
+
+    std::vector<Setting> generalSettings(Config* config)
+    {
+        std::vector<Setting> settings;
+        for (const auto& option : generalOptions())
+        {
+            Setting setting = settingOf(config, generalSettingsGroup, option);
+            setting.live    = true; // nothing is rebuilt
             settings.push_back(std::move(setting));
+        }
+        return settings;
+    }
+
+    std::vector<Setting> builtinSettings(Config* config, const std::string& entry, const std::string& builtin)
+    {
+        std::vector<Setting> settings;
+        for (const auto& option : builtinOptions())
+        {
+            if (builtin != option.effect)
+                continue;
+            settings.push_back(settingOf(config, entry, option));
         }
         return settings;
     }

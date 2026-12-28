@@ -8,7 +8,15 @@ Built in effects:
 - Enhanced Subpixel Morphological Anti-Aliasing (`smaa`), with luma, color or depth edge detection
 - 3D Color LookUp Table (`lut`), `.cube` and `.png`
 - Debanding (`deband`)
-- Color correction (`color`): brightness, contrast, gamma, saturation, vibrance and temperature
+- Color correction (`color`): brightness, contrast, gamma, saturation, vibrance, temperature and tint
+- FSR 1 sharpening (`rcas`) and NVIDIA Image Scaling sharpening (`nis`)
+- Temporal anti-aliasing with motion estimation (`taa`), for games without their own
+- Conservative Morphological Anti-Aliasing 2 (`cmaa2`)
+- [Auto HDR](#auto-hdr) for SDR games (`autohdr`)
+- [Colorblind filters](#colorblind-filters) that correct or simulate protanopia, deuteranopia, tritanopia and achromatopsia (`colorblind`)
+- Film grain (`grain`) and vignette (`vignette`)
+
+Plus a [frame rate limiter](#frame-rate-limit) and [effects for the whole desktop](#desktop-effects).
 
 Plus [ReShade FX shaders](#reshade-fx-shaders), compiled with ReShade 6.9.1, and [RetroArch's slang shaders](#retroarch-shaders).
 
@@ -32,7 +40,14 @@ vkPost is a continuation of where vkBasalt left off.
 | OpenGL games | No | **Yes**, OpenGL and OpenGL ES, with the same effects, config and keys |
 | Starting games | `ENABLE_VKBASALT=1`, Vulkan games only | **One command for every game**, Vulkan, DirectX and OpenGL: [`vkpost %command%`](#-how-to-enable) |
 | Color correction without ReShade | No | `color` effect |
-| Built-in effects | cas, dls, fxaa, smaa, lut, deband | Also `rcas` (FSR 1 sharpening), `grain`, `vignette` and `color` |
+| Built-in effects | cas, dls, fxaa, smaa, lut, deband | Also `rcas` (FSR 1 sharpening), `nis` (NVIDIA Image Scaling sharpening), `taa`, `cmaa2`, `colorblind`, `autohdr`, `grain`, `vignette` and `color` |
+| HDR for SDR games | | **[Auto HDR](#auto-hdr)**: SDR games shown in HDR10 or scRGB on an HDR screen, with their highlights brighter |
+| Temporal anti-aliasing | | **`taa`**, with its own motion estimation, for games that shimmer and have no TAA of their own |
+| Anti-aliasing of thin lines | FXAA blurs, SMAA misses some | **`cmaa2`** (Intel CMAA2): sharp, handles thin lines and costs less than SMAA |
+| Color vision deficiencies | | **`colorblind`** corrects (daltonizes) or simulates protanopia, deuteranopia, tritanopia and achromatopsia |
+| Frame rate limit | | **`fpsLimit`**, changed while the game runs (menu, `vkpost set fpsLimit=60`) |
+| The whole desktop | | **`vkpost desktop on`**: color, colorblind and vignette for everything on the screen (Hyprland, KDE Plasma, GNOME, X11 with picom) |
+| Debanding | vkBasalt's 2018 deband, banding in dark scenes | Deband 3.1's detection (contrast and brightness aware), finer dithering only where it changed pixels |
 | LUTs | Banding in smooth gradients (8-bit interpolation of the GPU) | Interpolated in the shader in full precision (tetrahedral) and dithered |
 | Built-in effects in HDR games | Clip highlights to SDR white | **Every effect works in HDR10 and scRGB**, nothing clipped, checked in CI |
 | How expensive each effect is | | **GPU time of each effect on screen** (`showTimings`) |
@@ -317,7 +332,7 @@ vignette = /opt/reshade/shaders/Vignette.fx
 
 ### Settings Menu
 
-`menuKey` (`End` by default) opens a menu of the settings of the effects in use: the built-in effects' options, the uniforms of ReShade shaders with their names, ranges and steps from the shader (`ui_label`, `ui_min`, `ui_max`, `ui_step`, `ui_items`, `ui_tooltip`), and the parameters of [RetroArch presets](#retroarch-shaders).
+`menuKey` (`End` by default) opens a menu of the settings of the effects in use: the built-in effects' options, the uniforms of ReShade shaders with their names, ranges and steps from the shader (`ui_label`, `ui_min`, `ui_max`, `ui_step`, `ui_items`, `ui_tooltip`), and the parameters of [RetroArch presets](#retroarch-shaders). Under "vkPost" at the end are settings for every game, like the [frame rate limit](#frame-rate-limit).
 
 ![The settings menu with the built-in effects smaa, cas and color, casSharpness selected and a changed smaaDepthThreshold marked with a red star](misc/screenshots/menu-built-in-effects.png)
 
@@ -351,6 +366,31 @@ These are drawn with copies, without shaders, in formats `B8G8R8A8`, `R8G8B8A8`,
 ### Shader Cache
 Compiled shaders are kept in `~/.cache/vkPost` (or `$XDG_CACHE_HOME/vkPost`): the Vulkan layer's pipelines per GPU and driver, and the OpenGL version's compiled programs. Games with many ReShade shaders start faster the second time, also with drivers that don't cache compiled shaders themselves or have their cache turned off. Decoded textures (some shader collections have LUT images that take a few hundred milliseconds to decode) are kept while a game runs, so reloads, preset switches and window resizes are faster. The cache is kept below a few hundred megabytes, and `shaderCache = off` turns all of it off. Deleting the folder is always safe.
 
+### Frame Rate Limit
+
+`fpsLimit = 60` limits the frame rate of every game with vkPost (Vulkan and OpenGL), `0` (default) turns it off. Like other options it can be set per game, per preset, in the [settings menu](#settings-menu) and with `vkpost set fpsLimit=40`, and it changes at once, without building the effects again. vkPost waits with a precise sleep and a short busy wait at the end, so frames come at even intervals. `fpsLimitMethod = late` (default) waits after a frame is presented, which gives the smoothest frame times; `early` waits before it, for the lowest input latency. In Proton games, DXVK's `dxgi.maxFrameRate` and gamescope's `-r` are alternatives; set only one of them.
+
+### Desktop Effects
+
+`vkpost desktop on` puts the effects of `desktopEffects` on the whole desktop, for every window: `color`, `colorblind` and `vignette` (the effects that need no frames before and no neighbors), with the config's settings. Options starting with `desktop.` are for the desktop only:
+
+```ini
+desktopEffects = colorblind:color
+colorblindType = protanopia
+desktop.colorSaturation = 1.1   # the desktop only; games keep colorSaturation
+```
+
+`vkpost desktop off` takes them away, `vkpost desktop status` shows whether they are on, and `vkpost desktop on` again applies a changed config. They stay on until `off` or the end of the session. How it works depends on the desktop, `vkpost desktop on --backend NAME` chooses by hand:
+
+| Desktop | How | Notes |
+|---|---|---|
+| Hyprland (`hyprland`) | Hyprland's `decoration:screen_shader` | |
+| KDE Plasma 5 and 6 (`kde`) | A KWin effect, installed into `~/.local/share/kwin/effects` | Per window, so `vignette` is left out |
+| GNOME 45 and newer (`gnome`) | A GNOME Shell extension, installed into `~/.local/share/gnome-shell/extensions` | The first time: log out and in once, so GNOME Shell finds the extension |
+| Other X11 desktops (`x11`) | The compositor picom, started with the effects | picom must be installed; if picom already runs, vkPost prints the line to add to `picom.conf` |
+
+Games with vkPost get the desktop effects on top of their own effects; with the same effects in both, turn them off in the game (or in its per-game config).
+
 ### Excluding Games
 
 With `ENABLE_VKPOST=1` set for everything (e.g. in `~/.config/environment.d`), `bypassApps = steamwebhelper:obs:SomeGame` in the main config or `bypass = on` in a per-game config keeps vkPost out of the way completely for those programs: no effects, no keys, no extra copies, no changes to their Vulkan device. Names are the same as for per-game configs, upper and lower case don't matter.
@@ -369,12 +409,17 @@ effects = smaa:cas
 | `dls` | `dlsSharpness`, `dlsDenoise` |
 | `fxaa` | `fxaaQualitySubpix`, `fxaaQualityEdgeThreshold`, `fxaaQualityEdgeThresholdMin` |
 | `smaa` | `smaaEdgeDetection` (`luma`, `color`, `depth`), `smaaThreshold`, `smaaDepthThreshold`, `smaaMaxSearchSteps`, `smaaMaxSearchStepsDiag`, `smaaCornerRounding`, `depthInput...` |
-| `lut` | `lutFile`: a 3D `.cube` file or a `.png` with width = height × height. `lutInterpolation` (`tetrahedral` or `trilinear`), `lutDither` |
-| `deband` | `debandAvgdiff`, `debandMaxdiff`, `debandMiddiff`, `debandRange`, `debandIterations` |
-| `color` | `colorBrightness`, `colorContrast`, `colorGamma`, `colorSaturation`, `colorVibrance`, `colorTemperature` |
+| `lut` | `lutFile`: a 3D `.cube` file or a `.png` with width = height × height. `lutInterpolation` (`tetrahedral` or `trilinear`), `lutDither`, `lutStrength` (0.0 to 1.0, default 1.0: how much of the LUT's look is used) |
+| `deband` | `debandThreshold` (0.0 to 16.0 brightness steps of 8 bits, default 2.0), `debandWeber` (0.0 to 0.5, default 0.05), `debandRange` (1 to 64 pixels, default 16), `debandIterations` (1 to 4, default 2), see [Debanding](#debanding) |
+| `color` | `colorBrightness`, `colorContrast`, `colorGamma`, `colorSaturation`, `colorVibrance`, `colorTemperature`, `colorTint` (-1.0 green to 1.0 magenta) |
 | `rcas` | `rcasSharpness` (0.0 to 1.0, default 0.8), `rcasDenoise`: the sharpening of AMD FidelityFX Super Resolution 1, without upscaling |
 | `grain` | `grainIntensity` (0.0 to 1.0, default 0.25), `grainSize` (1.0 to 4.0 pixels), `grainColored`: film grain, new every frame and strongest in the mid tones |
 | `vignette` | `vignetteStrength` (0.0 to 1.0, default 0.4), `vignetteRadius`, `vignetteSoftness`: darker corners, round on every aspect ratio |
+| `nis` | `nisSharpness` (0.0 to 1.0, default 0.5): the sharpening of NVIDIA Image Scaling 1.0.3, without upscaling |
+| `taa` | `taaBlend` (0.0 to 0.95, default 0.85), `taaMotionEstimation` (default on), `taaSharpen` (0.0 to 1.0, default 0.25), see [Anti-Aliasing](#anti-aliasing) |
+| `cmaa2` | `cmaa2Quality` (`low`, `medium`, `high`, `ultra`, default `high`), `cmaa2ExtraSharpness`, see [Anti-Aliasing](#anti-aliasing) |
+| `colorblind` | `colorblindType` (`protanopia`, `deuteranopia`, `tritanopia`, `achromatopsia`, default `deuteranopia`), `colorblindMode` (`correct` or `simulate`), `colorblindStrength` (0.0 to 1.0, default 1.0), see [Colorblind Filters](#colorblind-filters) |
+| `autohdr` | `autoHdrPeakBrightness` (200 to 4000 nits, default 1000), `autoHdrPaperWhite` (80 to 500 nits, default 200), `autoHdrHighlights` (1.0 to 8.0, default 2.75), `autoHdrGamma` (1.8 to 2.6, default 2.2), `autoHdrFormat` (`hdr10` or `scrgb`), see [Auto HDR](#auto-hdr) |
 
 #### HDR
 
@@ -410,6 +455,46 @@ Sharpening works in HDR too: in 10-bit HDR10 swapchains like in SDR, and in scRG
 `rcas` is the sharpening pass of AMD FidelityFX Super Resolution 1: it sharpens as much as it can without clipping, from the 4 direct neighbors of each pixel, which makes it cheaper than `cas`. `rcasSharpness = 1.0` is the strongest; FSR's sharpness given in stops (0 is the strongest) is `2^-stops` here, so 0.2 stops is about 0.87.
 
 SMAA with `smaaEdgeDetection = depth` and ReShade shaders that use depth need `depthCapture = on`, which is still experimental. In Vulkan games it needs a game restart. In OpenGL games it doesn't: vkPost takes the depth buffer of the framebuffer the game drew into last that has the window's aspect ratio (games draw the 3D scene into one and copy it into the window), or else the window's own depth buffer.
+
+`nis` is the sharpening of NVIDIA Image Scaling (NIS SDK 1.0.3), without its upscaling: it finds the direction of edges and sharpens along them, and leaves lone hard edges alone so they don't ring. It suits games with fine detail (foliage, textures) more than `cas`.
+
+#### Anti-Aliasing
+
+| Effect | For | Cost |
+|---|---|---|
+| `fxaa` | The cheapest, softens the whole picture a bit | Lowest |
+| `smaa` | Sharp edges, with depth edge detection for games whose UI it shouldn't touch | Low |
+| `cmaa2` | Sharp edges and thin lines (wires, fences, power lines) that SMAA misses; doesn't blur text | Low, about like SMAA |
+| `taa` | Shimmering and flickering that the others can't fix (specular highlights, foliage, thin lines in motion) | Moderate |
+
+`cmaa2` is Intel's Conservative Morphological Anti-Aliasing 2.3, ported to vkPost's ReShade compiler: it only changes pixels on edges it is sure about, so textures and text stay sharp. `cmaa2Quality` sets how faint an edge may be to be smoothed (`ultra` the faintest), `cmaa2ExtraSharpness` keeps even more of the image as it is.
+
+`taa` is temporal anti-aliasing for games that have none: it blends each frame with the frames before it, so edges and highlights that flicker from frame to frame settle. A layer doesn't get the motion vectors that a game's own TAA uses, so vkPost estimates them itself from the frames: a block search on a smaller copy of the image, refined at full size to a fraction of a pixel. Old frames are only used where they match the new one (their colors must be within the range of the pixel's neighbors), which keeps ghosting down when things move. `taaBlend` is how much of the old frames is kept (higher: smoother, but more ghosting), `taaSharpen` brings back the sharpness that blending takes away, and `taaMotionEstimation = off` is cheaper for games where little moves. TAA from a layer still sees the UI as part of the picture; use it with games whose UI is mostly static. For games with their own TAA, DLSS or FSR 2/3, leave it off: they do it better with the game's motion vectors.
+
+#### Debanding
+
+`deband` smooths the steps of smooth gradients (skies, fog, dark scenes) and adds a little noise there, so no new steps show. It compares each pixel with pixels in rings around it (`debandRange` pixels far, `debandIterations` rings) and only smooths where they differ by less than `debandThreshold` steps of an 8-bit image, and by less than `debandWeber` of their brightness: like the eye, it allows more change in bright areas than in dark ones, which keeps detail in dark scenes. It dithers only the pixels it changed, at the bit depth of the swapchain. The old options of vkBasalt's deband (`debandAvgdiff`, `debandMaxdiff`, `debandMiddiff`) are no longer used, vkPost says so once.
+
+#### Colorblind Filters
+
+`colorblind` helps players with color vision deficiencies, or shows others what the game looks like to them:
+
+* `colorblindMode = correct` (default) shifts the colors that one can't tell apart into colors one can (daltonization): with protanopia and deuteranopia, red-green differences move into brightness and blue, with tritanopia blue-yellow differences move into red and green.
+* `colorblindMode = simulate` shows the game as someone with that deficiency sees it, for developers and modders checking that their colors work.
+
+`colorblindType` is `protanopia` (red), `deuteranopia` (green, the most common), `tritanopia` (blue) or `achromatopsia` (no color), with the models of Machado, Oliveira and Fernandes (2009). `colorblindStrength` from 0.0 to 1.0 is for weaker forms (protanomaly, deuteranomaly, tritanomaly). It works in HDR too, in linear light, and on the [whole desktop](#desktop-effects).
+
+#### Auto HDR
+
+`autohdr` shows SDR games in HDR on HDR screens, like Windows' Auto HDR: the game draws SDR as always, vkPost gives its window an HDR10 (or scRGB) swapchain and converts the game's picture at the end, after all other effects. Everything up to SDR white is shown at `autoHdrPaperWhite`, as bright as the desktop's SDR white should be; the brightest parts (sky, lights, fire, reflections) go up to `autoHdrPeakBrightness`, set to what your screen can show. `autoHdrHighlights` sets how much of the picture counts as highlights (higher: only the brightest), `autoHdrGamma` the gamma the game was made for (2.2 for most PC games, 2.4 for some ports from consoles).
+
+```ini
+effects = cas:autohdr     # autohdr is always applied last, wherever it is in the list
+autoHdrPeakBrightness = 800
+autoHdrPaperWhite = 203
+```
+
+It needs a window that can get HDR swapchains: HDR turned on in the desktop's display settings (KDE Plasma 6, GNOME 48 and newer, Hyprland) and a native Wayland window with Mesa 25.1 or newer, or with other drivers the [Vulkan HDR layer](https://github.com/Zamundaaa/VK_hdr_layer) (`ENABLE_HDR_WSI=1`). Proton and Wine games need Wine's Wayland mode (`PROTON_ENABLE_WAYLAND=1` in Proton 10 and newer) or gamescope with `--hdr-enabled`; games in X11 or XWayland windows get no HDR swapchains. If the window can't show HDR, vkPost says so and the other effects keep working. Turning `autohdr` on or off while the game runs makes the game create its swapchain again, which most games do without a hitch. In the before/after view the original is the game's SDR picture at paper white. It is for Vulkan games (native, DXVK and VKD3D-Proton); OpenGL games get no HDR swapchains on Linux. Games that have HDR of their own look better with it.
 
 #### Reshade Fx Shaders
 
@@ -510,6 +595,7 @@ vkpost set casSharpness=0.8    # changes settings while the game runs (several: 
 vkpost unset casSharpness      # back to the config's value (vkpost reset: all of them)
 vkpost save                    # writes the changed settings into the config file
 vkpost menu                    # the settings menu on/off
+vkpost desktop on              # desktopEffects on the whole desktop (off, status), see Desktop Effects
 ```
 
 `vkpost set` takes any option of the config, also ones that aren't in `vkpost settings` (a changed `effects` or `lutFile` builds all effects again). A ReShade shader's uniform is `<effect>.<uniform>`, e.g. `vkpost set Vibrance.Vibrance=0.3`. Each game also writes its settings into `settings` in its control folder, a tab-separated line per setting (effect, key, type, components, value, min, max, step, label, choices), for tools.
@@ -529,6 +615,8 @@ vkPost reads vkBasalt configs as they are. If you have no `vkPost.conf` of your 
 The Steam Deck installer creates `~/.config/vkPost/vkPost.conf`, which is used instead of a `vkBasalt.conf`. Delete it to keep using your vkBasalt config.
 
 Use `vkpost %command%` or `ENABLE_VKPOST=1` instead of `ENABLE_VKBASALT=1` and don't enable both layers at the same time, or the effects are applied twice.
+
+`deband` is the newer Deband.fx 3.1 detection: vkBasalt's `debandAvgdiff`, `debandMaxdiff` and `debandMiddiff` aren't used, and `debandThreshold` and `debandWeber` take their place (the defaults work for most games).
 
 ---------------------------------------------------------
 ## <img style="width: 18px; height: 18px;" src="misc/vkPostRightArrow.svg"> Building From Source And Debugging
@@ -607,11 +695,13 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bo
 
 `tests/run-gl-tests.sh builddir` tests the OpenGL version (build with `-Dtests=true`; the test programs need the OpenGL, EGL and X11 development files, and SDL2 for the SDL tests): GLX and EGL contexts, core, compatibility and legacy profiles, OpenGL ES 3.2 (also as if the driver had none of the optional ES extensions, with `VKPOST_GL_HIDE_EXTENSIONS`), OpenGL loaded directly or with `dlopen` and `dlsym` like SDL does, multisampled windows, resizes and framebuffer objects left bound, with debug contexts that report every OpenGL error vkPost would cause and a check of the program's OpenGL state after every frame. It checks what the window shows for every built-in effect, ReShade shaders (also the image orientation and passes that write the back buffer), the keys, screenshots, the before/after view, messages, presets, the launcher with OpenGL and Vulkan programs, OpenGL on Zink with both the OpenGL library and the Vulkan layer (the effects must be applied once), `--zink`, and SDL programs on X11 and on native Wayland (with sway). It also checks depth from the window and from framebuffer objects, multisampled ones too, the control from outside with the `vkpost` command and the Decky plugin's backend, and `vkpost shaders` (CI downloads the collections it tests with it). `RESHADE_SHADERS` works like for the runtime tests, and runs every shader in desktop OpenGL and in OpenGL ES (`tests/reshade-expected-skips-es.txt` lists the ones ES can't run).
 
+`tests/run-desktop-tests.sh builddir` checks `vkpost desktop`: the shaders it writes for Hyprland, KDE Plasma, GNOME and picom compile, the desktops' tools are called as they expect (with stand-ins), and with picom installed, on X11, that the screen really changes and changes back.
+
 `tests/run-dx-tests.sh builddir` runs small Direct3D 9, 11 and 12 programs (`tests/windows/dxtest.c`, built with MinGW) under Wine with DXVK and VKD3D-Proton, the way Proton runs Windows games, and checks what their window shows without vkPost, with the layer, with the `vkpost` launcher, in a screenshot and with the toggle key (set `DXVK_DIR` and `VKD3D_DIR` to unpacked releases, `WINE` to the Wine binary).
 
 `tests/run-steam-runtime-tests.sh <SteamLinuxRuntime_sniper> builddir` runs programs in Steam's container runtime (Steam Linux Runtime 3.0 'sniper', which native Steam games and Proton use) the way `vkpost %command%` does in Steam, and checks that the OpenGL library and the Vulkan layer work inside the container (needs vkPost installed with the prefix `/usr`, and the runtime from `repo.steampowered.com`). CI also builds the Arch packages from every commit and installs them with `packaging/test-packages.sh`, like the Fedora, openSUSE, Debian and Ubuntu packages.
 
-`tests/run-runtime-tests.sh builddir` runs vkcube with vkPost under the Vulkan validation layer (with synchronization validation) for every effect, broken configs, live reload, the toggle key, window resizes, presets, the before/after view, screenshots (and what they contain), on-screen messages, hold to toggle, per-game configs and bypass. It works on a real GPU or with Mesa's software renderer lavapipe, and starts Xvfb if there is no display. Set `RESHADE_SHADERS=/path/to/reshade-shaders:/path/to/SweetFX` to also test every ReShade shader in those folders; shaders listed in `tests/reshade-expected-skips.txt` must be skipped with a clean error, every other shader must run without validation errors. If sway, wtype, grim and vkcube-wayland are installed it also tests the toggle key in a native Wayland window. CI runs all of it on every push, also with the sanitizers, fuzzes the parsers, with pinned versions of the reshade-shaders, SweetFX, prod80, qUINT, FXShaders and AstrayFX collections, builds the Flatpak extension and tests it inside a Flatpak sandbox, and builds the Fedora and Debian packages and installs them on several distributions.
+`tests/run-runtime-tests.sh builddir` runs vkcube with vkPost under the Vulkan validation layer (with synchronization validation) for every effect, broken configs, live reload, the toggle key, window resizes, presets, the before/after view, screenshots (and what they contain), on-screen messages, hold to toggle, per-game configs, bypass, the frame limiter's timing and Auto HDR (with `tests/hdr_test_layer.c`, a layer that gives an X server of 10 bits an HDR10 surface, so the PQ signal on the screen can be measured in nits). It works on a real GPU or with Mesa's software renderer lavapipe, and starts Xvfb if there is no display. Set `RESHADE_SHADERS=/path/to/reshade-shaders:/path/to/SweetFX` to also test every ReShade shader in those folders; shaders listed in `tests/reshade-expected-skips.txt` must be skipped with a clean error, every other shader must run without validation errors. If sway, wtype, grim and vkcube-wayland are installed it also tests the toggle key in a native Wayland window. CI runs all of it on every push, also with the sanitizers, fuzzes the parsers, with pinned versions of the reshade-shaders, SweetFX, prod80, qUINT, FXShaders and AstrayFX collections, builds the Flatpak extension and tests it inside a Flatpak sandbox, and builds the Fedora and Debian packages and installs them on several distributions.
 
 #### Debug Output
 

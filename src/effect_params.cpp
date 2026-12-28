@@ -68,16 +68,23 @@ namespace vkPost
 
     SpecConstants debandConstants(Config* config, uint32_t width, uint32_t height, bool scrgb, int bits)
     {
+        // the options of the old deband (vkBasalt's, Deband.fx 2.0) don't mean anything to the new one
+        static bool warned = false;
+        for (const char* old : {"debandAvgdiff", "debandMaxdiff", "debandMiddiff"})
+        {
+            if (config->hasOption(old) && !warned)
+            {
+                Logger::info(std::string("deband: ") + old + " is an option of the old deband and isn't used anymore, see debandThreshold");
+                warned = true;
+            }
+        }
         SpecConstants constants;
         constants.addFloat(static_cast<float>(width));
         constants.addFloat(static_cast<float>(height));
-        constants.addFloat(1.0f / width);
-        constants.addFloat(1.0f / height);
-        constants.addFloat(config->getOption<float>("debandAvgdiff", 3.4f));
-        constants.addFloat(config->getOption<float>("debandMaxdiff", 6.8f));
-        constants.addFloat(config->getOption<float>("debandMiddiff", 3.3f));
-        constants.addFloat(config->getOption<float>("debandRange", 16.0f));
-        constants.addInt(config->getOption<int32_t>("debandIterations", 4));
+        constants.addFloat(std::clamp(config->getOption<float>("debandThreshold", 2.0f), 0.0f, 64.0f));
+        constants.addFloat(std::clamp(config->getOption<float>("debandWeber", 0.05f), 0.0f, 2.0f));
+        constants.addFloat(std::clamp(config->getOption<float>("debandRange", 16.0f), 1.0f, 64.0f));
+        constants.addInt(std::clamp(config->getOption<int32_t>("debandIterations", 2), 1, 4));
         constants.addInt(scrgb ? 1 : 0); // colorEncoding
         constants.addInt(bits);          // ditherBits
         return constants;
@@ -93,6 +100,7 @@ namespace vkPost
         constants.addFloat(std::clamp(config->getOption<float>("colorVibrance", 0.0f), -1.0f, 1.0f));
         constants.addFloat(std::clamp(config->getOption<float>("colorTemperature", 0.0f), -1.0f, 1.0f));
         constants.addInt(scrgb ? 1 : 0); // colorEncoding
+        constants.addFloat(std::clamp(config->getOption<float>("colorTint", 0.0f), -1.0f, 1.0f));
         return constants;
     }
 
@@ -123,6 +131,108 @@ namespace vkPost
         constants.addFloat(std::clamp(config->getOption<float>("vignetteSoftness", 0.6f), 0.01f, 2.0f));
         constants.addFloat(static_cast<float>(width));
         constants.addFloat(static_cast<float>(height));
+        constants.addInt(encoding); // colorEncoding
+        return constants;
+    }
+
+    SpecConstants nisConstants(Config* config, int encoding)
+    {
+        // NVScalerUpdateConfig of NIS_Config.h (NVIDIA Image Scaling SDK v1.0.3)
+        const float sharpness = std::clamp(config->getOption<float>("nisSharpness", 0.5f), 0.0f, 1.0f);
+        const bool  hdr       = encoding != 0;
+        const float slider    = sharpness - 0.5f;
+        const float maxScale  = slider >= 0.0f ? 1.25f : 1.75f;
+        const float minScale  = slider >= 0.0f ? 1.25f : 1.0f;
+        const float limitScale = slider >= 0.0f ? 1.25f : 1.0f;
+
+        float detectThres      = 64.0f / 1024.0f;
+        float minContrastRatio = 2.0f, maxContrastRatio = 10.0f;
+        float sharpStartY = 0.45f, sharpEndY = 0.9f;
+        float strengthMin = std::max(0.0f, 0.4f + slider * minScale * 1.2f);
+        float strengthMax = 1.6f + slider * maxScale * 1.8f;
+        float limitMin    = std::max(0.1f, 0.14f + slider * limitScale * 0.32f);
+        float limitMax    = 0.5f + slider * limitScale * 0.6f;
+        if (hdr)
+        {
+            detectThres      = 32.0f / 1024.0f;
+            minContrastRatio = 1.5f;
+            maxContrastRatio = 5.0f;
+            strengthMin      = std::max(0.0f, 0.4f + slider * minScale * 1.1f);
+            strengthMax      = 2.2f + slider * maxScale * 1.8f;
+            limitMin         = std::max(0.06f, 0.10f + slider * limitScale * 0.28f);
+            limitMax         = 0.6f + slider * limitScale * 0.6f;
+            sharpStartY      = 0.35f; // PQ
+            sharpEndY        = 0.55f;
+        }
+
+        SpecConstants constants;
+        constants.addFloat(2.0f * 1127.0f / 1024.0f); // kDetectRatio
+        constants.addFloat(detectThres);
+        constants.addFloat(minContrastRatio);
+        constants.addFloat(1.0f / (maxContrastRatio - minContrastRatio)); // kRatioNorm
+        constants.addFloat(sharpStartY);
+        constants.addFloat(1.0f / (sharpEndY - sharpStartY)); // kSharpScaleY
+        constants.addFloat(strengthMin);
+        constants.addFloat(strengthMax - strengthMin);
+        constants.addFloat(limitMin);
+        constants.addFloat(limitMax - limitMin);
+        constants.addBool(hdr);       // pqMode
+        constants.addInt(encoding == 1 ? 1 : 0); // colorEncoding: scRGB is converted, HDR10 is the signal already
+        return constants;
+    }
+
+    SpecConstants autoHdrConstants(Config* config, int outputEncoding, bool expand)
+    {
+        const float paperWhite = std::clamp(config->getOption<float>("autoHdrPaperWhite", 200.0f), 80.0f, 500.0f);
+        SpecConstants constants;
+        constants.addInt(outputEncoding);
+        constants.addBool(expand);
+        constants.addFloat(std::clamp(config->getOption<float>("autoHdrPeakBrightness", 1000.0f), paperWhite, 10000.0f));
+        constants.addFloat(paperWhite);
+        constants.addFloat(std::clamp(config->getOption<float>("autoHdrHighlights", 2.75f), 1.0f, 8.0f));
+        constants.addFloat(std::clamp(config->getOption<float>("autoHdrGamma", 2.2f), 1.8f, 2.6f));
+        return constants;
+    }
+
+    int parseColorblindType(std::string type)
+    {
+        std::transform(type.begin(), type.end(), type.begin(), [](unsigned char c) { return std::tolower(c); });
+        // the milder forms (protanomaly, ...) are the same with a lower colorblindStrength
+        static const char* const names[][4] = {{"protanopia", "protan", "protanomaly", "0"},
+                                               {"deuteranopia", "deutan", "deuteranomaly", "1"},
+                                               {"tritanopia", "tritan", "tritanomaly", "2"},
+                                               {"achromatopsia", "monochromacy", "grayscale", "3"}};
+        for (int i = 0; i < 4; i++)
+        {
+            for (const char* name : names[i])
+            {
+                if (type == name)
+                    return i;
+            }
+        }
+        return -1;
+    }
+
+    SpecConstants colorblindConstants(Config* config, int encoding)
+    {
+        SpecConstants constants;
+        const std::string typeName = config->getOption<std::string>("colorblindType", "deuteranopia");
+        int               type     = parseColorblindType(typeName);
+        if (type < 0)
+        {
+            Logger::warn("unknown colorblindType \"" + typeName + "\", using deuteranopia");
+            type = 1;
+        }
+        std::string mode = config->getOption<std::string>("colorblindMode", "correct");
+        std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (mode != "correct" && mode != "simulate")
+            Logger::warn("unknown colorblindMode \"" + mode + "\", using correct");
+        if (type == 3 && mode != "simulate")
+            Logger::warn("colorblind: achromatopsia can only be simulated (colorblindMode = simulate), there are no colors to move the "
+                         "differences to");
+        constants.addInt(type);
+        constants.addBool(mode == "simulate");
+        constants.addFloat(std::clamp(config->getOption<float>("colorblindStrength", 1.0f), 0.0f, 1.0f));
         constants.addInt(encoding); // colorEncoding
         return constants;
     }
@@ -197,6 +307,7 @@ namespace vkPost
         constants.addInt(scrgb ? 1 : 0);                   // colorEncoding
         constants.addInt(dither && !scrgb ? bits : 0);     // ditherBits: float images have no steps to dither to
         constants.addInt(tetrahedral ? 1 : 0);
+        constants.addFloat(strength);
         return constants;
     }
 
@@ -212,7 +323,8 @@ namespace vkPost
 
         LutData lut;
         lut.png    = lowerCaseFile.size() < 5 || lowerCaseFile.substr(lowerCaseFile.size() - 5) != ".cube";
-        lut.dither = config->getOption<bool>("lutDither", true);
+        lut.dither   = config->getOption<bool>("lutDither", true);
+        lut.strength = std::clamp(config->getOption<float>("lutStrength", 1.0f), 0.0f, 1.0f);
         std::string interpolation = config->getOption<std::string>("lutInterpolation", "tetrahedral");
         std::transform(interpolation.begin(), interpolation.end(), interpolation.begin(), [](unsigned char c) { return std::tolower(c); });
         if (interpolation != "tetrahedral" && interpolation != "trilinear")

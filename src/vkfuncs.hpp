@@ -10,7 +10,8 @@
     FORVKFUNC(GetPhysicalDeviceMemoryProperties) \
     FORVKFUNC(GetPhysicalDeviceQueueFamilyProperties) \
     FORVKFUNC(GetPhysicalDeviceProperties) \
-    FORVKFUNC(GetPhysicalDeviceSurfaceCapabilitiesKHR)
+    FORVKFUNC(GetPhysicalDeviceSurfaceCapabilitiesKHR) \
+    FORVKFUNC(GetPhysicalDeviceSurfaceFormatsKHR)
 
 #define VK_DEVICE_FUNCS \
     FORVKFUNC(AllocateCommandBuffers) \
@@ -53,6 +54,7 @@
     FORVKFUNC(CreateSemaphore) \
     FORVKFUNC(CreateShaderModule) \
     FORVKFUNC(CreateSwapchainKHR) \
+    FORVKFUNC(SetHdrMetadataEXT) \
     FORVKFUNC(DestroyBuffer) \
     FORVKFUNC(DestroyCommandPool) \
     FORVKFUNC(DestroyDescriptorPool) \

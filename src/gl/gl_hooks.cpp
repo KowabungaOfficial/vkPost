@@ -244,8 +244,10 @@ VKPOST_EXPORT void glXSwapBuffers(Display* display, GLXDrawable drawable)
 {
     auto real = as<void (*)(Display*, GLXDrawable)>(realGlXSwapBuffers.get());
     beforeGlxSwap(display, drawable);
+    vkPost::gl::limitFrame(false);
     if (real)
         real(display, drawable);
+    vkPost::gl::limitFrame(true);
 }
 
 // The effects write the whole back buffer, so after a swap it holds vkPost's picture, not the application's: one that draws
@@ -290,13 +292,21 @@ VKPOST_EXPORT EGLBoolean eglSwapBuffers(EGLDisplay display, EGLSurface surface)
 {
     auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface)>(realEglSwapBuffers.get());
     beforeEglSwap(display, surface);
-    return real ? real(display, surface) : 0;
+    vkPost::gl::limitFrame(false);
+    const EGLBoolean result = real ? real(display, surface) : 0;
+    vkPost::gl::limitFrame(true);
+    return result;
 }
 
 VKPOST_EXPORT EGLBoolean eglSwapBuffersWithDamageKHR(EGLDisplay display, EGLSurface surface, const EGLint* rects, EGLint count)
 {
     auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface, const EGLint*, EGLint)>(realEglSwapBuffersWithDamageKHR.get());
     beforeEglSwap(display, surface);
+    vkPost::gl::limitFrame(false);
+    struct After
+    {
+        ~After() { vkPost::gl::limitFrame(true); }
+    } after;
     // the effects change the whole image: the damage is everything
     return real ? real(display, surface, rects, 0) : 0;
 }
@@ -305,6 +315,11 @@ VKPOST_EXPORT EGLBoolean eglSwapBuffersWithDamageEXT(EGLDisplay display, EGLSurf
 {
     auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface, const EGLint*, EGLint)>(realEglSwapBuffersWithDamageEXT.get());
     beforeEglSwap(display, surface);
+    vkPost::gl::limitFrame(false);
+    struct After
+    {
+        ~After() { vkPost::gl::limitFrame(true); }
+    } after;
     return real ? real(display, surface, rects, 0) : 0;
 }
 

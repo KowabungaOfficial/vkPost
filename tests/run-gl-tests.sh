@@ -171,6 +171,20 @@ run_app chain "effects=smaa:cas:fxaa:dls:deband:color;colorSaturation=0" "$GRAY_
 run_app missing-lut "effects=lut;lutFile=$WORK/missing.cube" "$RED" "$BLUE" 'effect "lut" could not be loaded'
 run_app unknown-effect "effects=nothing" "$RED" "$BLUE" 'effect "nothing" could not be loaded'
 run_app toggled-off "$GRAY;enableOnLaunch=false" "$RED" "$BLUE"
+run_app nis "effects=nis;nisSharpness=1" "$RED" "$BLUE"
+run_app colorblind-gray "effects=colorblind;colorblindType=achromatopsia;colorblindMode=simulate" "110,110,110" "78,78,78"
+run_app colorblind-none "effects=colorblind;colorblindStrength=0" "$RED" "$BLUE"
+run_app taa "effects=taa" "$RED" "$BLUE"
+run_app cmaa2 "effects=cmaa2;cmaa2Quality=ultra" "$RED" "$BLUE"
+run_app deband-options "effects=deband;debandThreshold=4;debandIterations=4" "$RED" "$BLUE"
+run_app lut-strength "effects=lut;lutFile=$LUT_CUBE;lutStrength=0;lutDither=off" "$RED" "$BLUE"
+run_app new-chain "effects=cmaa2:taa:nis:colorblind:color;colorblindStrength=0;colorSaturation=0" "$GRAY_TOP" "$GRAY_BOTTOM"
+run_app autohdr-opengl "effects=autohdr:cas" "$RED" "$BLUE" "Auto HDR is for Vulkan games"
+# fpsLimit: 20 frames at 20 fps take a second
+start=$(date +%s%N)
+run_app fps-limit "effects=cas;fpsLimit=20" "$RED" "$BLUE" "" -- --frames 21
+ms=$(( ($(date +%s%N) - start) / 1000000 ))
+if [ "$ms" -lt 950 ]; then fail "fps-limit-time" "20 frames at 20 fps took $ms ms"; else pass "fps-limit-time"; fi
 run_app bypassed "$GRAY;bypassApps=vkpost-gl-test-app" "$RED" "$BLUE" "vkPost is bypassed"
 
 echo "== ReShade effects"
@@ -326,6 +340,10 @@ ES_RUNS=(
     "vignette-corners|effects=vignette;vignetteRadius=1|$RED|$BLUE|"
     "lut-invert|effects=lut;lutFile=$LUT_CUBE|51,204,204|204,204,51|"
     "chain|effects=smaa:cas:fxaa:dls:deband:rcas:grain:vignette:color;colorSaturation=0;grainIntensity=0;vignetteRadius=1|$GRAY_TOP|$GRAY_BOTTOM|"
+    "nis|effects=nis;nisSharpness=1|$RED|$BLUE|"
+    "colorblind-gray|effects=colorblind;colorblindType=achromatopsia;colorblindMode=simulate|110,110,110|78,78,78|"
+    "taa|effects=taa|$RED|$BLUE|"
+    "cmaa2|effects=cmaa2|$RED|$BLUE|"
     "chain-multisampled|effects=smaa:cas:fxaa:dls:deband:color;colorSaturation=0|$GRAY_TOP|$GRAY_BOTTOM|--samples 4"
     "reshade-identity|effects=fx;fx=$FX/Identity.fx|$RED|$BLUE|"
     "reshade-orientation|effects=fx;fx=$FX/Orientation.fx|0,255,0|51,51,102|"

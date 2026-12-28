@@ -31,6 +31,17 @@ namespace vkPost
     SpecConstants grainConstants(Config* config, bool scrgb);
     // encoding: 0 SDR, 1 scRGB, 2 HDR10
     SpecConstants vignetteConstants(Config* config, uint32_t width, uint32_t height, int encoding);
+    // NVIDIA Image Scaling's sharpening: nisSharpness 0 .. 1; encoding: 0 SDR, 1 scRGB, 2 HDR10 (HDR uses the SDK's PQ
+    // settings on the HDR10 signal)
+    SpecConstants nisConstants(Config* config, int encoding);
+    // Auto HDR's last pass: autoHdrPeakBrightness, autoHdrPaperWhite, autoHdrHighlights, autoHdrGamma; outputEncoding 1
+    // scRGB, 2 HDR10; expand false for the image without effects
+    SpecConstants autoHdrConstants(Config* config, int outputEncoding, bool expand);
+    // colorblindType (protanopia, deuteranopia, tritanopia, achromatopsia), colorblindMode (correct, simulate),
+    // colorblindStrength; encoding: 0 SDR, 1 scRGB, 2 HDR10
+    SpecConstants colorblindConstants(Config* config, int encoding);
+    // the index of a colorblindType name (also protan, deutan, tritan, protanomaly, ..., or 0 to 3), -1 if unknown
+    int parseColorblindType(std::string type);
 
     struct SmaaSettings
     {
@@ -50,6 +61,7 @@ namespace vkPost
         bool                 png  = false;
         bool                 dither      = true; // lutDither
         bool                 tetrahedral = true; // lutInterpolation = tetrahedral, else trilinear
+        float                strength    = 1.0f; // lutStrength: 0 .. 1 of the LUT's change
 
         // bits: per color channel of the swapchain, what the result is dithered to (not for float images)
         SpecConstants constants(bool scrgb, int bits) const;
