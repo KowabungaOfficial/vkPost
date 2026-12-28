@@ -240,7 +240,7 @@ namespace vkPost
         if (!frame.message.empty())
         {
             Box b;
-            b.box       = layoutText(frame.message, scale, std::min<uint32_t>(maxColumns, 96));
+            b.box       = layoutText(frame.message, scale, std::min<uint32_t>(maxColumns, 96), true);
             bool right  = frame.position.find("right") != std::string::npos;
             bool bottom = frame.position.find("bottom") != std::string::npos;
             b.x         = right ? int32_t(extent.width) - int32_t(b.box.width) - margin : margin;
@@ -256,7 +256,7 @@ namespace vkPost
             left.y   = int32_t(extent.height) - int32_t(left.box.height) - margin;
             boxes.push_back(std::move(left));
             Box right;
-            right.box = layoutText("vkPost", scale);
+            right.box = layoutText(std::string(1, TextTitle) + "vkPost", scale);
             right.x   = splitX + margin;
             right.y   = int32_t(extent.height) - int32_t(right.box.height) - margin;
             boxes.push_back(std::move(right));
@@ -272,6 +272,7 @@ namespace vkPost
             region.height = b.box.height;
             region.x      = b.x;
             region.y      = b.y;
+            region.spans  = opaqueSpans(b.box);
             regions.push_back(region);
             total = alignUp(total + VkDeviceSize(b.box.width) * b.box.height * bytesPerPixel, 16);
         }
@@ -324,10 +325,22 @@ namespace vkPost
         if (frame.split && dividerBuffer.buffer == VK_NULL_HANDLE && dividerWidth == 0)
         {
             // created once: earlier frames may still read it, so it is never replaced
-            dividerWidth                = std::max(2u, std::max(1u, (extent.height + 270) / 540));
-            std::vector<uint8_t> pixels = packSolid(
-                dividerWidth * extent.height, 0.94f, 0.94f, 0.92f, pLogicalSwapchain->format, pLogicalSwapchain->swapchainCreateInfo.imageColorSpace);
-            if (createHostBuffer(pixels.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false, dividerBuffer))
+            // red with a white edge on both sides, like the logo's outlined shapes
+            const uint32_t scaleOf      = std::max(1u, (extent.height + 270) / 540);
+            dividerWidth                = scaleOf + 2;
+            const VkColorSpaceKHR space = pLogicalSwapchain->swapchainCreateInfo.imageColorSpace;
+            std::vector<uint8_t>  row;
+            for (uint32_t x = 0; x < dividerWidth; x++)
+            {
+                const float*         color = x == 0 || x + 1 == dividerWidth ? palette::text : palette::red;
+                std::vector<uint8_t> pixel = packSolid(1, color[0], color[1], color[2], pLogicalSwapchain->format, space);
+                row.insert(row.end(), pixel.begin(), pixel.end());
+            }
+            std::vector<uint8_t> pixels;
+            pixels.reserve(row.size() * extent.height);
+            for (uint32_t y = 0; y < extent.height; y++)
+                pixels.insert(pixels.end(), row.begin(), row.end());
+            if (!pixels.empty() && createHostBuffer(pixels.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false, dividerBuffer))
             {
                 std::memcpy(dividerBuffer.data, pixels.data(), pixels.size());
             }
@@ -423,20 +436,24 @@ namespace vkPost
             std::vector<VkBufferImageCopy> copies;
             for (const auto& region : textRegions[imageIndex])
             {
-                // clip the box to the image, a window can be smaller than the message
-                int32_t x0 = std::max(region.x, 0), y0 = std::max(region.y, 0);
-                int32_t x1 = std::min(region.x + int32_t(region.width), int32_t(extent.width));
-                int32_t y1 = std::min(region.y + int32_t(region.height), int32_t(extent.height));
-                if (x1 <= x0 || y1 <= y0)
-                    continue;
-                VkBufferImageCopy copy = {};
-                copy.bufferOffset      = region.offset + (VkDeviceSize(y0 - region.y) * region.width + (x0 - region.x)) * bytesPerPixel;
-                copy.bufferRowLength   = region.width;
-                copy.bufferImageHeight = region.height;
-                copy.imageSubresource  = subresource;
-                copy.imageOffset       = {x0, y0, 0};
-                copy.imageExtent       = {uint32_t(x1 - x0), uint32_t(y1 - y0), 1};
-                copies.push_back(copy);
+                for (const BoxSpan& span : region.spans)
+                {
+                    // clip the part to the image, a window can be smaller than the message
+                    const int32_t sx = region.x + int32_t(span.x), sy = region.y + int32_t(span.y);
+                    int32_t       x0 = std::max(sx, 0), y0 = std::max(sy, 0);
+                    int32_t       x1 = std::min(sx + int32_t(span.width), int32_t(extent.width));
+                    int32_t       y1 = std::min(sy + int32_t(span.height), int32_t(extent.height));
+                    if (x1 <= x0 || y1 <= y0)
+                        continue;
+                    VkBufferImageCopy copy = {};
+                    copy.bufferOffset      = region.offset + (VkDeviceSize(y0 - region.y) * region.width + (x0 - region.x)) * bytesPerPixel;
+                    copy.bufferRowLength   = region.width;
+                    copy.bufferImageHeight = region.height;
+                    copy.imageSubresource  = subresource;
+                    copy.imageOffset       = {x0, y0, 0};
+                    copy.imageExtent       = {uint32_t(x1 - x0), uint32_t(y1 - y0), 1};
+                    copies.push_back(copy);
+                }
             }
             if (!copies.empty())
             {

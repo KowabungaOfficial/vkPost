@@ -446,7 +446,8 @@ void main()
             return chainFormat;
         }
 
-        void blitImage(ContextState& state, const Image& source, const Image& destination, int32_t x, int32_t y)
+        // the part of the source at x, y of the destination
+        void blitImage(ContextState& state, const Image& source, const Image& destination, int32_t x, int32_t y, const BoxSpan& part)
         {
             Functions& gl = *state.device;
             gl.BindFramebuffer(GL_READ_FRAMEBUFFER, state.readFramebuffer);
@@ -460,7 +461,8 @@ void main()
             gl.FramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
             const GLenum drawBuffer = GL_COLOR_ATTACHMENT0;
             gl.DrawBuffers(1, &drawBuffer);
-            gl.BlitFramebuffer(0, 0, source.width, source.height, x, y, x + source.width, y + source.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            const GLint x0 = GLint(part.x), y0 = GLint(part.y), x1 = GLint(part.x + part.width), y1 = GLint(part.y + part.height);
+            gl.BlitFramebuffer(x0, y0, x1, y1, x + x0, y + y0, x + x1, y + y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
         }
 
         // reads an image of the chain as RGBA8, top row first
@@ -496,7 +498,7 @@ void main()
             if (!message.empty())
             {
                 Box b;
-                b.box       = layoutText(message, scale, std::min<uint32_t>(maxColumns, 96));
+                b.box       = layoutText(message, scale, std::min<uint32_t>(maxColumns, 96), true);
                 bool right  = control.osdPosition.find("right") != std::string::npos;
                 bool bottom = control.osdPosition.find("bottom") != std::string::npos;
                 b.x         = right ? int32_t(width) - int32_t(b.box.width) - margin : margin;
@@ -512,7 +514,7 @@ void main()
                 left.y   = int32_t(height) - int32_t(left.box.height) - margin;
                 boxes.push_back(std::move(left));
                 Box right;
-                right.box = layoutText("vkPost", scale);
+                right.box = layoutText(std::string(1, TextTitle) + "vkPost", scale);
                 right.x   = splitX + margin;
                 right.y   = int32_t(height) - int32_t(right.box.height) - margin;
                 boxes.push_back(std::move(right));
@@ -534,8 +536,9 @@ void main()
                 gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, b.box.width, b.box.height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
                 gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
                 gl.BindTexture(GL_TEXTURE_2D, 0);
-                // the images are top down, so are the boxes: no flip
-                blitImage(state, state.text, target, b.x, b.y);
+                // the images are top down, so are the boxes: no flip. The parts without the rounded corners.
+                for (const BoxSpan& span : opaqueSpans(b.box))
+                    blitImage(state, state.text, target, b.x, b.y, span);
             }
         }
 
@@ -549,15 +552,19 @@ void main()
                 gl.CopyImageSubData(
                     state.original.texture, GL_TEXTURE_2D, 0, 0, 0, 0, target.texture, GL_TEXTURE_2D, 0, 0, 0, 0, splitX, target.height, 1);
             }
-            const uint32_t dividerWidth = std::max(2u, std::max(1u, (target.height + 270) / 540));
+            // red with a white edge on both sides, like the Vulkan layer's
+            const uint32_t dividerWidth = std::max(1u, (target.height + 270) / 540) + 2;
             if (target.width >= dividerWidth)
             {
                 const int32_t dividerX = std::clamp(int32_t(splitX) - int32_t(dividerWidth / 2), 0, int32_t(target.width - dividerWidth));
                 bindRenderTargets(state.device, {target.texture}, target.width, target.height);
                 gl.Enable(GL_SCISSOR_TEST);
+                const GLfloat edge[] = {palette::text[0], palette::text[1], palette::text[2], 1.0f};
+                const GLfloat red[]  = {palette::red[0], palette::red[1], palette::red[2], 1.0f};
                 gl.Scissor(dividerX, 0, dividerWidth, target.height);
-                const GLfloat color[] = {0.94f, 0.94f, 0.92f, 1.0f};
-                gl.ClearBufferfv(GL_COLOR, 0, color);
+                gl.ClearBufferfv(GL_COLOR, 0, edge);
+                gl.Scissor(dividerX + 1, 0, dividerWidth - 2, target.height);
+                gl.ClearBufferfv(GL_COLOR, 0, red);
                 gl.Disable(GL_SCISSOR_TEST);
             }
         }

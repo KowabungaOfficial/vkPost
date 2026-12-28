@@ -698,8 +698,9 @@ CONF
     press F9
     press F11
     if [ -n "$WID" ] && timeout 20 import -window "$WID" "$WORK/split.png"; then
-        left=$(region_saturation "$WORK/split.png" 150x240+0+0)
-        right=$(region_saturation "$WORK/split.png" 150x240+170+0)
+        # above the labels at the bottom: the "vkPost" one is red
+        left=$(region_saturation "$WORK/split.png" 150x180+0+0)
+        right=$(region_saturation "$WORK/split.png" 150x180+170+0)
         awk -v l="$left" -v r="$right" 'BEGIN { exit !(l > 0.02 && r < 0.01) }' \
             || problems+="split view: left half should be in color, right half gray (left $left, right $right); "
     fi
@@ -721,12 +722,12 @@ CONF
     stop_cube
     report features "$problems" "$log"
 
-    # the message box is drawn: a gray image gets the colored accent bar of the box in the top left corner
+    # the message box is drawn: a gray image gets the box with the README's red arrow in the top left corner
     log="$WORK/osd.log"
     start_cube "$log" VKPOST_CONFIG="effects=color;colorSaturation=0;osdOnLaunch=on;osdDuration=60"
     problems=""
     if [ -n "$WID" ] && timeout 20 import -window "$WID" "$WORK/osd.png"; then
-        box=$(region_saturation "$WORK/osd.png" 4x20+12+12)
+        box=$(region_saturation "$WORK/osd.png" 6x7+19+18)
         rest=$(region_saturation "$WORK/osd.png" 300x150+10+80)
         awk -v b="$box" 'BEGIN { exit !(b > 0.2) }' || problems+="no message box drawn (saturation $box); "
         is_gray "$rest" || problems+="the image outside of the message isn't gray ($rest); "

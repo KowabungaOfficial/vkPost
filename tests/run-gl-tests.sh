@@ -308,7 +308,8 @@ run_app reshade-orientation "effects=fx;fx=$FX/Orientation.fx" "0,255,0" "51,51,
 run_app reshade-uniform-default "effects=fx;fx=$FX/Uniform.fx" "128,128,128" "128,128,128"
 run_app reshade-uniform-config "effects=fx;fx=$FX/Uniform.fx;TestEnable=true;TestColor=1.0,0.5,0.0" "255,128,0" "255,128,0"
 run_app reshade-back-buffer-passes "effects=fx;fx=$FX/BackBufferPasses.fx" "77,38,38" "38,38,77"
-run_app reshade-broken "effects=fx;fx=$FX/Broken.fx" "$RED" "$BLUE" 'effect "fx" could not be loaded'
+# (osd = off: the message about it, four lines long, would cover the pixel that is checked)
+run_app reshade-broken "effects=fx;fx=$FX/Broken.fx;osd=off" "$RED" "$BLUE" 'effect "fx" could not be loaded'
 run_app reshade-with-builtins "effects=cas:fx:color;fx=$FX/Identity.fx;colorSaturation=0" "$GRAY_TOP" "$GRAY_BOTTOM" "" -- --profile compat
 
 echo "== OpenGL ES 3.2"
@@ -446,14 +447,16 @@ interactive split-view "$GRAY;splitViewOnLaunch=on;osdOnLaunch=on;screenshotAtFr
 sleep 0.5
 import -window "$(xdotool search --name vkpost-gl-test | head -n1)" "$WORK/split-window.png" 2>/dev/null
 finish
-problems="$(check_run split-view "$CODE" "$WORK/split-view.log" "vkPost 0.*: color")"
+problems="$(check_run split-view "$CODE" "$WORK/split-view.log" "vkPost [0-9.]*: color")"
 shot="$(ls "$SPLIT_SHOTS"/*.png 2>/dev/null | head -n1)"
 if [ -z "$shot" ]; then
     problems+="no screenshot; "
 else
     color_near "$(png_pixel "$shot" 160 120)" "$RED" || problems+="left half is $(png_pixel "$shot" 160 120), not the original; "
     color_near "$(png_pixel "$shot" 480 120)" "$GRAY_TOP" || problems+="right half is $(png_pixel "$shot" 480 120); "
-    color_near "$(png_pixel "$shot" 320 120)" "240,240,235" || problems+="no divider; "
+    # the divider: vkPost's red between two white edges
+    color_near "$(png_pixel "$shot" 320 120)" "164,30,34" || problems+="no divider ($(png_pixel "$shot" 320 120)); "
+    color_near "$(png_pixel "$shot" 319 120)" "247,236,237" || problems+="no white edge on the divider ($(png_pixel "$shot" 319 120)); "
     color_near "$(png_pixel "$shot" 20 20)" "$RED" || problems+="the message is in the screenshot; "
 fi
 # the message box at the top left of the window

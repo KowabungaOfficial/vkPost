@@ -13,6 +13,7 @@
 
 #include "config.hpp"
 #include "config_paths.hpp"
+#include "pixels.hpp"
 #include "logger.hpp"
 #include "reshade_common.hpp"
 #include "screenshot.hpp"
@@ -251,7 +252,7 @@ namespace vkPost
         {
             const std::string& times = timingsText.empty() ? timingsUnavailable : timingsText;
             if (!times.empty())
-                text += (text.empty() ? "" : "\n\n") + times;
+                text += (text.empty() ? "" : "\n\n") + withoutMarkup(times);
         }
         return text;
     }
@@ -319,7 +320,7 @@ namespace vkPost
             Logger::err(text);
         else
             Logger::info(text);
-        message        = text;
+        message        = withoutMarkup(text); // file names and settings from outside can't change how it looks
         messageUntilNs = nowNs() + osdDurationNs * (error ? 2 : 1);
     }
 
@@ -437,7 +438,7 @@ namespace vkPost
             const std::string status  = menuStatusUntilNs > frameNow ? menuStatus : std::string();
             const std::string display = settingsMenuText(settings, menuSelection, title, changed, status);
             if (display != menuDisplay)
-                Logger::debug("menu:\n" + display);
+                Logger::debug("menu:\n" + plainText(display));
             menuDisplay = display;
         }
 

@@ -103,6 +103,19 @@ lines()
     set -f
 }
 
+# the names in what's printed on a terminal in vkPost's red (a lighter one of the logo's, for dark terminals); not when
+# the output goes to a file or a program, or with NO_COLOR
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
+    case "${COLORTERM:-}" in
+        truecolor | 24bit) RED=$(printf '\033[1;38;2;232;92;94m') ;;
+        *) RED=$(printf '\033[1;31m') ;;
+    esac
+    PLAIN=$(printf '\033[0m')
+else
+    RED=""
+    PLAIN=""
+fi
+
 lower()
 {
     printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
@@ -121,7 +134,7 @@ control_status()
         preset=$(state_value "$folder" preset)
         presets=$(state_value "$folder" presets)
         chain=$(state_value "$folder" chain)
-        printf '%s (%s, pid %s): effects %s, preset %s' "$(state_value "$folder" app)" "$api" "$(state_value "$folder" pid)" \
+        printf '%s%s%s (%s, pid %s): effects %s, preset %s' "$RED" "$(state_value "$folder" app)" "$PLAIN" "$api" "$(state_value "$folder" pid)" \
             "$(state_value "$folder" effects)" "${preset:-default}"
         [ -n "$presets" ] && printf ' (presets: %s)' "$(printf '%s' "$presets" | sed 's/,/, /g')"
         printf ', effects: %s' "$(printf '%s' "${chain:-none}" | sed 's/,/, /g')"
@@ -224,17 +237,17 @@ control_settings()
         fi
         found=1
         changed=$(state_value "$folder" changed)
-        printf '%s (pid %s):\n' "$(state_value "$folder" app)" "$(state_value "$folder" pid)"
+        printf '%s%s%s (pid %s):\n' "$RED" "$(state_value "$folder" app)" "$PLAIN" "$(state_value "$folder" pid)"
         if [ ! -s "$folder/settings" ]; then
             echo "  the effects in use have no settings"
             continue
         fi
-        awk -F '\t' -v changed=",$changed," '{
+        awk -F '\t' -v changed=",$changed," -v red="$RED" -v plain="$PLAIN" '{
             range = ""
             if ($3 == "float" || $3 == "int") range = "  (" $6 " to " $7 ")"
             else if ($3 == "choice") { gsub(/\|/, ", ", $10); range = "  (" $10 ")" }
             mark = index(changed, "," $2 ",") ? "  [changed, not saved]" : ""
-            if ($1 != effect) { print "  " $1; effect = $1 }
+            if ($1 != effect) { print "  " red $1 plain; effect = $1 }
             printf "    %s = %s%s%s\n", $2, $5, range, mark
         }' "$folder/settings"
     done

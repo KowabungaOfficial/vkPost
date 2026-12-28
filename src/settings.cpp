@@ -1,5 +1,7 @@
 #include "settings.hpp"
 
+#include "pixels.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -310,16 +312,16 @@ namespace vkPost
         for (const auto& s : settings)
         {
             if (selected >= row && selected < row + static_cast<size_t>(s.components))
-                selectedTooltip = s.tooltip;
+                selectedTooltip = withoutMarkup(s.tooltip);
             if (s.effect != effect || lines.empty())
             {
                 effect = s.effect;
-                lines.push_back({effect, false});
+                lines.push_back({std::string(1, TextRed) + withoutMarkup(effect), false}); // the effect's name in red
             }
             const bool isChanged = std::find(changed.begin(), changed.end(), s.key) != changed.end();
             for (int c = 0; c < s.components; c++, row++)
             {
-                std::string label = s.label;
+                std::string label = withoutMarkup(s.label);
                 if (s.components > 1)
                     label += c < 4 && s.components <= 4 ? std::string(" ") + "xyzw"[c] : " " + std::to_string(c + 1);
                 if (label.size() > labelWidth)
@@ -327,11 +329,14 @@ namespace vkPost
                 label.resize(labelWidth, ' ');
                 if (row == selected)
                     selectedLine = lines.size();
-                lines.push_back({(row == selected ? "> " : "  ") + label + "  " + s.shownValue(c) + (isChanged ? " *" : ""), true});
+                // the selected line on a red strip, with the README's arrow; a changed setting's * in red
+                const std::string value = withoutMarkup(s.shownValue(c)) + (isChanged ? std::string(" ") + TextRed + "*" : "");
+                lines.push_back({row == selected ? std::string(1, TextSelected) + TextArrow + " " + label + "  " + value : "  " + label + "  " + value,
+                                 true});
             }
         }
 
-        std::string text = title;
+        std::string text = std::string(1, TextTitle) + withoutMarkup(title);
         if (settings.empty())
         {
             text += "\nThe effects in use have no settings";
@@ -345,11 +350,11 @@ namespace vkPost
                 first = std::min(selectedLine > window / 2 ? selectedLine - window / 2 : 0, lines.size() - window);
             const size_t last = std::min(lines.size(), first + window);
             if (first > 0)
-                text += "\n  ...";
+                text += std::string("\n") + TextMuted + "  ...";
             for (size_t i = first; i < last; i++)
                 text += "\n" + lines[i].text;
             if (last < lines.size())
-                text += "\n  ...";
+                text += std::string("\n") + TextMuted + "  ...";
         }
         if (!selectedTooltip.empty())
         {
@@ -362,7 +367,7 @@ namespace vkPost
             {
                 if (!line.empty() && line.size() + 1 + word.size() > 60)
                 {
-                    tip += "\n  " + line;
+                    tip += std::string("\n") + TextMuted + "  " + line;
                     line.clear();
                     count++;
                 }
@@ -370,12 +375,14 @@ namespace vkPost
                     line += (line.empty() ? "" : " ") + word;
             }
             if (count < 2 && !line.empty())
-                tip += "\n  " + line;
+                tip += std::string("\n") + TextMuted + "  " + line;
             text += "\n" + tip;
         }
-        text += "\n\nUp/Down: select   Left/Right: change (Shift: x10)\nPgUp/PgDn: effect   Backspace: default\nEnter: save to the config   menu key: close";
+        // the keys in gray: what's there to read is the settings
+        text += std::string("\n\n") + TextMuted + "Up/Down: select   Left/Right: change (Shift: x10)\n" + TextMuted
+                + "PgUp/PgDn: effect   Backspace: default\n" + TextMuted + "Enter: save to the config   menu key: close";
         if (!status.empty())
-            text += "\n" + status;
+            text += "\n" + withoutMarkup(status);
         return text;
     }
 } // namespace vkPost

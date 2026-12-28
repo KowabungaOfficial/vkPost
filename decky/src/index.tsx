@@ -13,7 +13,24 @@ import {
 } from "@decky/ui";
 import { callable, definePlugin } from "@decky/api";
 import { ReactElement, useCallback, useEffect, useRef, useState } from "react";
-import { FaSlidersH } from "react-icons/fa";
+
+// vkPost's colors, those of the logo in the README: its red, outlined in white, and a lighter red for text
+const VKPOST_RED = "rgb(164, 30, 34)";
+const VKPOST_LIGHT_RED = "rgb(232, 92, 94)";
+
+// the arrow of the README's headings (misc/vkPostRightArrow.svg)
+function VkPostArrow() {
+  return (
+    <svg viewBox="4.5 3.5 15 17" width="1em" height="1em" aria-hidden="true">
+      <path
+        fill={VKPOST_RED}
+        stroke="white"
+        strokeWidth="0.9"
+        d="M 6 11.9999 L 6 9.32992 C 6 6.01992 8.35 4.65992 11.22 6.31992 L 13.53 7.65992 L 15.84 8.99992 C 18.71 10.6599 18.71 13.3699 15.84 15.0299 L 13.53 16.3699 L 11.22 17.7099 C 8.35 19.3399 6 17.9899 6 14.6699 L 6 11.9999 Z"
+      />
+    </svg>
+  );
+}
 
 interface Game {
   id: string;
@@ -136,7 +153,7 @@ function GameSettings({ game, onSend }: { game: Game; onSend: (command: string) 
       effect = setting.effect;
       rows.push(
         <PanelSectionRow key={`effect-${effect}`}>
-          <Field label={effect} />
+          <Field label={<span style={{ color: VKPOST_LIGHT_RED, fontWeight: "bold" }}>{effect}</span>} />
         </PanelSectionRow>,
       );
     }
@@ -282,8 +299,13 @@ function Content() {
 
 export default definePlugin(() => ({
   name: "vkPost",
-  titleView: <div className={staticClasses.Title}>vkPost</div>,
+  titleView: (
+    <div className={staticClasses.Title} style={{ display: "flex", alignItems: "center", gap: "0.4em" }}>
+      <VkPostArrow />
+      vkPost
+    </div>
+  ),
   content: <Content />,
-  icon: <FaSlidersH />,
+  icon: <VkPostArrow />,
   onDismount() {},
 }));
