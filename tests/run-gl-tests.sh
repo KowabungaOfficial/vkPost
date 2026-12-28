@@ -679,8 +679,9 @@ stress() {
     [ "$code" -eq 0 ] || problems+="exit code $code; "
     grep -q '^done' "$log" || problems+="$(grep -m1 'FAILED\|GL DEBUG ERROR\|OpenGL error' "$log" || echo 'not done'); "
     grep -qE 'ERROR: AddressSanitizer|runtime error:' "$log" && problems+="sanitizer report; "
-    # (the command flood asks for a preset that isn't there on purpose)
-    grep 'vkPost err' "$log" | grep -qv 'no preset nope' && problems+="$(grep 'vkPost err' "$log" | grep -m1 -v 'no preset nope'); "
+    # (the command flood asks for a preset that isn't there and sets values that aren't ones on purpose)
+    local expected='no preset nope\|isn.t a value for '
+    grep 'vkPost err' "$log" | grep -qv "$expected" && problems+="$(grep 'vkPost err' "$log" | grep -m1 -v "$expected"); "
     if [ "$check_depth" = depth ]; then
         local thread top bottom
         for thread in $(awk '/^thread [0-9]+ frames/ { print $2 }' "$log"); do
