@@ -120,7 +120,7 @@ namespace vkPost
 
         const SmaaSettings settings = smaaSettings(pConfig, imageExtent.width, imageExtent.height, pConfig->getOption<bool>("depthCapture", false), isFloatFormat(format));
         const int          detectionType = settings.edgeDetection;
-        usesDepth                        = detectionType == 2;
+        depthDetection                        = detectionType == 2;
 
         auto smaa_edge_frag = smaa_edge_luma_frag;
 
@@ -342,7 +342,7 @@ namespace vkPost
     void SmaaEffect::useDepthImage(VkImageView depthImageView)
     {
         // only the depth edge detection shader reads binding 5
-        if (!usesDepth)
+        if (!depthDetection)
         {
             return;
         }

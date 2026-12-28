@@ -28,6 +28,10 @@ namespace vkPost
                    Config*              pConfig);
         void applyEffect(uint32_t imageIndex, VkCommandBuffer commandBuffer) override;
         void useDepthImage(VkImageView depthImageView) override;
+        bool usesDepth() const override
+        {
+            return depthDetection;
+        }
         ~SmaaEffect();
 
     private:
@@ -72,7 +76,7 @@ namespace vkPost
         VkImage                      placeholderDepthImage;
         VkImageView                  placeholderDepthImageView;
         VkDeviceMemory               placeholderDepthMemory;
-        bool                         usesDepth = false;
+        bool                         depthDetection = false;
 
         Config* pConfig;
     };

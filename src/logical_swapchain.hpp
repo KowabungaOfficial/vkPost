@@ -6,6 +6,7 @@
 #include <iostream>
 #include <vector>
 #include <memory>
+#include <deque>
 
 #include "effect.hpp"
 #include "overlay.hpp"
@@ -52,10 +53,17 @@ namespace vkPost
         std::shared_ptr<Effect>              defaultTransfer;
         class AutoHdrEffect*                 autoHdrPass      = nullptr; // the last effect with Auto HDR, for the split view
         uint32_t                             recreatePresents = 0;       // presents since recreateRequested was set
+        std::deque<uint32_t>                 latencyImages;              // the images of the last presents (maxFrameLatency)
         std::vector<VkImage>                 autoHdrInputs;              // the SDR images that pass reads, for screenshots
         std::vector<VkCommandBuffer>         commandBuffersEffect;
         std::vector<VkCommandBuffer>         commandBuffersNoEffect;
         VkCommandBuffer                      setupCommandBuffer = VK_NULL_HANDLE; // the last one-time work of new effects
+        // depthCapture: an effect of the chain reads the depth buffer; per image the command buffers that make it readable
+        // before the effects ([2 * index]) and give it back to the game after them ([2 * index + 1]), recorded again when
+        // the depth buffer or its layout changes
+        bool                                           usesDepth = false;
+        std::vector<VkCommandBuffer>                   depthCommandBuffers;
+        std::vector<std::pair<VkImage, VkImageLayout>> depthRecorded;
 
         // the GPU time of each effect: effects.size() + 1 timestamps per image, see writeCommandBuffers
         VkQueryPool       timestampPool = VK_NULL_HANDLE;

@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### New
+- HDR tone mapping for HDR games (`hdrtonemap`): highlights above `hdrPeakBrightness` (what the screen shows) are rolled off to it with the EETF of ITU-R BT.2390, on the brightest channel so that hues stay, and what is well below it stays as it is. `hdrGamePeak` (the brightest the game sends), `hdrBlackLevel` (raised blacks made black), `hdrSaturation` and `hdrBrightness`. HDR10 and scRGB games in Vulkan and OpenGL; SDR games are passed on
+- HDR screenshots: frames of HDR games are also saved as an HDR PNG (`..._hdr.png`): 16-bit PQ in BT.2020 with the `cICP` chunk HDR viewers and browsers read and the content light level (`cLLi`). `screenshotHdr = off` saves only the SDR PNG
+- A low latency mode (`maxFrameLatency`, 1 to 3) for Vulkan and OpenGL games: the game waits for the GPU to finish the frame of `maxFrameLatency - 1` frames ago before it starts the next one, instead of queuing frames. Changed at once
+- Controller buttons for every key action: `toggleButton`, `menuButton`, `screenshotButton`, `splitButton`, `presetButton`, `reloadButton`, `timingsButton`, a combination like `Back+RB` on one controller, by Xbox or PlayStation names. The settings menu works with the D-pad, `LB`/`RB`, `Y` (default) and `Start` (save). Controllers are read from their input devices, also when plugged in while the game runs
+- Shader hot reload: saving a ReShade shader or a file it includes, or a RetroArch preset, one of its shaders or a preset it references, rebuilds the effects while the game runs, also after a shader that didn't compile is fixed. `reloadOnShaderChange = off` turns it off; the log says which file changed
+- The effect chain in the settings menu: below the settings, the effects in their order, moved up and down with Left/Right and removed with Backspace (`Y` on a controller), and a `+ add` row that adds a built-in effect or an installed ReShade shader (Left/Right pick, Enter or `Start` adds). The chain is built again at once and saved with the other settings
+- `depthCapture` can be turned on and off while Vulkan games run (the settings menu under "vkPost", `vkpost set depthCapture=on`, the config), as in OpenGL games. The game's depth buffers are made readable from the start for that; `depthCaptureLive = off` leaves them alone unless `depthCapture = on` at the start
+
+### Changed
+- The depth buffer in Vulkan games is the scene's: vkPost follows the game's depth buffers, its render passes, framebuffers (also imageless ones), dynamic rendering (DXVK, VKD3D-Proton), barriers and submissions, and takes the depth buffer of the window's size (or, for games that render at a lower resolution, of its aspect ratio) that the render passes store the most in a frame. It took the first one of the window's size the game created before, which could be the UI's or another wrong one. A new one has to win 30 frames in a row before it replaces the one in use. The log says which one it took
+- The depth buffer is given back to the game in the layout the game left it in (from its barriers and render passes, in the order of its submissions), not always as a depth attachment, which was wrong in games that read their depth buffer in shaders, use separate depth and stencil layouts or dynamic rendering. Effects that don't read depth don't touch it, and the depth buffer's changes of layout don't need the effects' commands recorded again
+- Images vkPost makes readable are made so wherever the game states their usage: in imageless framebuffers and in `vkGetDeviceImageMemoryRequirements`, which VKD3D-Proton uses to place images in memory
+- SDR screenshots of HDR games roll the highlights off towards the frame's brightest instead of clipping them at SDR white, and HDR10 frames are converted from BT.2020 to sRGB colors (they were taken as they were, and looked less saturated). On-screen messages in HDR10 games have the right primaries too
+
+### Tests
+- Unit tests for hot reload of shaders, includes and RetroArch presets, HDR screenshots (the roll-off, the HDR PNG's chunks and pixels read back), and controllers (names, combinations, the D-pad as a hat, analog triggers, key actions)
+- Effect tests for `hdrtonemap` on HDR10, scRGB and SDR images: highlights fitted to the peak, what is below the knee kept, hues kept, raised blacks, saturation
+- The runtime tests save a file a shader includes while vkcube runs and check that the picture changes, and run `hdrtonemap` and the low latency mode; the OpenGL and stress tests run them too, and the command floods set the new options
+- A unit test for the settings menu's effect chain: adding, moving, removing, saving and the controller
+- A depth test program (`tests/depth_test.cpp`) renders depth like games do, with a UI's depth buffer created first and a shadow map used more often, and leaves it in different layouts: render passes, read-only after a barrier, dynamic rendering with separate depth layouts, depth and stencil, imageless framebuffers, a barrier in a secondary command buffer, command buffers recorded in another order than submitted, new depth buffers on a resize, and memory sized before the images exist. The stress tests run it under the validation layers (which check every layout vkPost assumes) and check that a screenshot shows the scene's depth, also when `depthCapture` is turned on and off while it runs. Unit tests for the choice of the depth buffer, its layouts and the 30 frames a new one has to win
+
 ## 1.1.0
 
 ### New

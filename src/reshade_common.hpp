@@ -81,6 +81,10 @@ namespace vkPost
     // Sets up the preprocessor like ReShade does (macros, include paths) and reads the shader; throws on errors
     void preprocessReshadeShader(reshadefx::preprocessor& preprocessor, Config* config, const std::string& effectName, const ReshadeTarget& target);
 
+    // the ReShade shader files (.fx) that effects can name: in reshadeIncludePath and the downloaded collections, by file
+    // name, sorted, each once
+    std::vector<std::string> installedReshadeShaders(Config* config);
+
     // The image file of a texture's "source" annotation: reshadeTexturePath, the Textures folder of the usual
     // reshade-shaders layout, next to the shader. Empty if it isn't found.
     std::string findReshadeTextureFile(Config* config, const std::string& effectName, const std::string& name);

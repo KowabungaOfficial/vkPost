@@ -314,6 +314,29 @@ namespace vkPost
         return source;
     }
 
+    std::vector<std::string> installedReshadeShaders(Config* config)
+    {
+        std::set<std::string> names;
+        std::error_code       error;
+        for (const auto& dir : shaderSearchPaths(config, ""))
+        {
+            for (const auto& entry : std::filesystem::directory_iterator(dir, error))
+            {
+                const std::string name = entry.path().filename().string();
+                if (name.size() > 3 && name.compare(name.size() - 3, 3, ".fx") == 0 && entry.is_regular_file(error))
+                    names.insert(name);
+            }
+        }
+        std::vector<std::string> sorted(names.begin(), names.end());
+        // case-insensitive order, as people look for them
+        std::sort(sorted.begin(), sorted.end(), [](const std::string& a, const std::string& b) {
+            return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) {
+                return std::tolower(static_cast<unsigned char>(x)) < std::tolower(static_cast<unsigned char>(y));
+            });
+        });
+        return sorted;
+    }
+
     std::vector<std::string> expandReshadePresets(Config* config, const std::vector<std::string>& effects)
     {
         std::vector<std::string> result;
@@ -551,12 +574,25 @@ namespace vkPost
         {
             preprocessor.add_include_path(dir);
         }
+        // hot reload: the shader file and every file it includes are watched, saving one of them rebuilds the effects
+        // (also after an error, so that fixing it works the same way)
+        auto watchShaderFiles = [&] {
+            if (!config->getOption<bool>("reloadOnShaderChange", true))
+                return;
+            std::error_code ignored;
+            if (std::filesystem::is_regular_file(shaderFile, ignored))
+                config->watchFile(shaderFile);
+            for (const auto& included : preprocessor.included_files())
+                config->watchFile(included.string());
+        };
         if (!preprocessor.append_file(shaderFile))
         {
+            watchShaderFiles();
             std::string errors = preprocessor.errors();
             throw std::runtime_error("failed to load shader file " + shaderFile + " for effect " + effectName
                                      + " (paths with spaces must be put in \"quotes\")" + (errors.empty() ? "" : ":\n" + errors));
         }
+        watchShaderFiles();
 
         std::string errors = preprocessor.errors();
         if (errors != "")

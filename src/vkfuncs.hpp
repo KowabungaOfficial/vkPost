@@ -21,6 +21,10 @@
     FORVKFUNC(BindBufferMemory) \
     FORVKFUNC(BindImageMemory) \
     FORVKFUNC(CmdBeginRenderPass) \
+    FORVKFUNC(CmdBeginRenderPass2) \
+    FORVKFUNC(CmdBeginRenderPass2KHR) \
+    FORVKFUNC(CmdBeginRendering) \
+    FORVKFUNC(CmdBeginRenderingKHR) \
     FORVKFUNC(CmdBindDescriptorSets) \
     FORVKFUNC(CmdBindPipeline) \
     FORVKFUNC(CmdBlitImage) \
@@ -31,7 +35,10 @@
     FORVKFUNC(CmdDispatch) \
     FORVKFUNC(CmdDraw) \
     FORVKFUNC(CmdEndRenderPass) \
+    FORVKFUNC(CmdExecuteCommands) \
     FORVKFUNC(CmdPipelineBarrier) \
+    FORVKFUNC(CmdPipelineBarrier2) \
+    FORVKFUNC(CmdPipelineBarrier2KHR) \
     FORVKFUNC(CmdResetQueryPool) \
     FORVKFUNC(CmdWriteTimestamp) \
     FORVKFUNC(CreateQueryPool) \
@@ -50,6 +57,8 @@
     FORVKFUNC(CreatePipelineCache) \
     FORVKFUNC(CreatePipelineLayout) \
     FORVKFUNC(CreateRenderPass) \
+    FORVKFUNC(CreateRenderPass2) \
+    FORVKFUNC(CreateRenderPass2KHR) \
     FORVKFUNC(CreateSampler) \
     FORVKFUNC(CreateSemaphore) \
     FORVKFUNC(CreateShaderModule) \
@@ -80,12 +89,16 @@
     FORVKFUNC(GetDeviceQueue) \
     FORVKFUNC(GetPipelineCacheData) \
     FORVKFUNC(GetDeviceQueue2) \
+    FORVKFUNC(GetDeviceImageMemoryRequirements) \
+    FORVKFUNC(GetDeviceImageMemoryRequirementsKHR) \
     FORVKFUNC(GetImageMemoryRequirements) \
     FORVKFUNC(GetSwapchainImagesKHR) \
     FORVKFUNC(InvalidateMappedMemoryRanges) \
     FORVKFUNC(MapMemory) \
     FORVKFUNC(QueuePresentKHR) \
     FORVKFUNC(QueueSubmit) \
+    FORVKFUNC(QueueSubmit2) \
+    FORVKFUNC(QueueSubmit2KHR) \
     FORVKFUNC(QueueWaitIdle) \
     FORVKFUNC(ResetCommandBuffer) \
     FORVKFUNC(ResetFences) \

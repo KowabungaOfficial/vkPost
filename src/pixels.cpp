@@ -65,15 +65,31 @@ namespace vkPost
 
         const float hdrWhiteNits = 203.0f; // ITU-R BT.2408 reference white
 
-        // the value to store for an sRGB color component in the color space of the swapchain
-        float encode(float srgb, VkColorSpaceKHR colorSpace)
+        // BT.709 (sRGB) and BT.2020 primaries, linear light (ITU-R BT.2087)
+        const float rec709To2020[3][3] = {{0.6274040f, 0.3292820f, 0.0433136f}, {0.0690970f, 0.9195400f, 0.0113612f}, {0.0163916f, 0.0880132f, 0.8955950f}};
+        const float rec2020To709[3][3] = {{1.6604910f, -0.5876411f, -0.0728499f}, {-0.1245505f, 1.1328999f, -0.0083494f}, {-0.0181508f, -0.1005789f, 1.1187297f}};
+
+        void multiply(const float m[3][3], const float in[3], float out[3])
         {
-            switch (colorSpace)
+            for (int r = 0; r < 3; r++)
+                out[r] = m[r][0] * in[0] + m[r][1] * in[1] + m[r][2] * in[2];
+        }
+
+        // an sRGB color (0..1) as the color space stores it: HDR10 in BT.2020, at reference white
+        void encodeColor(float r, float g, float b, VkColorSpaceKHR colorSpace, float out[3])
+        {
+            if (colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT)
             {
-                case VK_COLOR_SPACE_HDR10_ST2084_EXT: return pqEncode(srgbToLinear(srgb) * hdrWhiteNits);
-                case VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT: return srgbToLinear(srgb) * (hdrWhiteNits / 80.0f);
-                default: return srgb;
+                const float linear[3] = {srgbToLinear(r), srgbToLinear(g), srgbToLinear(b)};
+                float       wide[3];
+                multiply(rec709To2020, linear, wide);
+                for (int c = 0; c < 3; c++)
+                    out[c] = pqEncode(std::max(wide[c], 0.0f) * hdrWhiteNits);
+                return;
             }
+            const float in[3] = {r, g, b};
+            for (int c = 0; c < 3; c++)
+                out[c] = colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT ? srgbToLinear(in[c]) * (hdrWhiteNits / 80.0f) : in[c];
         }
 
         // the sRGB value (0..1) of a stored component
@@ -425,7 +441,9 @@ namespace vkPost
         uint8_t      pixels[7][8];
         for (int i = 0; i < 7; i++)
         {
-            writePixel(pixels[i], layout, encode(colors[i][0], colorSpace), encode(colors[i][1], colorSpace), encode(colors[i][2], colorSpace));
+            float encoded[3];
+            encodeColor(colors[i][0], colors[i][1], colors[i][2], colorSpace, encoded);
+            writePixel(pixels[i], layout, encoded[0], encoded[1], encoded[2]);
         }
 
         std::vector<uint8_t> out(box.roles.size() * bpp);
@@ -443,7 +461,9 @@ namespace vkPost
         if (layout == Layout::Unsupported)
             return {};
         uint8_t pixel[8];
-        writePixel(pixel, layout, encode(r, colorSpace), encode(g, colorSpace), encode(b, colorSpace));
+        float   encoded[3];
+        encodeColor(r, g, b, colorSpace, encoded);
+        writePixel(pixel, layout, encoded[0], encoded[1], encoded[2]);
         std::vector<uint8_t> out(size_t(count) * bpp);
         for (size_t i = 0; i < count; i++)
         {
@@ -451,6 +471,72 @@ namespace vkPost
         }
         return out;
     }
+
+    namespace
+    {
+        // the linear light of an HDR pixel, BT.2020 in nits (HDR10) or BT.709 relative to 80 nits (scRGB)
+        struct HdrDecoder
+        {
+            Layout             layout;
+            bool               pq;
+            std::vector<float> table10; // 10 bit PQ value to nits
+
+            HdrDecoder(Layout layout, VkColorSpaceKHR colorSpace)
+                : layout(layout), pq(colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT)
+            {
+                if (layout == Layout::A2B10G10R10 || layout == Layout::A2R10G10B10)
+                {
+                    table10.resize(1024);
+                    for (uint32_t i = 0; i < 1024; i++)
+                        table10[i] = pq ? pqDecode(i / 1023.0f) : i / 1023.0f * 80.0f;
+                }
+            }
+
+            // linear BT.2020 in nits
+            void nits2020(const uint8_t* data, size_t i, float out[3]) const
+            {
+                float values[3];
+                if (layout == Layout::RGBA16F)
+                {
+                    uint16_t h[3];
+                    std::memcpy(h, &data[i * 8], 6);
+                    for (int c = 0; c < 3; c++)
+                    {
+                        const float v = halfToFloat(h[c]);
+                        values[c]     = std::isfinite(v) ? (pq ? pqDecode(v) : v * 80.0f) : 0.0f;
+                    }
+                }
+                else
+                {
+                    uint32_t v;
+                    std::memcpy(&v, &data[i * 4], 4);
+                    const uint32_t low = v & 0x3FF, mid = (v >> 10) & 0x3FF, high = (v >> 20) & 0x3FF;
+                    const bool     rLow = layout == Layout::A2B10G10R10;
+                    values[0]           = table10[rLow ? low : high];
+                    values[1]           = table10[mid];
+                    values[2]           = table10[rLow ? high : low];
+                }
+                if (pq)
+                {
+                    std::memcpy(out, values, sizeof(values));
+                    return;
+                }
+                // scRGB is BT.709, also below 0 for colors outside of it
+                multiply(rec709To2020, values, out);
+            }
+        };
+
+        // SDR screenshots of HDR frames: highlights above most of SDR white are rolled off towards the frame's brightest
+        // instead of clipped (an extended Reinhard shoulder on the luminance, which keeps the hue)
+        float shoulder(float luminance, float brightest)
+        {
+            const float knee = 0.8f;
+            if (luminance <= knee || brightest <= 1.0f)
+                return luminance;
+            const float x = (luminance - knee) / (1.0f - knee), white = (brightest - knee) / (1.0f - knee);
+            return knee + (1.0f - knee) * std::min(1.0f, x * (1.0f + x / (white * white)) / (1.0f + x));
+        }
+    } // namespace
 
     bool convertToRgb8(const uint8_t* data, uint32_t width, uint32_t height, VkFormat format, VkColorSpaceKHR colorSpace, std::vector<uint8_t>& rgb)
     {
@@ -461,6 +547,39 @@ namespace vkPost
         const size_t count = size_t(width) * height;
         rgb.resize(count * 3);
         const bool sdr = colorSpace != VK_COLOR_SPACE_HDR10_ST2084_EXT && colorSpace != VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+
+        if (!sdr && (layout == Layout::RGBA16F || layout == Layout::A2B10G10R10 || layout == Layout::A2R10G10B10))
+        {
+            // HDR: to BT.709 relative to reference white, the highlights rolled off, sRGB encoded through a table
+            const HdrDecoder decoder(layout, colorSpace);
+            auto             relative709 = [&](size_t i, float out[3]) {
+                float wide[3];
+                decoder.nits2020(data, i, wide);
+                multiply(rec2020To709, wide, out);
+                for (int c = 0; c < 3; c++)
+                    out[c] = std::max(out[c], 0.0f) / hdrWhiteNits;
+            };
+            float brightest = 0.0f;
+            for (size_t i = 0; i < count; i++)
+            {
+                float c[3];
+                relative709(i, c);
+                brightest = std::max(brightest, 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]);
+            }
+            std::vector<uint8_t> toSrgb(4097);
+            for (uint32_t i = 0; i <= 4096; i++)
+                toSrgb[i] = uint8_t(std::lround(linearToSrgb(i / 4096.0f) * 255.0f));
+            for (size_t i = 0; i < count; i++)
+            {
+                float c[3];
+                relative709(i, c);
+                const float luminance = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+                const float scale     = luminance > 0.0f ? shoulder(luminance, brightest) / luminance : 1.0f;
+                for (int k = 0; k < 3; k++)
+                    rgb[i * 3 + k] = toSrgb[size_t(std::lround(std::clamp(c[k] * scale, 0.0f, 1.0f) * 4096.0f))];
+            }
+            return true;
+        }
 
         // a lookup table for the 10 bit formats, the pow calls are too slow for millions of pixels
         std::vector<uint8_t> table10;
@@ -510,6 +629,37 @@ namespace vkPost
                 case Layout::Unsupported: return false;
             }
         }
+        return true;
+    }
+
+    bool convertToHdr10Rgb16(const uint8_t* data, uint32_t width, uint32_t height, VkFormat format, VkColorSpaceKHR colorSpace, std::vector<uint16_t>& rgb,
+                             float& maxContentLight, float& maxFrameAverageLight)
+    {
+        const Layout layout = getLayout(format);
+        const bool   hdr    = colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT || colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+        if (!hdr || (layout != Layout::RGBA16F && layout != Layout::A2B10G10R10 && layout != Layout::A2R10G10B10))
+            return false;
+        const size_t count = size_t(width) * height;
+        rgb.resize(count * 3);
+        const HdrDecoder decoder(layout, colorSpace);
+        // PQ code values through a table of nits (16384 steps of the PQ curve, then interpolated)
+        maxContentLight     = 0.0f;
+        double averageTotal = 0.0;
+        for (size_t i = 0; i < count; i++)
+        {
+            float nits[3];
+            decoder.nits2020(data, i, nits);
+            float brightest = 0.0f;
+            for (int c = 0; c < 3; c++)
+            {
+                nits[c]         = std::clamp(nits[c], 0.0f, 10000.0f);
+                brightest       = std::max(brightest, nits[c]);
+                rgb[i * 3 + c]  = uint16_t(std::lround(pqEncode(nits[c]) * 65535.0f));
+            }
+            maxContentLight = std::max(maxContentLight, brightest);
+            averageTotal += brightest;
+        }
+        maxFrameAverageLight = count ? float(averageTotal / double(count)) : 0.0f;
         return true;
     }
 } // namespace vkPost

@@ -23,13 +23,15 @@ namespace vkPost
     // descriptor sets)
     void writeCommandBuffers(LogicalDevice*                                 pLogicalDevice,
                              std::vector<std::shared_ptr<vkPost::Effect>> effects,
-                             VkImage                                        depthImage,
                              VkImageView                                    depthImageView,
-                             VkFormat                                       depthFormat,
                              std::vector<VkCommandBuffer>                   commandBuffers,
                              VkQueryPool                                    timestamps = VK_NULL_HANDLE,
                              uint32_t                                       firstImage = 0,
                              bool                                           giveDepth  = true);
+
+    // depthCapture: makes the game's depth buffer readable for the effects (forEffects), from the layout the game left it
+    // in, or gives it back in that layout after them
+    void recordDepthBarrier(LogicalDevice* pLogicalDevice, VkCommandBuffer commandBuffer, VkImage depthImage, VkFormat depthFormat, VkImageLayout gameLayout, bool forEffects);
 
     std::vector<VkSemaphore> createSemaphores(LogicalDevice* pLogicalDevice, uint32_t count);
 

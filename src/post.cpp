@@ -1,6 +1,7 @@
 #include "vulkan_include.hpp"
 
 #include <mutex>
+#include <shared_mutex>
 #include <map>
 #include <vector>
 #include <unordered_map>
@@ -74,8 +75,12 @@ namespace vkPost
 {
     std::shared_ptr<Config> pConfig = nullptr;
 
-    // depth capture hooks vkCreateImage & co, that can only be decided when the function pointers are handed out
-    bool depthCaptureEnabled = false;
+    // depthCapture hooks vkCreateImage & co (depth_tracker.hpp), which can only be decided when the function pointers are
+    // handed out: with depthCapture = on at the start, or depthCaptureLive = on (the default) so that it can be turned on
+    // later
+    bool depthHooksEnabled = false;
+    // depthCapture is on now (the config can change it while the game runs)
+    bool depthCaptureOn = false;
 
     Logger Logger::s_instance;
 
@@ -89,7 +94,6 @@ namespace vkPost
 
     std::mutex globalLock;
 
-    VkExtent2D currentSwapchainExtent = {0, 0};
 #ifdef _GCC_
     using scoped_lock __attribute__((unused)) = std::lock_guard<std::mutex>;
 #else
@@ -120,13 +124,14 @@ namespace vkPost
                 Logger::info("vkPost is bypassed for " + pConfig->getAppName() + " (bypass/bypassApps in the config)");
             }
 
-            depthCaptureEnabled = !bypassEnabled && pConfig->getOption<bool>("depthCapture", false);
-
             std::string preset = pConfig->getOption<std::string>("preset", "");
             if (!preset.empty() && !pConfig->setActivePreset(preset))
             {
                 Logger::warn("preset " + preset + " is not defined in the config");
             }
+
+            depthCaptureOn    = !bypassEnabled && pConfig->getOption<bool>("depthCapture", false);
+            depthHooksEnabled = !bypassEnabled && (depthCaptureOn || pConfig->getOption<bool>("depthCaptureLive", true));
         });
     }
 
@@ -134,6 +139,18 @@ namespace vkPost
     void* GetKey(DispatchableType inst)
     {
         return *(void**) inst;
+    }
+
+    // The devices for the depth hooks (vkCreateImage, the render pass and barrier commands, vkQueueSubmit): the game calls
+    // them often and from many threads, they don't take globalLock.
+    std::shared_mutex                         hookDevicesLock;
+    std::unordered_map<void*, LogicalDevice*> hookDevices;
+
+    LogicalDevice* findHookDevice(void* key)
+    {
+        std::shared_lock<std::shared_mutex> lock(hookDevicesLock);
+        auto                                it = hookDevices.find(key);
+        return it == hookDevices.end() ? nullptr : it->second;
     }
 
     LogicalDevice* findDevice(void* key)
@@ -299,6 +316,15 @@ namespace vkPost
                                                     config,
                                                     colorblind_frag,
                                                     colorblindConstants(config, colorEncodingOf(pLogicalSwapchain)));
+        if (name == "hdrtonemap")
+            return std::make_shared<FragmentEffect>(pLogicalDevice,
+                                                    unormFormat,
+                                                    extent,
+                                                    inputImages,
+                                                    outputImages,
+                                                    config,
+                                                    hdrtonemap_frag,
+                                                    hdrToneMapConstants(config, colorEncodingOf(pLogicalSwapchain)));
 
         if (isRetroArchEffect(config, effectName))
             return std::make_shared<RetroArchEffect>(pLogicalDevice,
@@ -322,14 +348,6 @@ namespace vkPost
                                                outputImages != pLogicalSwapchain->images || pLogicalSwapchain->canReadBack);
     }
 
-    void getCurrentDepth(LogicalDevice* pLogicalDevice, VkImage& depthImage, VkImageView& depthImageView, VkFormat& depthFormat)
-    {
-        bool hasDepth  = pLogicalDevice->depthImageViews.size() > 0;
-        depthImageView = hasDepth ? pLogicalDevice->depthImageViews[0] : VK_NULL_HANDLE;
-        depthImage     = hasDepth ? pLogicalDevice->depthImages[0] : VK_NULL_HANDLE;
-        depthFormat    = hasDepth ? pLogicalDevice->depthFormats[0] : VK_FORMAT_UNDEFINED;
-    }
-
     // (Re)records the command buffers that apply the effect chain. The caller must make sure that none of them is in use.
     void recordEffectCommandBuffers(LogicalSwapchain* pLogicalSwapchain)
     {
@@ -344,11 +362,8 @@ namespace vkPost
             pLogicalSwapchain->commandBuffersEffect.clear();
         }
         pLogicalSwapchain->commandBuffersEffect = allocateCommandBuffer(pLogicalDevice, pLogicalSwapchain->imageCount);
-
-        VkImage     depthImage;
-        VkImageView depthImageView;
-        VkFormat    depthFormat;
-        getCurrentDepth(pLogicalDevice, depthImage, depthImageView, depthFormat);
+        pLogicalSwapchain->usesDepth =
+            std::any_of(pLogicalSwapchain->effects.begin(), pLogicalSwapchain->effects.end(), [](const auto& effect) { return effect->usesDepth(); });
 
         // timestamps for the GPU time of each effect, if the queue family can write them
         if (pLogicalSwapchain->timestampPool != VK_NULL_HANDLE)
@@ -380,9 +395,7 @@ namespace vkPost
 
         writeCommandBuffers(pLogicalDevice,
                             pLogicalSwapchain->effects,
-                            depthImage,
-                            depthImageView,
-                            depthFormat,
+                            pLogicalDevice->depthImageView,
                             pLogicalSwapchain->commandBuffersEffect,
                             pLogicalSwapchain->timestampPool);
         Logger::debug("wrote effect command buffers");
@@ -395,15 +408,9 @@ namespace vkPost
         LogicalDevice* pLogicalDevice = pLogicalSwapchain->pLogicalDevice;
         pLogicalDevice->vkd.FreeCommandBuffers(pLogicalDevice->device, pLogicalDevice->commandPool, 1, &pLogicalSwapchain->commandBuffersEffect[index]);
         pLogicalSwapchain->commandBuffersEffect[index] = allocateCommandBuffer(pLogicalDevice, 1)[0];
-        VkImage     depthImage;
-        VkImageView depthImageView;
-        VkFormat    depthFormat;
-        getCurrentDepth(pLogicalDevice, depthImage, depthImageView, depthFormat);
         writeCommandBuffers(pLogicalDevice,
                             pLogicalSwapchain->effects,
-                            depthImage,
-                            depthImageView,
-                            depthFormat,
+                            pLogicalDevice->depthImageView,
                             {pLogicalSwapchain->commandBuffersEffect[index]},
                             pLogicalSwapchain->timestampPool,
                             index,
@@ -728,6 +735,20 @@ namespace vkPost
         return errors;
     }
 
+    // depthCapture from the config, which can turn it on and off while the game runs (it is read when the game presents)
+    void applyDepthCapture()
+    {
+        const bool wanted = !bypassEnabled && pConfig->getOption<bool>("depthCapture", false);
+        if (wanted && !depthHooksEnabled)
+        {
+            static bool warned = false;
+            if (!warned)
+                Logger::warn("depthCapture was turned on, with depthCaptureLive = off it needs a restart of the game");
+            warned = true;
+        }
+        depthCaptureOn = wanted && depthHooksEnabled;
+    }
+
     // Re-reads the config and rebuilds the effects of every swapchain.
     void reloadConfig(LogicalDevice* pPresentDevice, VkQueue presentQueue)
     {
@@ -735,6 +756,7 @@ namespace vkPost
 
         pConfig->reload();
         control.applyConfig(pConfig.get());
+        applyDepthCapture();
 
         std::vector<std::string> names  = getConfiguredEffects();
         std::vector<std::string> errors = rebuildEffectChains(pPresentDevice, presentQueue, names);
@@ -757,6 +779,7 @@ namespace vkPost
         }
         const std::string next = preset.preset;
         control.applyConfig(pConfig.get());
+        applyDepthCapture();
 
         auto                     start  = std::chrono::steady_clock::now();
         std::vector<std::string> names  = getConfiguredEffects();
@@ -1133,6 +1156,10 @@ namespace vkPost
             Logger::err("Did not find a graphics queue, vkPost is disabled for this device");
 
         deviceMap[GetKey(*pDevice)] = pLogicalDevice;
+        {
+            std::unique_lock<std::shared_mutex> hookLock(hookDevicesLock);
+            hookDevices[GetKey(*pDevice)] = pLogicalDevice.get();
+        }
 
         return VK_SUCCESS;
     }
@@ -1167,9 +1194,13 @@ namespace vkPost
             }
         }
 
-        for (auto imageView : pLogicalDevice->depthImageViews)
+        if (pLogicalDevice->depthImageView != VK_NULL_HANDLE)
         {
-            pLogicalDevice->vkd.DestroyImageView(device, imageView, nullptr);
+            pLogicalDevice->vkd.DestroyImageView(device, pLogicalDevice->depthImageView, nullptr);
+        }
+        {
+            std::unique_lock<std::shared_mutex> hookLock(hookDevicesLock);
+            hookDevices.erase(deviceKey);
         }
 
         if (pLogicalDevice->commandPool != VK_NULL_HANDLE)
@@ -1354,7 +1385,6 @@ namespace vkPost
 
         swapchainMap[*pSwapchain] = pLogicalSwapchain;
 
-        currentSwapchainExtent = pCreateInfo->imageExtent;
 
         return result;
     }
@@ -1411,12 +1441,7 @@ namespace vkPost
                                                                                   pConfig.get());
         pLogicalSwapchain->commandBuffersNoEffect = allocateCommandBuffer(pLogicalDevice, pLogicalSwapchain->imageCount);
 
-        writeCommandBuffers(pLogicalDevice,
-                            {pLogicalSwapchain->defaultTransfer},
-                            VK_NULL_HANDLE,
-                            VK_NULL_HANDLE,
-                            VK_FORMAT_UNDEFINED,
-                            pLogicalSwapchain->commandBuffersNoEffect);
+        writeCommandBuffers(pLogicalDevice, {pLogicalSwapchain->defaultTransfer}, VK_NULL_HANDLE, pLogicalSwapchain->commandBuffersNoEffect);
 
         pLogicalSwapchain->overlay = std::make_unique<SwapchainOverlay>(pLogicalSwapchain, pLogicalSwapchain->canReadBack);
         if (!pLogicalSwapchain->overlay->supportsText())
@@ -1442,6 +1467,7 @@ namespace vkPost
         if (all)
         {
             control.applyConfig(pConfig.get());
+            applyDepthCapture();
             std::vector<std::string> effectNames = getConfiguredEffects();
             const std::vector<std::string> errors = rebuildEffectChains(pPresentDevice, presentQueue, effectNames);
             if (!errors.empty())
@@ -1501,6 +1527,10 @@ namespace vkPost
         control.reportScreenshots();
     }
 
+    // depthCapture, see below
+    void updateDepth(LogicalSwapchain* pLogicalSwapchain);
+    bool depthBarriers(LogicalSwapchain* pLogicalSwapchain, uint32_t index, VkCommandBuffer& before, VkCommandBuffer& after);
+
     VKAPI_ATTR VkResult VKAPI_CALL vkPost_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
     {
         std::unique_lock<std::mutex> lock(globalLock);
@@ -1537,6 +1567,16 @@ namespace vkPost
                                    canUploadOn(pLogicalSwapchain->pLogicalDevice, pLogicalDevice, queue) ? queue
                                                                                                         : pLogicalSwapchain->pLogicalDevice->queue);
             }
+        }
+
+        // the depth buffer the effects read this frame (depthCapture), once per device
+        for (size_t i = 0; i < logicalSwapchains.size(); i++)
+        {
+            const bool first = std::none_of(logicalSwapchains.begin(), logicalSwapchains.begin() + i, [&](LogicalSwapchain* other) {
+                return other->pLogicalDevice == logicalSwapchains[i]->pLogicalDevice;
+            });
+            if (first)
+                updateDepth(logicalSwapchains[i]);
         }
 
         // Submit on the queue the application presents on whenever our command buffers are allowed to run there.
@@ -1623,12 +1663,24 @@ namespace vkPost
                 pLogicalSwapchain->timestampsPending[index] = effectsActive && pLogicalSwapchain->timestampPool != VK_NULL_HANDLE;
             }
 
+            // the depth buffer readable for the effects (and their one-time work) and given back after them
+            VkCommandBuffer depthBefore = VK_NULL_HANDLE;
+            VkCommandBuffer depthAfter  = VK_NULL_HANDLE;
+            const bool      readsDepth  = effectsActive && depthBarriers(pLogicalSwapchain, index, depthBefore, depthAfter);
+            if (readsDepth)
+            {
+                commandBuffers.push_back(depthBefore);
+            }
             if (setupCommands != VK_NULL_HANDLE)
             {
                 commandBuffers.push_back(setupCommands);
             }
             commandBuffers.push_back(effectsActive ? pLogicalSwapchain->commandBuffersEffect[index]
                                                    : pLogicalSwapchain->commandBuffersNoEffect[index]);
+            if (readsDepth)
+            {
+                commandBuffers.push_back(depthAfter);
+            }
             presentSemaphores.push_back(pLogicalSwapchain->semaphores[index]);
             fences.push_back(pLogicalSwapchain->fences[index]);
 
@@ -1721,7 +1773,8 @@ namespace vkPost
                                         extent.height,
                                         gameFormat ? screenshotSwapchain->format : screenshotSwapchain->outputFormat,
                                         gameFormat ? screenshotSwapchain->swapchainCreateInfo.imageColorSpace : screenshotSwapchain->outputColorSpace,
-                                        base);
+                                        base,
+                                        control.screenshotHdr);
                 if (!original.empty())
                 {
                     std::string originalPath = base.substr(0, base.size() - 4) + "_original.png";
@@ -1730,7 +1783,8 @@ namespace vkPost
                                             extent.height,
                                             screenshotSwapchain->format,
                                             screenshotSwapchain->swapchainCreateInfo.imageColorSpace,
-                                            originalPath);
+                                            originalPath,
+                                            control.screenshotHdr);
                 }
             }
             if (vr != VK_SUCCESS)
@@ -1743,6 +1797,22 @@ namespace vkPost
         presentInfo.waitSemaphoreCount = presentSemaphores.size();
         presentInfo.pWaitSemaphores    = presentSemaphores.data();
 
+        // maxFrameLatency: the game may start its next frame only once the GPU finished the frame of maxFrameLatency - 1
+        // presents ago (1: this one), so that no frames wait in a queue and add input lag. Its fence signals once vkPost's
+        // work for it is done, which waits for the game's; an image isn't presented again before as many frames as the
+        // swapchain has images, so the fence is still that frame's
+        VkFence latencyFence = VK_NULL_HANDLE;
+        if (control.maxFrameLatency > 0 && !logicalSwapchains.empty())
+        {
+            LogicalSwapchain* first = logicalSwapchains[0];
+            first->latencyImages.push_back(imageIndices[0]);
+            const size_t frames = std::min<size_t>(size_t(control.maxFrameLatency), std::max<size_t>(first->imageCount - 1, 1));
+            while (first->latencyImages.size() > frames)
+                first->latencyImages.pop_front();
+            if (first->latencyImages.size() == frames && first->fenceSubmitted[first->latencyImages.front()])
+                latencyFence = first->fences[first->latencyImages.front()];
+        }
+
         // vkQueuePresentKHR can block for a long time with vsync, don't keep other threads waiting meanwhile
         lock.unlock();
 
@@ -1753,6 +1823,8 @@ namespace vkPost
         if (!early)
             control.limiter.wait(window);
         VkResult presented = pLogicalDevice->vkd.QueuePresentKHR(queue, &presentInfo);
+        if (latencyFence != VK_NULL_HANDLE)
+            pLogicalDevice->vkd.WaitForFences(pLogicalDevice->device, 1, &latencyFence, VK_TRUE, 1000000000);
         if (early)
             control.limiter.wait(window);
         // autohdr was turned on or off: the swapchain that fits is made when the game creates its swapchain again, which it
@@ -1816,106 +1888,459 @@ namespace vkPost
         }
     }
 
+    // The effects read another depth image (or none): waits until our command buffers don't use the old one anymore,
+    // replaces our view of it and records the effect command buffers again. With globalLock.
+    void setDepthImage(LogicalDevice* pLogicalDevice, const DepthTracker::Choice& choice)
+    {
+        for (auto& it : swapchainMap)
+        {
+            if (it.second->pLogicalDevice == pLogicalDevice)
+                it.second->waitForSubmissions();
+        }
+        if (pLogicalDevice->depthImageView != VK_NULL_HANDLE)
+        {
+            pLogicalDevice->vkd.DestroyImageView(pLogicalDevice->device, pLogicalDevice->depthImageView, nullptr);
+            pLogicalDevice->depthImageView = VK_NULL_HANDLE;
+        }
+        pLogicalDevice->depthImage  = choice.image;
+        pLogicalDevice->depthFormat = choice.format;
+        pLogicalDevice->depthLayout = choice.layout;
+        if (choice.image != VK_NULL_HANDLE)
+        {
+            pLogicalDevice->depthImageView =
+                createImageViews(pLogicalDevice, choice.format, {choice.image}, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT)[0];
+            Logger::info("depth buffer: " + std::to_string(choice.extent.width) + "x" + std::to_string(choice.extent.height) + " "
+                         + depthFormatName(choice.format) + ", stored by " + std::to_string(choice.uses)
+                         + " render passes in the last frame, left in " + layoutName(choice.layout));
+        }
+        else
+        {
+            Logger::info("depth buffer: none");
+        }
+        updateDepthForSwapchains(pLogicalDevice);
+    }
+
+    // When the game presents (with globalLock): the depth buffer the effects of this swapchain read, if they read one
+    void updateDepth(LogicalSwapchain* pLogicalSwapchain)
+    {
+        if (!depthHooksEnabled)
+            return;
+        LogicalDevice* pLogicalDevice = pLogicalSwapchain->pLogicalDevice;
+        // chosen also while depthCapture is off, so that the choice is ready when it is turned on
+        DepthTracker::Choice choice = pLogicalDevice->depthTracker.choose(pLogicalSwapchain->imageExtent);
+        if (!depthCaptureOn)
+            choice = {};
+        if (choice.image != pLogicalDevice->depthImage)
+            setDepthImage(pLogicalDevice, choice);
+        pLogicalDevice->depthLayout = choice.layout;
+    }
+
+    // The command buffers of image index that make the depth buffer readable for the effects and give it back to the game,
+    // recorded again if the depth buffer or the layout the game leaves it in changed; their last submission is done.
+    // false: the effects don't read depth or there is no depth buffer.
+    bool depthBarriers(LogicalSwapchain* pLogicalSwapchain, uint32_t index, VkCommandBuffer& before, VkCommandBuffer& after)
+    {
+        LogicalDevice* pLogicalDevice = pLogicalSwapchain->pLogicalDevice;
+        if (!pLogicalSwapchain->usesDepth || pLogicalDevice->depthImageView == VK_NULL_HANDLE)
+            return false;
+        if (pLogicalSwapchain->depthCommandBuffers.empty())
+        {
+            pLogicalSwapchain->depthCommandBuffers = allocateCommandBuffer(pLogicalDevice, pLogicalSwapchain->imageCount * 2);
+            pLogicalSwapchain->depthRecorded.assign(pLogicalSwapchain->imageCount, {VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED});
+        }
+        before = pLogicalSwapchain->depthCommandBuffers[2 * index];
+        after  = pLogicalSwapchain->depthCommandBuffers[2 * index + 1];
+        const std::pair<VkImage, VkImageLayout> state = {pLogicalDevice->depthImage, pLogicalDevice->depthLayout};
+        if (pLogicalSwapchain->depthRecorded[index] != state)
+        {
+            recordDepthBarrier(pLogicalDevice, before, pLogicalDevice->depthImage, pLogicalDevice->depthFormat, pLogicalDevice->depthLayout, true);
+            recordDepthBarrier(pLogicalDevice, after, pLogicalDevice->depthImage, pLogicalDevice->depthFormat, pLogicalDevice->depthLayout, false);
+            pLogicalSwapchain->depthRecorded[index] = state;
+        }
+        return true;
+    }
+
+    // The depth hooks: they find the game's depth buffer (depth_tracker.hpp). Installed with depthCapture or
+    // depthCaptureLive, see depthHooksEnabled.
+
+    // whether vkPost adds VK_IMAGE_USAGE_SAMPLED_BIT to an image like this; everything that states the usage of such an
+    // image (memory requirements without an image, imageless framebuffers) must state it too
+    // (orSampled: or it is followed with the SAMPLED usage it has)
+    bool addsDepthSampling(LogicalDevice* pLogicalDevice, const VkImageCreateInfo& info, bool orSampled = false)
+    {
+        if (!DepthTracker::isCandidate(info) || (!orSampled && (info.usage & VK_IMAGE_USAGE_SAMPLED_BIT)))
+            return false;
+        VkFormatProperties properties = {};
+        pLogicalDevice->vki.GetPhysicalDeviceFormatProperties(pLogicalDevice->physicalDevice, info.format, &properties);
+        return properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    }
+
     VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateImage(VkDevice                     device,
                                                       const VkImageCreateInfo*     pCreateInfo,
                                                       const VkAllocationCallbacks* pAllocator,
                                                       VkImage*                     pImage)
     {
-        scoped_lock l(globalLock);
-
-        LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
-        if (isDepthFormat(pCreateInfo->format) && pCreateInfo->samples == VK_SAMPLE_COUNT_1_BIT
-            && ((pCreateInfo->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) == VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT))
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(device));
+        if (addsDepthSampling(pLogicalDevice, *pCreateInfo, true))
         {
-            Logger::debug("detected depth image with format: " + convertToString(pCreateInfo->format));
-            Logger::debug(std::to_string(pCreateInfo->extent.width) + "x" + std::to_string(pCreateInfo->extent.height));
-
-            VkImageCreateInfo modifiedCreateInfo = *pCreateInfo;
-            modifiedCreateInfo.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
-            VkResult result = pLogicalDevice->vkd.CreateImage(device, &modifiedCreateInfo, pAllocator, pImage);
-            if (result == VK_SUCCESS && pCreateInfo->extent.width == currentSwapchainExtent.width
-                && pCreateInfo->extent.height == currentSwapchainExtent.height)
+            // the effects read it in shaders
+            VkImageCreateInfo createInfo = *pCreateInfo;
+            createInfo.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+            VkResult result = pLogicalDevice->vkd.CreateImage(device, &createInfo, pAllocator, pImage);
+            if (result == VK_SUCCESS)
             {
-                Logger::debug("depth image matches the swapchain size, adding to depth image list");
-                pLogicalDevice->depthImages.push_back(*pImage);
-                pLogicalDevice->depthFormats.push_back(pCreateInfo->format);
-            }
-
-            return result;
-        }
-        else
-        {
-            return pLogicalDevice->vkd.CreateImage(device, pCreateInfo, pAllocator, pImage);
-        }
-    }
-
-    VKAPI_ATTR VkResult VKAPI_CALL vkPost_BindImageMemory(VkDevice device, VkImage image, VkDeviceMemory memory, VkDeviceSize memoryOffset)
-    {
-        scoped_lock l(globalLock);
-
-        LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
-
-        VkResult result = pLogicalDevice->vkd.BindImageMemory(device, image, memory, memoryOffset);
-        // TODO what if the application creates more than one image before binding memory?
-        if (result == VK_SUCCESS && pLogicalDevice->depthImages.size() && image == pLogicalDevice->depthImages.back()
-            && pLogicalDevice->depthImageViews.size() < pLogicalDevice->depthImages.size())
-        {
-            Logger::debug("before creating depth image view");
-            VkFormat    depthFormat    = pLogicalDevice->depthFormats[pLogicalDevice->depthImages.size() - 1];
-            VkImageView depthImageView = createImageViews(pLogicalDevice, depthFormat, {image}, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT)[0];
-
-            Logger::debug("created depth image view");
-            pLogicalDevice->depthImageViews.push_back(depthImageView);
-            if (pLogicalDevice->depthImageViews.size() > 1)
-            {
+                Logger::debug("depth image " + std::to_string(pCreateInfo->extent.width) + "x" + std::to_string(pCreateInfo->extent.height) + " "
+                              + depthFormatName(pCreateInfo->format));
+                pLogicalDevice->depthTracker.imageCreated(*pImage, createInfo);
                 return result;
             }
-
-            updateDepthForSwapchains(pLogicalDevice);
+            if (pCreateInfo->usage & VK_IMAGE_USAGE_SAMPLED_BIT)
+                return result; // the same as the game's, its own error
+            // the driver doesn't allow it for this image: as the game asked
         }
-        return result;
+        return pLogicalDevice->vkd.CreateImage(device, pCreateInfo, pAllocator, pImage);
+    }
+
+    // memory requirements of an image before it is created (VKD3D-Proton): of the image vkPost will create
+    template<typename Function>
+    void deviceImageMemoryRequirements(LogicalDevice*                         pLogicalDevice,
+                                       Function                               function,
+                                       VkDevice                               device,
+                                       const VkDeviceImageMemoryRequirements* pInfo,
+                                       VkMemoryRequirements2*                 pMemoryRequirements)
+    {
+        if (pInfo->pCreateInfo && addsDepthSampling(pLogicalDevice, *pInfo->pCreateInfo))
+        {
+            VkImageCreateInfo createInfo = *pInfo->pCreateInfo;
+            createInfo.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+            VkDeviceImageMemoryRequirements info = *pInfo;
+            info.pCreateInfo                     = &createInfo;
+            function(device, &info, pMemoryRequirements);
+            return;
+        }
+        function(device, pInfo, pMemoryRequirements);
+    }
+
+    VKAPI_ATTR void VKAPI_CALL vkPost_GetDeviceImageMemoryRequirements(VkDevice                               device,
+                                                                       const VkDeviceImageMemoryRequirements* pInfo,
+                                                                       VkMemoryRequirements2*                 pMemoryRequirements)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(device));
+        deviceImageMemoryRequirements(pLogicalDevice, pLogicalDevice->vkd.GetDeviceImageMemoryRequirements, device, pInfo, pMemoryRequirements);
+    }
+
+    VKAPI_ATTR void VKAPI_CALL vkPost_GetDeviceImageMemoryRequirementsKHR(VkDevice                               device,
+                                                                          const VkDeviceImageMemoryRequirements* pInfo,
+                                                                          VkMemoryRequirements2*                 pMemoryRequirements)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(device));
+        deviceImageMemoryRequirements(pLogicalDevice, pLogicalDevice->vkd.GetDeviceImageMemoryRequirementsKHR, device, pInfo, pMemoryRequirements);
     }
 
     VKAPI_ATTR void VKAPI_CALL vkPost_DestroyImage(VkDevice device, VkImage image, const VkAllocationCallbacks* pAllocator)
     {
-        if (!image)
-            return;
-
-        scoped_lock l(globalLock);
-
-        LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
-
-        for (uint32_t i = 0; i < pLogicalDevice->depthImages.size(); i++)
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(device));
+        if (image != VK_NULL_HANDLE && pLogicalDevice->depthTracker.follows(image))
         {
-            if (pLogicalDevice->depthImages[i] == image)
+            // with globalLock: a present can't choose it at the same time
+            scoped_lock l(globalLock);
+            if (pLogicalDevice->depthImage == image)
             {
-                // the effect command buffers may reference the image, wait for them and stop using it first
-                if (i < pLogicalDevice->depthImageViews.size())
-                {
-                    for (auto& it : swapchainMap)
-                    {
-                        if (it.second->pLogicalDevice == pLogicalDevice)
-                        {
-                            it.second->waitForSubmissions();
-                        }
-                    }
-                }
+                // the effect command buffers may still read it, wait for them and stop using it first
+                setDepthImage(pLogicalDevice, {});
+            }
+            pLogicalDevice->depthTracker.imageDestroyed(image);
+        }
+        pLogicalDevice->vkd.DestroyImage(device, image, pAllocator);
+    }
 
-                pLogicalDevice->depthImages.erase(pLogicalDevice->depthImages.begin() + i);
-                // TODO what if a image gets destroyed before binding memory?
-                if (i < pLogicalDevice->depthImageViews.size())
-                {
-                    pLogicalDevice->vkd.DestroyImageView(pLogicalDevice->device, pLogicalDevice->depthImageViews[i], nullptr);
-                    pLogicalDevice->depthImageViews.erase(pLogicalDevice->depthImageViews.begin() + i);
-                }
-                pLogicalDevice->depthFormats.erase(pLogicalDevice->depthFormats.begin() + i);
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateImageView(VkDevice                     device,
+                                                          const VkImageViewCreateInfo* pCreateInfo,
+                                                          const VkAllocationCallbacks* pAllocator,
+                                                          VkImageView*                 pView)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(device));
+        VkResult       result         = pLogicalDevice->vkd.CreateImageView(device, pCreateInfo, pAllocator, pView);
+        if (result == VK_SUCCESS)
+            pLogicalDevice->depthTracker.viewCreated(*pView, pCreateInfo->image);
+        return result;
+    }
 
-                updateDepthForSwapchains(pLogicalDevice);
-                break;
+    VKAPI_ATTR void VKAPI_CALL vkPost_DestroyImageView(VkDevice device, VkImageView imageView, const VkAllocationCallbacks* pAllocator)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(device));
+        if (imageView != VK_NULL_HANDLE)
+            pLogicalDevice->depthTracker.viewDestroyed(imageView);
+        pLogicalDevice->vkd.DestroyImageView(device, imageView, pAllocator);
+    }
+
+    // the layout each depth attachment ends in, and whether the depth is stored
+    template<typename Attachment>
+    void renderPassCreated(LogicalDevice* pLogicalDevice, VkRenderPass renderPass, const Attachment* pAttachments, uint32_t count)
+    {
+        std::vector<VkImageLayout>         finalLayouts(count, VK_IMAGE_LAYOUT_UNDEFINED);
+        std::vector<bool>                  stored(count, false);
+        std::vector<VkSampleCountFlagBits> samples(count, VK_SAMPLE_COUNT_1_BIT);
+        bool                               anyDepth = false;
+        for (uint32_t i = 0; i < count; i++)
+        {
+            samples[i] = pAttachments[i].samples;
+            if (isDepthFormat(pAttachments[i].format))
+            {
+                finalLayouts[i] = pAttachments[i].finalLayout;
+                stored[i]       = pAttachments[i].storeOp == VK_ATTACHMENT_STORE_OP_STORE;
+                anyDepth        = true;
             }
         }
+        if (anyDepth)
+            pLogicalDevice->depthTracker.renderPassCreated(renderPass, std::move(finalLayouts), std::move(stored), std::move(samples));
+    }
 
-        pLogicalDevice->vkd.DestroyImage(pLogicalDevice->device, image, pAllocator);
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateRenderPass(VkDevice                      device,
+                                                           const VkRenderPassCreateInfo* pCreateInfo,
+                                                           const VkAllocationCallbacks*  pAllocator,
+                                                           VkRenderPass*                 pRenderPass)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(device));
+        VkResult       result         = pLogicalDevice->vkd.CreateRenderPass(device, pCreateInfo, pAllocator, pRenderPass);
+        if (result == VK_SUCCESS)
+            renderPassCreated(pLogicalDevice, *pRenderPass, pCreateInfo->pAttachments, pCreateInfo->attachmentCount);
+        return result;
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateRenderPass2(VkDevice                       device,
+                                                            const VkRenderPassCreateInfo2* pCreateInfo,
+                                                            const VkAllocationCallbacks*   pAllocator,
+                                                            VkRenderPass*                  pRenderPass)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(device));
+        VkResult       result         = pLogicalDevice->vkd.CreateRenderPass2(device, pCreateInfo, pAllocator, pRenderPass);
+        if (result == VK_SUCCESS)
+            renderPassCreated(pLogicalDevice, *pRenderPass, pCreateInfo->pAttachments, pCreateInfo->attachmentCount);
+        return result;
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateRenderPass2KHR(VkDevice                       device,
+                                                               const VkRenderPassCreateInfo2* pCreateInfo,
+                                                               const VkAllocationCallbacks*   pAllocator,
+                                                               VkRenderPass*                  pRenderPass)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(device));
+        VkResult       result         = pLogicalDevice->vkd.CreateRenderPass2KHR(device, pCreateInfo, pAllocator, pRenderPass);
+        if (result == VK_SUCCESS)
+            renderPassCreated(pLogicalDevice, *pRenderPass, pCreateInfo->pAttachments, pCreateInfo->attachmentCount);
+        return result;
+    }
+
+    VKAPI_ATTR void VKAPI_CALL vkPost_DestroyRenderPass(VkDevice device, VkRenderPass renderPass, const VkAllocationCallbacks* pAllocator)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(device));
+        if (renderPass != VK_NULL_HANDLE)
+            pLogicalDevice->depthTracker.renderPassDestroyed(renderPass);
+        pLogicalDevice->vkd.DestroyRenderPass(device, renderPass, pAllocator);
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateFramebuffer(VkDevice                       device,
+                                                            const VkFramebufferCreateInfo* pCreateInfo,
+                                                            const VkAllocationCallbacks*   pAllocator,
+                                                            VkFramebuffer*                 pFramebuffer)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(device));
+        const bool     imageless      = pCreateInfo->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT;
+
+        // An imageless framebuffer states the usage of its images, which must be what they were created with: the depth
+        // images got SAMPLED usage. VkFramebufferAttachmentsCreateInfo is the only structure that extends
+        // VkFramebufferCreateInfo, it is replaced by a copy when it comes first.
+        VkFramebufferCreateInfo                       createInfo = *pCreateInfo;
+        VkFramebufferAttachmentsCreateInfo            attachmentsInfo;
+        std::vector<VkFramebufferAttachmentImageInfo> imageInfos;
+        auto                                          first = static_cast<const VkBaseInStructure*>(pCreateInfo->pNext);
+        if (imageless && first && first->sType == VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENTS_CREATE_INFO)
+        {
+            attachmentsInfo = *reinterpret_cast<const VkFramebufferAttachmentsCreateInfo*>(first);
+            imageInfos.assign(attachmentsInfo.pAttachmentImageInfos, attachmentsInfo.pAttachmentImageInfos + attachmentsInfo.attachmentImageInfoCount);
+            bool changed = false;
+            for (uint32_t i = 0; i < imageInfos.size(); i++)
+            {
+                VkFramebufferAttachmentImageInfo& attachment = imageInfos[i];
+                VkImageCreateInfo                 image      = {};
+                image.sType                                  = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+                image.flags                                  = attachment.flags;
+                image.imageType                              = VK_IMAGE_TYPE_2D;
+                image.format      = attachment.viewFormatCount ? attachment.pViewFormats[0] : VK_FORMAT_UNDEFINED;
+                image.extent      = {attachment.width, attachment.height, 1};
+                image.mipLevels   = 1;
+                image.arrayLayers = attachment.layerCount;
+                image.samples     = pLogicalDevice->depthTracker.attachmentSamples(pCreateInfo->renderPass, i);
+                image.tiling      = VK_IMAGE_TILING_OPTIMAL;
+                image.usage       = attachment.usage;
+                if (addsDepthSampling(pLogicalDevice, image))
+                {
+                    attachment.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                attachmentsInfo.pAttachmentImageInfos = imageInfos.data();
+                createInfo.pNext                      = &attachmentsInfo;
+            }
+        }
+        VkResult result = pLogicalDevice->vkd.CreateFramebuffer(device, &createInfo, pAllocator, pFramebuffer);
+        if (result == VK_SUCCESS)
+            pLogicalDevice->depthTracker.framebufferCreated(*pFramebuffer, imageless, pCreateInfo->pAttachments, pCreateInfo->attachmentCount);
+        return result;
+    }
+
+    VKAPI_ATTR void VKAPI_CALL vkPost_DestroyFramebuffer(VkDevice device, VkFramebuffer framebuffer, const VkAllocationCallbacks* pAllocator)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(device));
+        if (framebuffer != VK_NULL_HANDLE)
+            pLogicalDevice->depthTracker.framebufferDestroyed(framebuffer);
+        pLogicalDevice->vkd.DestroyFramebuffer(device, framebuffer, pAllocator);
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_BeginCommandBuffer(VkCommandBuffer commandBuffer, const VkCommandBufferBeginInfo* pBeginInfo)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(commandBuffer));
+        pLogicalDevice->depthTracker.beginCommandBuffer(commandBuffer);
+        return pLogicalDevice->vkd.BeginCommandBuffer(commandBuffer, pBeginInfo);
+    }
+
+    VKAPI_ATTR void VKAPI_CALL vkPost_CmdBeginRenderPass(VkCommandBuffer              commandBuffer,
+                                                         const VkRenderPassBeginInfo* pRenderPassBegin,
+                                                         VkSubpassContents            contents)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(commandBuffer));
+        pLogicalDevice->depthTracker.beginRenderPass(commandBuffer, *pRenderPassBegin);
+        pLogicalDevice->vkd.CmdBeginRenderPass(commandBuffer, pRenderPassBegin, contents);
+    }
+
+    VKAPI_ATTR void VKAPI_CALL vkPost_CmdBeginRenderPass2(VkCommandBuffer              commandBuffer,
+                                                          const VkRenderPassBeginInfo* pRenderPassBegin,
+                                                          const VkSubpassBeginInfo*    pSubpassBeginInfo)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(commandBuffer));
+        pLogicalDevice->depthTracker.beginRenderPass(commandBuffer, *pRenderPassBegin);
+        pLogicalDevice->vkd.CmdBeginRenderPass2(commandBuffer, pRenderPassBegin, pSubpassBeginInfo);
+    }
+
+    VKAPI_ATTR void VKAPI_CALL vkPost_CmdBeginRenderPass2KHR(VkCommandBuffer              commandBuffer,
+                                                             const VkRenderPassBeginInfo* pRenderPassBegin,
+                                                             const VkSubpassBeginInfo*    pSubpassBeginInfo)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(commandBuffer));
+        pLogicalDevice->depthTracker.beginRenderPass(commandBuffer, *pRenderPassBegin);
+        pLogicalDevice->vkd.CmdBeginRenderPass2KHR(commandBuffer, pRenderPassBegin, pSubpassBeginInfo);
+    }
+
+    VKAPI_ATTR void VKAPI_CALL vkPost_CmdBeginRendering(VkCommandBuffer commandBuffer, const VkRenderingInfo* pRenderingInfo)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(commandBuffer));
+        pLogicalDevice->depthTracker.beginRendering(commandBuffer, *pRenderingInfo);
+        pLogicalDevice->vkd.CmdBeginRendering(commandBuffer, pRenderingInfo);
+    }
+
+    VKAPI_ATTR void VKAPI_CALL vkPost_CmdBeginRenderingKHR(VkCommandBuffer commandBuffer, const VkRenderingInfo* pRenderingInfo)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(commandBuffer));
+        pLogicalDevice->depthTracker.beginRendering(commandBuffer, *pRenderingInfo);
+        pLogicalDevice->vkd.CmdBeginRenderingKHR(commandBuffer, pRenderingInfo);
+    }
+
+    VKAPI_ATTR void VKAPI_CALL vkPost_CmdPipelineBarrier(VkCommandBuffer              commandBuffer,
+                                                         VkPipelineStageFlags         srcStageMask,
+                                                         VkPipelineStageFlags         dstStageMask,
+                                                         VkDependencyFlags            dependencyFlags,
+                                                         uint32_t                     memoryBarrierCount,
+                                                         const VkMemoryBarrier*       pMemoryBarriers,
+                                                         uint32_t                     bufferMemoryBarrierCount,
+                                                         const VkBufferMemoryBarrier* pBufferMemoryBarriers,
+                                                         uint32_t                     imageMemoryBarrierCount,
+                                                         const VkImageMemoryBarrier*  pImageMemoryBarriers)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(commandBuffer));
+        for (uint32_t i = 0; i < imageMemoryBarrierCount; i++)
+        {
+            const VkImageMemoryBarrier& barrier = pImageMemoryBarriers[i];
+            pLogicalDevice->depthTracker.barrier(commandBuffer, barrier.image, barrier.subresourceRange.aspectMask, barrier.newLayout);
+        }
+        pLogicalDevice->vkd.CmdPipelineBarrier(commandBuffer,
+                                               srcStageMask,
+                                               dstStageMask,
+                                               dependencyFlags,
+                                               memoryBarrierCount,
+                                               pMemoryBarriers,
+                                               bufferMemoryBarrierCount,
+                                               pBufferMemoryBarriers,
+                                               imageMemoryBarrierCount,
+                                               pImageMemoryBarriers);
+    }
+
+    void dependencyBarriers(LogicalDevice* pLogicalDevice, VkCommandBuffer commandBuffer, const VkDependencyInfo* pDependencyInfo)
+    {
+        for (uint32_t i = 0; i < pDependencyInfo->imageMemoryBarrierCount; i++)
+        {
+            const VkImageMemoryBarrier2& barrier = pDependencyInfo->pImageMemoryBarriers[i];
+            pLogicalDevice->depthTracker.barrier(commandBuffer, barrier.image, barrier.subresourceRange.aspectMask, barrier.newLayout);
+        }
+    }
+
+    VKAPI_ATTR void VKAPI_CALL vkPost_CmdPipelineBarrier2(VkCommandBuffer commandBuffer, const VkDependencyInfo* pDependencyInfo)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(commandBuffer));
+        dependencyBarriers(pLogicalDevice, commandBuffer, pDependencyInfo);
+        pLogicalDevice->vkd.CmdPipelineBarrier2(commandBuffer, pDependencyInfo);
+    }
+
+    VKAPI_ATTR void VKAPI_CALL vkPost_CmdPipelineBarrier2KHR(VkCommandBuffer commandBuffer, const VkDependencyInfo* pDependencyInfo)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(commandBuffer));
+        dependencyBarriers(pLogicalDevice, commandBuffer, pDependencyInfo);
+        pLogicalDevice->vkd.CmdPipelineBarrier2KHR(commandBuffer, pDependencyInfo);
+    }
+
+    VKAPI_ATTR void VKAPI_CALL vkPost_CmdExecuteCommands(VkCommandBuffer        commandBuffer,
+                                                         uint32_t               commandBufferCount,
+                                                         const VkCommandBuffer* pCommandBuffers)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(commandBuffer));
+        pLogicalDevice->depthTracker.executeCommands(commandBuffer, commandBufferCount, pCommandBuffers);
+        pLogicalDevice->vkd.CmdExecuteCommands(commandBuffer, commandBufferCount, pCommandBuffers);
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_QueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitInfo* pSubmits, VkFence fence)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(queue));
+        for (uint32_t i = 0; i < submitCount; i++)
+            pLogicalDevice->depthTracker.submitted(pSubmits[i].pCommandBuffers, pSubmits[i].commandBufferCount);
+        return pLogicalDevice->vkd.QueueSubmit(queue, submitCount, pSubmits, fence);
+    }
+
+    void submitted2(LogicalDevice* pLogicalDevice, uint32_t submitCount, const VkSubmitInfo2* pSubmits)
+    {
+        std::vector<VkCommandBuffer> commandBuffers;
+        for (uint32_t i = 0; i < submitCount; i++)
+        {
+            commandBuffers.clear();
+            for (uint32_t j = 0; j < pSubmits[i].commandBufferInfoCount; j++)
+                commandBuffers.push_back(pSubmits[i].pCommandBufferInfos[j].commandBuffer);
+            pLogicalDevice->depthTracker.submitted(commandBuffers.data(), static_cast<uint32_t>(commandBuffers.size()));
+        }
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_QueueSubmit2(VkQueue queue, uint32_t submitCount, const VkSubmitInfo2* pSubmits, VkFence fence)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(queue));
+        submitted2(pLogicalDevice, submitCount, pSubmits);
+        return pLogicalDevice->vkd.QueueSubmit2(queue, submitCount, pSubmits, fence);
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_QueueSubmit2KHR(VkQueue queue, uint32_t submitCount, const VkSubmitInfo2* pSubmits, VkFence fence)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(queue));
+        submitted2(pLogicalDevice, submitCount, pSubmits);
+        return pLogicalDevice->vkd.QueueSubmit2KHR(queue, submitCount, pSubmits, fence);
     }
 
     VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateWaylandSurfaceKHR(VkInstance                           instance,
@@ -2113,12 +2538,27 @@ extern "C"
     GETPROCADDR(QueuePresentKHR); \
     GETPROCADDR(DestroySwapchainKHR); \
 \
-    if (vkPost::depthCaptureEnabled) \
+    if (vkPost::depthHooksEnabled) \
     { \
         GETPROCADDR(CreateImage); \
         GETPROCADDR(DestroyImage); \
-        GETPROCADDR(BindImageMemory); \
+        GETPROCADDR(CreateImageView); \
+        GETPROCADDR(DestroyImageView); \
+        GETPROCADDR(CreateRenderPass); \
+        GETPROCADDR(DestroyRenderPass); \
+        GETPROCADDR(CreateFramebuffer); \
+        GETPROCADDR(DestroyFramebuffer); \
+        GETPROCADDR(BeginCommandBuffer); \
+        GETPROCADDR(CmdBeginRenderPass); \
+        GETPROCADDR(CmdPipelineBarrier); \
+        GETPROCADDR(CmdExecuteCommands); \
+        GETPROCADDR(QueueSubmit); \
     }
+
+// the depth hooks of Vulkan 1.2 and 1.3 and extensions, only if the device has them (games check the pointers)
+#define GETPROCADDR_IF_SUPPORTED(func) \
+    if (!std::strcmp(pName, "vk" #func)) \
+        return pLogicalDevice->vkd.func ? (PFN_vkVoidFunction) &vkPost::vkPost_##func : nullptr;
 
     VK_POST_EXPORT PFN_vkVoidFunction VKAPI_CALL vkPost_GetDeviceProcAddr(VkDevice device, const char* pName)
     {
@@ -2134,7 +2574,24 @@ extern "C"
         {
             vkPost::scoped_lock    l(vkPost::globalLock);
             vkPost::LogicalDevice* pLogicalDevice = vkPost::findDevice(vkPost::GetKey(device));
-            return pLogicalDevice ? pLogicalDevice->vkd.GetDeviceProcAddr(device, pName) : nullptr;
+            if (!pLogicalDevice)
+                return nullptr;
+            if (vkPost::depthHooksEnabled)
+            {
+                GETPROCADDR_IF_SUPPORTED(CreateRenderPass2);
+                GETPROCADDR_IF_SUPPORTED(CreateRenderPass2KHR);
+                GETPROCADDR_IF_SUPPORTED(CmdBeginRenderPass2);
+                GETPROCADDR_IF_SUPPORTED(CmdBeginRenderPass2KHR);
+                GETPROCADDR_IF_SUPPORTED(CmdBeginRendering);
+                GETPROCADDR_IF_SUPPORTED(CmdBeginRenderingKHR);
+                GETPROCADDR_IF_SUPPORTED(CmdPipelineBarrier2);
+                GETPROCADDR_IF_SUPPORTED(CmdPipelineBarrier2KHR);
+                GETPROCADDR_IF_SUPPORTED(QueueSubmit2);
+                GETPROCADDR_IF_SUPPORTED(QueueSubmit2KHR);
+                GETPROCADDR_IF_SUPPORTED(GetDeviceImageMemoryRequirements);
+                GETPROCADDR_IF_SUPPORTED(GetDeviceImageMemoryRequirementsKHR);
+            }
+            return pLogicalDevice->vkd.GetDeviceProcAddr(device, pName);
         }
     }
 

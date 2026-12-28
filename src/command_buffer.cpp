@@ -28,9 +28,7 @@ namespace vkPost
     }
     void writeCommandBuffers(LogicalDevice*                                 pLogicalDevice,
                              std::vector<std::shared_ptr<vkPost::Effect>> effects,
-                             VkImage                                        depthImage,
                              VkImageView                                    depthImageView,
-                             VkFormat                                       depthFormat,
                              std::vector<VkCommandBuffer>                   commandBuffers,
                              VkQueryPool                                    timestamps,
                              uint32_t                                       firstImage,
@@ -49,43 +47,12 @@ namespace vkPost
                 effect->useDepthImage(depthImageView);
         }
 
+        // the depth buffer is made readable before and given back after these, see recordDepthBarrier
         for (uint32_t i = 0; i < commandBuffers.size(); i++)
         {
 
             VkResult result = pLogicalDevice->vkd.BeginCommandBuffer(commandBuffers[i], &beginInfo);
             ASSERT_VULKAN(result);
-
-            VkImageMemoryBarrier memoryBarrier;
-            memoryBarrier.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            memoryBarrier.pNext               = nullptr;
-            memoryBarrier.image               = depthImage;
-            memoryBarrier.oldLayout           = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-            memoryBarrier.newLayout           = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            memoryBarrier.srcAccessMask       = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-            memoryBarrier.dstAccessMask       = VK_ACCESS_SHADER_READ_BIT;
-            memoryBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            memoryBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            memoryBarrier.subresourceRange.aspectMask =
-                isStencilFormat(depthFormat) ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
-            memoryBarrier.subresourceRange.baseMipLevel   = 0;
-            memoryBarrier.subresourceRange.levelCount     = 1;
-            memoryBarrier.subresourceRange.baseArrayLayer = 0;
-            memoryBarrier.subresourceRange.layerCount     = 1;
-
-            if (depthImageView)
-            {
-                // wait for the game's depth writes before reading the depth buffer
-                pLogicalDevice->vkd.CmdPipelineBarrier(commandBuffers[i],
-                                                       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-                                                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                                       0,
-                                                       0,
-                                                       nullptr,
-                                                       0,
-                                                       nullptr,
-                                                       1,
-                                                       &memoryBarrier);
-            }
 
             const uint32_t firstTimestamp = (firstImage + i) * static_cast<uint32_t>(effects.size() + 1);
             if (timestamps != VK_NULL_HANDLE)
@@ -104,28 +71,55 @@ namespace vkPost
                 }
             }
 
-            memoryBarrier.oldLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            memoryBarrier.newLayout     = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-            memoryBarrier.srcAccessMask = 0; // write after read only needs an execution dependency
-            memoryBarrier.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-            if (depthImageView)
-            {
-                // the layout transition back must not start while the effects still sample the depth buffer
-                pLogicalDevice->vkd.CmdPipelineBarrier(commandBuffers[i],
-                                                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                                       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-                                                       0,
-                                                       0,
-                                                       nullptr,
-                                                       0,
-                                                       nullptr,
-                                                       1,
-                                                       &memoryBarrier);
-            }
-
             result = pLogicalDevice->vkd.EndCommandBuffer(commandBuffers[i]);
             ASSERT_VULKAN(result);
         }
+    }
+
+    void recordDepthBarrier(LogicalDevice* pLogicalDevice, VkCommandBuffer commandBuffer, VkImage depthImage, VkFormat depthFormat, VkImageLayout gameLayout, bool forEffects)
+    {
+        VkCommandBufferBeginInfo beginInfo = {};
+        beginInfo.sType                    = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        beginInfo.flags                    = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
+        VkResult result                    = pLogicalDevice->vkd.BeginCommandBuffer(commandBuffer, &beginInfo);
+        ASSERT_VULKAN(result);
+
+        // A game that uses separate depth and stencil layouts (VK_KHR_separate_depth_stencil_layouts) may have the stencil
+        // in another layout: then only the depth changes layout, which the feature allows.
+        const bool depthOnlyLayout = gameLayout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL || gameLayout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+
+        VkImageMemoryBarrier barrier = {};
+        barrier.sType                = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        barrier.image                = depthImage;
+        barrier.srcQueueFamilyIndex  = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex  = VK_QUEUE_FAMILY_IGNORED;
+        barrier.subresourceRange.aspectMask =
+            isStencilFormat(depthFormat) && !depthOnlyLayout ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
+        barrier.subresourceRange.baseMipLevel   = 0;
+        barrier.subresourceRange.levelCount     = 1;
+        barrier.subresourceRange.baseArrayLayer = 0;
+        barrier.subresourceRange.layerCount     = 1;
+        if (forEffects)
+        {
+            // after whatever the game did with it last (a render pass, a copy, a shader that read it)
+            barrier.oldLayout     = gameLayout;
+            barrier.newLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+            barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        }
+        else
+        {
+            // back to the layout the game expects, before anything it does next; the effects only read it
+            barrier.oldLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            barrier.newLayout     = gameLayout;
+            barrier.srcAccessMask = 0;
+            barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        }
+        pLogicalDevice->vkd.CmdPipelineBarrier(
+            commandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+
+        result = pLogicalDevice->vkd.EndCommandBuffer(commandBuffer);
+        ASSERT_VULKAN(result);
     }
 
     std::vector<VkSemaphore> createSemaphores(LogicalDevice* pLogicalDevice, uint32_t count)

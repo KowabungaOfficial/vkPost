@@ -1,7 +1,9 @@
 #include "retroarch_common.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
+#include <fstream>
 #include <filesystem>
 #include <locale>
 #include <mutex>
@@ -235,10 +237,46 @@ namespace vkPost
         return message;
     }
 
+    // hot reload: the preset file, the shaders it lists and the presets it references (#reference) are watched
+    void watchRetroarchPreset(Config* config, const std::string& file, int depth)
+    {
+        if (depth > 8 || !config->getOption<bool>("reloadOnShaderChange", true))
+            return;
+        config->watchFile(file);
+        std::ifstream               stream(file);
+        const std::filesystem::path folder = std::filesystem::path(file).parent_path();
+        std::string                 line;
+        auto                        pathOf = [&](std::string value) {
+            value.erase(0, value.find_first_not_of(" \t\"="));
+            value.erase(value.find_last_not_of(" \t\r\"") + 1);
+            const std::filesystem::path path(value);
+            return (path.is_absolute() ? path : folder / path).lexically_normal().string();
+        };
+        while (std::getline(stream, line))
+        {
+            const size_t start = line.find_first_not_of(" \t");
+            if (start == std::string::npos)
+                continue;
+            line.erase(0, start);
+            if (line.rfind("#reference", 0) == 0)
+            {
+                watchRetroarchPreset(config, pathOf(line.substr(10)), depth + 1);
+                continue;
+            }
+            // shader0 = "shaders/pass.slang"
+            if (line.rfind("shader", 0) != 0 || line.size() < 8 || !std::isdigit(static_cast<unsigned char>(line[6])))
+                continue;
+            const size_t equals = line.find('=');
+            if (equals != std::string::npos)
+                config->watchFile(pathOf(line.substr(equals + 1)));
+        }
+    }
+
     RetroArchPreset::RetroArchPreset(Config* config, const std::string& effectName)
     {
         lib                    = &loadLibrashader(config);
         const std::string file = retroarchPresetFile(config, effectName);
+        watchRetroarchPreset(config, file);
         if (libra_error_t error = lib->preset_create(file.c_str(), &preset))
         {
             preset = nullptr;

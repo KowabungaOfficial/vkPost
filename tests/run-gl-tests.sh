@@ -172,6 +172,9 @@ run_app missing-lut "effects=lut;lutFile=$WORK/missing.cube" "$RED" "$BLUE" 'eff
 run_app unknown-effect "effects=nothing" "$RED" "$BLUE" 'effect "nothing" could not be loaded'
 run_app toggled-off "$GRAY;enableOnLaunch=false" "$RED" "$BLUE"
 run_app nis "effects=nis;nisSharpness=1" "$RED" "$BLUE"
+run_app hdrtonemap-sdr "effects=hdrtonemap;hdrPeakBrightness=400" "$RED" "$BLUE"
+run_app low-latency "effects=cas;maxFrameLatency=1" "$RED" "$BLUE" "" -- --frames 12
+run_app low-latency-2 "effects=color;colorSaturation=0;maxFrameLatency=2" "$GRAY_TOP" "$GRAY_BOTTOM" "" -- --frames 12
 run_app colorblind-gray "effects=colorblind;colorblindType=achromatopsia;colorblindMode=simulate" "110,110,110" "78,78,78"
 run_app colorblind-none "effects=colorblind;colorblindStrength=0" "$RED" "$BLUE"
 run_app taa "effects=taa" "$RED" "$BLUE"
@@ -341,6 +344,8 @@ ES_RUNS=(
     "lut-invert|effects=lut;lutFile=$LUT_CUBE|51,204,204|204,204,51|"
     "chain|effects=smaa:cas:fxaa:dls:deband:rcas:grain:vignette:color;colorSaturation=0;grainIntensity=0;vignetteRadius=1|$GRAY_TOP|$GRAY_BOTTOM|"
     "nis|effects=nis;nisSharpness=1|$RED|$BLUE|"
+    "hdrtonemap|effects=hdrtonemap|$RED|$BLUE|"
+    "low-latency|effects=cas;maxFrameLatency=1|$RED|$BLUE|"
     "colorblind-gray|effects=colorblind;colorblindType=achromatopsia;colorblindMode=simulate|110,110,110|78,78,78|"
     "taa|effects=taa|$RED|$BLUE|"
     "cmaa2|effects=cmaa2|$RED|$BLUE|"

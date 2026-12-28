@@ -68,6 +68,11 @@ namespace vkPost
                 {"colorblind", "colorblindType", T::Choice, 1, 0, 3, 1, {"protanopia", "deuteranopia", "tritanopia", "achromatopsia"}},
                 {"colorblind", "colorblindMode", T::Choice, 0, 0, 1, 1, {"correct", "simulate"}},
                 {"colorblind", "colorblindStrength", T::Float, 1.0, 0.0, 1.0, 0.05, {}},
+                {"hdrtonemap", "hdrPeakBrightness", T::Float, 1000.0, 80.0, 10000.0, 50.0, {}},
+                {"hdrtonemap", "hdrGamePeak", T::Float, 10000.0, 100.0, 10000.0, 100.0, {}},
+                {"hdrtonemap", "hdrBlackLevel", T::Float, 0.0, 0.0, 5.0, 0.01, {}},
+                {"hdrtonemap", "hdrSaturation", T::Float, 1.0, 0.0, 2.0, 0.05, {}},
+                {"hdrtonemap", "hdrBrightness", T::Float, 1.0, 0.1, 4.0, 0.05, {}},
                 {"cmaa2", "cmaa2Quality", T::Choice, 2, 0, 3, 1, {"low", "medium", "high", "ultra"}},
                 {"cmaa2", "cmaa2ExtraSharpness", T::Bool, 0, 0, 1, 1, {}},
                 {"autohdr", "autoHdrPeakBrightness", T::Float, 1000.0, 200.0, 4000.0, 50.0, {}},
@@ -92,6 +97,8 @@ namespace vkPost
             static const std::vector<BuiltinOption> options = {
                 {generalSettingsGroup, "fpsLimit", T::Int, 0, 0, 1000, 1, {}},
                 {generalSettingsGroup, "fpsLimitMethod", T::Choice, 0, 0, 1, 1, {"late", "early"}},
+                {generalSettingsGroup, "maxFrameLatency", T::Int, 0, 0, 3, 1, {}},
+                {generalSettingsGroup, "depthCapture", T::Bool, 0, 0, 1, 1, {}},
             };
             return options;
         }
@@ -330,7 +337,8 @@ namespace vkPost
         for (const auto& option : generalOptions())
         {
             Setting setting = settingOf(config, generalSettingsGroup, option);
-            setting.live    = true; // nothing is rebuilt
+            // nothing is rebuilt, but for depthCapture: the effects that read depth are built again with or without it
+            setting.live = std::string(option.key) != "depthCapture";
             settings.push_back(std::move(setting));
         }
         return settings;

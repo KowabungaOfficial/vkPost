@@ -956,6 +956,11 @@ namespace vkPost
         }
     }
 
+    bool ReshadeEffect::usesDepth() const
+    {
+        return std::any_of(module.textures.begin(), module.textures.end(), [](const auto& texture) { return texture.semantic == "DEPTH"; });
+    }
+
     void ReshadeEffect::useDepthImage(VkImageView depthImageView)
     {
         std::vector<std::string> depthTextureNames;

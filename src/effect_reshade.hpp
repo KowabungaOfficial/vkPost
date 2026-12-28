@@ -41,6 +41,7 @@ namespace vkPost
         void virtual recordSetup(uint32_t imageIndex, VkCommandBuffer commandBuffer) override;
         void virtual updateEffect(uint32_t imageIndex) override;
         void virtual useDepthImage(VkImageView depthImageView) override;
+        bool usesDepth() const override;
         const std::vector<Setting>* settings() const override { return &settingsList; }
         virtual ~ReshadeEffect();
 

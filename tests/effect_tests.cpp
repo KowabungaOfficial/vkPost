@@ -593,6 +593,7 @@ int main(int argc, char** argv)
         {"vignette", factory<VignetteEffect>(), "vignetteStrength=0"},
         {"grain", factory<GrainEffect>(), "grainIntensity=0"},
         {"colorblind", fragmentFactory(colorblind_frag, colorblindConstants), "colorblindStrength=0"},
+        {"hdrtonemap", fragmentFactory(hdrtonemap_frag, hdrToneMapConstants), "hdrPeakBrightness=10000"},
         {"nis", fragmentFactory(nis_frag, nisConstants), "nisSharpness=1"},
         {"taa", reshadeFactory("taa"), ""},
         {"cmaa2", reshadeFactory("cmaa2"), ""},
@@ -1110,6 +1111,53 @@ int main(int argc, char** argv)
               describe(pq[0]));
         check(maxDifference(flat({0.75f, 0.6f, 0.4f}), pqColored, false) > 2 * hdr10.step && pqColored[0].r <= 1.0f,
               "colorblind HDR10 corrects colors of highlights", describe(pqColored[0]));
+    }
+
+    // ---- hdrtonemap: highlights above the screen's peak are rolled off to it, what is below the knee stays, raised blacks
+    // become black, SDR images are passed on
+    if (selected("hdrtonemap"))
+    {
+        auto pqOf = [](float nits) {
+            const float m1 = 0.1593017578125f, m2 = 78.84375f, c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
+            const float y  = std::pow(std::max(nits, 0.0f) / 10000.0f, m1);
+            return std::pow((c1 + c2 * y) / (1.0f + c3 * y), m2);
+        };
+        auto nitsOf = [](float signal) {
+            const float m1 = 0.1593017578125f, m2 = 78.84375f, c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
+            const float p  = std::pow(std::clamp(signal, 0.0f, 1.0f), 1.0f / m2);
+            return 10000.0f * std::pow(std::max(p - c1, 0.0f) / (c2 - c3 * p), 1.0f / m1);
+        };
+        const auto pqFactory = fragmentFactory(hdrtonemap_frag, hdrToneMapConstants, 2);
+        auto       screen    = configWith("hdrPeakBrightness=600");
+        // HDR10: 4000 nits of the game fit below the screen's 600, 100 nits stay, the order of brightness stays
+        const Image bright = gpu.run(pqFactory, hdr10, flat({pqOf(4000), pqOf(4000), pqOf(4000)}), screen.get());
+        const Image peakIn = gpu.run(pqFactory, hdr10, flat({pqOf(10000), pqOf(10000), pqOf(10000)}), screen.get());
+        const Image mid    = gpu.run(pqFactory, hdr10, flat({pqOf(100), pqOf(100), pqOf(100)}), screen.get());
+        check(nitsOf(bright[0].g) < 600.0f && nitsOf(bright[0].g) > 450.0f && nitsOf(peakIn[0].g) <= 605.0f && nitsOf(peakIn[0].g) > nitsOf(bright[0].g),
+              "hdrtonemap HDR10 rolls highlights off to the screen's peak",
+              std::to_string(nitsOf(bright[0].g)) + " nits for 4000, " + std::to_string(nitsOf(peakIn[0].g)) + " for 10000");
+        check(std::fabs(nitsOf(mid[0].g) - 100.0f) < 3.0f, "hdrtonemap HDR10 keeps what is below the knee", std::to_string(nitsOf(mid[0].g)) + " nits");
+        // a colored highlight keeps its hue (the channels keep their ratios)
+        const Image colored = gpu.run(pqFactory, hdr10, flat({pqOf(4000), pqOf(1000), pqOf(250)}), screen.get());
+        const float ratio   = nitsOf(colored[0].g) / std::max(nitsOf(colored[0].r), 1e-3f);
+        check(std::fabs(ratio - 0.25f) < 0.03f && nitsOf(colored[0].r) < 605.0f, "hdrtonemap HDR10 keeps the hue of highlights",
+              "green/red " + std::to_string(ratio));
+        // raised blacks, saturation
+        auto        black = configWith("hdrBlackLevel=0.5");
+        const Image gray  = gpu.run(pqFactory, hdr10, flat({pqOf(0.5f), pqOf(0.5f), pqOf(0.5f)}), black.get());
+        check(nitsOf(gray[0].g) < 0.02f, "hdrtonemap HDR10 makes raised blacks black", std::to_string(nitsOf(gray[0].g)) + " nits");
+        auto        flatColor = configWith("hdrSaturation=0");
+        const Image grayed    = gpu.run(pqFactory, hdr10, flat({pqOf(300), pqOf(100), pqOf(50)}), flatColor.get());
+        check(std::fabs(grayed[0].r - grayed[0].g) <= hdr10.step && std::fabs(grayed[0].b - grayed[0].g) <= hdr10.step,
+              "hdrtonemap HDR10 saturation 0 is gray", describe(grayed[0]));
+        // scRGB: 50.0 is 4000 nits
+        const Image sc = gpu.run(fragmentFactory(hdrtonemap_frag, hdrToneMapConstants, 1), scrgb, flat({50.0f, 50.0f, 50.0f}), screen.get());
+        check(finite(sc) && sc[0].g * 80.0f < 605.0f && sc[0].g * 80.0f > 450.0f, "hdrtonemap scRGB rolls highlights off",
+              std::to_string(sc[0].g * 80.0f) + " nits");
+        // SDR: as it is
+        const Image picture = flat({0.9f, 0.4f, 0.1f});
+        const Image sdrOut  = gpu.run(fragmentFactory(hdrtonemap_frag, hdrToneMapConstants, 0), sdr, picture, screen.get());
+        check(maxDifference(picture, sdrOut, false) <= sdr.step, "hdrtonemap SDR is passed on", describe(sdrOut[0]));
     }
 
     std::filesystem::remove_all(work);

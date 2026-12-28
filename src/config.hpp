@@ -6,6 +6,7 @@
 #include <iostream>
 #include <vector>
 #include <unordered_map>
+#include <mutex>
 #include <cstdlib>
 #include <ctime>
 
@@ -72,8 +73,9 @@ namespace vkPost
         // none existed at launch. Only the file is watched, VKPOST_CONFIG can't change at runtime.
         bool fileChanged();
 
-        // Watches another file the settings come from, e.g. a ReShade preset: fileChanged() is true when it changes
-        // too. Forgotten on reload(), whoever reads the file watches it again.
+        // Watches another file the settings come from, e.g. a ReShade preset, or a shader file an effect was built
+        // from: fileChanged() is true when it changes too. Forgotten on reload(), whoever reads the file watches it
+        // again. Thread safe.
         void watchFile(const std::string& path);
 
         const std::string& getConfigFilePath() const
@@ -141,7 +143,25 @@ namespace vkPost
         std::string   appConfigFilePath;
         FileSignature appConfigFileSignature;
 
+        // a mutex that a copy of the config doesn't share (a copy has a lock of its own)
+        struct OwnMutex
+        {
+            std::mutex mutex;
+            OwnMutex() = default;
+            OwnMutex(const OwnMutex&) {}
+            OwnMutex& operator=(const OwnMutex&)
+            {
+                return *this;
+            }
+        };
         std::unordered_map<std::string, FileSignature> watchedFiles;
+        OwnMutex                                       watchedFilesMutex;
+
+    public:
+        // the watched file (shader, preset) that fileChanged() last found changed, empty for the config itself
+        std::string lastChangedFile;
+
+    private:
         std::vector<std::string>                       envKeys; // the options VKPOST_CONFIG sets
 
         void load();
@@ -168,6 +188,8 @@ namespace vkPost
     // the ReShade shader it's set to: names that became built-in effects later (rcas, grain and vignette in 0.9.0) keep
     // meaning the shader in older configs. No built-in effect has an option of its own name.
     std::string builtinEffectName(Config* config, const std::string& effectName);
+    // the names of the built-in effects
+    std::vector<std::string> builtinEffectNames();
 
     // The text of a config file with options set in a section ("" for the options outside of the sections), see
     // Config::saveOptions

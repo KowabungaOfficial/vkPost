@@ -2,6 +2,7 @@
 // Run with: meson setup build -Dtests=true && meson test -C build
 
 #include "app_info.hpp"
+#include "depth_tracker.hpp"
 #include "config.hpp"
 #include "disk_cache.hpp"
 #include "keyboard_input.hpp"
@@ -9,12 +10,14 @@
 #include "lut_cube.hpp"
 #include "pixels.hpp"
 #include "reshade_common.hpp"
+#include "retroarch_common.hpp"
 #include "remote_control.hpp"
 #include "reshade_preset.hpp"
 #include "runtime_control.hpp"
 #include "settings.hpp"
 #include "effect_params.hpp"
 #include "frame_limiter.hpp"
+#include "gamepad_input.hpp"
 #include "reshade/effect_codegen.hpp"
 #include "reshade/effect_parser.hpp"
 #include "reshade/effect_preprocessor.hpp"
@@ -36,9 +39,11 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include <fcntl.h>
+#include <linux/input.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -1195,6 +1200,73 @@ namespace
 } // namespace
 
 extern "C" int stbi_write_png(char const* filename, int w, int h, int comp, const void* data, int stride_in_bytes);
+extern "C" unsigned short* stbi_load_16(char const* filename, int* x, int* y, int* channels_in_file, int desired_channels);
+extern "C" void            stbi_image_free(void* retval_from_stbi_load);
+
+namespace
+{
+    // HDR screenshots: the SDR PNG rolls the highlights off instead of clipping them, and the HDR PNG keeps the frame
+    // as HDR10 (16 bit PQ, BT.2020, cICP and cLLi chunks) for HDR viewers
+    void testHdrScreenshots()
+    {
+        auto pq = [](float nits) {
+            const float m1 = 0.1593017578125f, m2 = 78.84375f, c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
+            const float y  = std::pow(nits / 10000.0f, m1);
+            return uint32_t(std::lround(std::pow((c1 + c2 * y) / (1.0f + c3 * y), m2) * 1023.0f));
+        };
+        auto gray = [](uint32_t code) { return (3u << 30) | (code << 20) | (code << 10) | code; };
+        // mid gray (sRGB 0.5 at reference white), twice and five times reference white
+        std::vector<uint8_t> frame = packSolid(1, 0.5f, 0.5f, 0.5f, VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT);
+        for (float nits : {406.0f, 1015.0f})
+        {
+            const uint32_t v = gray(pq(nits));
+            frame.insert(frame.end(), reinterpret_cast<const uint8_t*>(&v), reinterpret_cast<const uint8_t*>(&v) + 4);
+        }
+        std::vector<uint8_t> rgb;
+        CHECK(convertToRgb8(frame.data(), 3, 1, VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT, rgb));
+        CHECK(std::abs(rgb[0] - 128) <= 2);                    // SDR parts as they are
+        CHECK(rgb[3] > 230 && rgb[3] < 255 && rgb[6] == 255); // highlights rolled off up to the brightest, not clipped
+        CHECK(rgb[3] == rgb[4] && rgb[4] == rgb[5]);           // gray stays gray
+
+        std::vector<uint16_t> hdr;
+        float                 maxContentLight = 0, maxFrameAverageLight = 0;
+        CHECK(convertToHdr10Rgb16(frame.data(), 3, 1, VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT, hdr, maxContentLight,
+                                  maxFrameAverageLight));
+        CHECK(hdr.size() == 9 && std::abs(int(hdr[6]) - int(pq(1015.0f) * 65535 / 1023)) < 80);
+        CHECK(std::fabs(maxContentLight - 1015.0f) < 15.0f && maxFrameAverageLight > 400.0f && maxFrameAverageLight < maxContentLight);
+        CHECK(!convertToHdr10Rgb16(frame.data(), 3, 1, VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, hdr, maxContentLight,
+                                   maxFrameAverageLight));
+
+        // scRGB: 1.0 is 80 nits, in BT.709
+        const auto scrgb = packSolid(1, 1.0f, 1.0f, 1.0f, VK_FORMAT_R16G16B16A16_SFLOAT, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT);
+        CHECK(convertToHdr10Rgb16(scrgb.data(), 1, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT, hdr, maxContentLight,
+                                  maxFrameAverageLight));
+        CHECK(std::fabs(maxContentLight - 203.0f) < 3.0f);
+
+        // the writer: an SDR PNG and an HDR PNG next to it
+        Sandbox           sandbox;
+        const std::string path = (sandbox.dir / "shots/hdr.png").string();
+        ScreenshotWriter::queue(frame, 3, 1, VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT, path, true);
+        ScreenshotWriter::queue(frame, 3, 1, VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT,
+                                (sandbox.dir / "shots/sdr-only.png").string(), false);
+        ScreenshotWriter::flush();
+        const auto results = ScreenshotWriter::takeResults();
+        CHECK(results.size() == 2 && results[0].find("hdr.png and hdr_hdr.png") != std::string::npos);
+        CHECK(fs::exists(sandbox.dir / "shots/hdr_hdr.png") && !fs::exists(sandbox.dir / "shots/sdr-only_hdr.png"));
+        const std::string bytes = readFile(sandbox.dir / "shots/hdr_hdr.png");
+        const size_t      cicp  = bytes.find("cICP");
+        CHECK(cicp != std::string::npos && bytes.compare(cicp + 4, 4, std::string("\x09\x10\x00\x01", 4)) == 0);
+        CHECK(bytes.find("cLLi") != std::string::npos && bytes.find("cICP") < bytes.find("IDAT"));
+        int             w = 0, h = 0, channels = 0;
+        unsigned short* decoded = stbi_load_16((sandbox.dir / "shots/hdr_hdr.png").c_str(), &w, &h, &channels, 3);
+        CHECK(decoded && w == 3 && h == 1 && channels == 3);
+        if (decoded)
+        {
+            CHECK(std::abs(int(decoded[6]) - int(pq(1015.0f) * 65535 / 1023)) < 80 && decoded[6] == decoded[7] && decoded[7] == decoded[8]);
+            stbi_image_free(decoded);
+        }
+    }
+} // namespace
 
 namespace
 {
@@ -1557,6 +1629,519 @@ namespace
     }
     // fpsLimit: frames at the limit's pace, a late frame isn't followed by a burst, the menu and `vkpost set` change it
     // without rebuilding the effects, and the colorblind effect's names
+    // controller buttons: names, combinations on one controller, the D-pad as a hat, analog triggers, key actions that
+    // fire once per press from the keyboard or the controller
+    void testGamepad()
+    {
+        CHECK(parseGamepadBinding("Back+RB").buttons == std::vector<uint16_t>({BTN_SELECT, BTN_TR}));
+        CHECK(parseGamepadBinding("select + r1").buttons == std::vector<uint16_t>({BTN_SELECT, BTN_TR}));
+        CHECK(parseGamepadBinding("Square").buttons == std::vector<uint16_t>({BTN_WEST}));
+        CHECK(!parseGamepadBinding("Back+Jump").valid() && !parseGamepadBinding("").valid());
+
+        GamepadState pad;
+        const int    first = pad.addTestDevice(), second = pad.addTestDevice();
+        auto         send  = [&](int device, uint16_t type, uint16_t code, int32_t value) {
+            input_event event = {};
+            event.type        = type;
+            event.code        = code;
+            event.value       = value;
+            pad.processEvent(device, event);
+        };
+        const GamepadBinding combo = parseGamepadBinding("Back+RB");
+        send(first, EV_KEY, BTN_SELECT, 1);
+        CHECK(!pad.isPressed(combo));
+        send(second, EV_KEY, BTN_TR, 1); // on another controller: no combination
+        CHECK(!pad.isPressed(combo));
+        send(first, EV_KEY, BTN_TR, 1);
+        CHECK(pad.isPressed(combo));
+        send(first, EV_KEY, BTN_SELECT, 0);
+        CHECK(!pad.isPressed(combo));
+        // the D-pad as a hat, analog triggers past half way
+        send(first, EV_ABS, ABS_HAT0Y, -1);
+        CHECK(pad.isPressed(parseGamepadBinding("DpadUp")) && !pad.isPressed(parseGamepadBinding("DpadDown")));
+        send(first, EV_ABS, ABS_HAT0Y, 0);
+        CHECK(!pad.isPressed(parseGamepadBinding("DpadUp")));
+        send(first, EV_ABS, ABS_RZ, 100);
+        CHECK(!pad.isPressed(parseGamepadBinding("RT")));
+        send(first, EV_ABS, ABS_RZ, 200);
+        CHECK(pad.isPressed(parseGamepadBinding("RT")));
+        send(second, EV_KEY, BTN_TL2, 1); // a digital trigger
+        CHECK(pad.isPressed(parseGamepadBinding("LT")));
+
+        // a key action: once per press, from either
+        KeyAction     action;
+        KeyboardState keyboard;
+        action.set("", "Start");
+        CHECK(!action.pressed(keyboard, pad));
+        send(first, EV_KEY, BTN_START, 1);
+        CHECK(action.pressed(keyboard, pad) && !action.pressed(keyboard, pad));
+        send(first, EV_KEY, BTN_START, 0);
+        CHECK(!action.pressed(keyboard, pad));
+        send(first, EV_KEY, BTN_START, 1);
+        CHECK(action.pressed(keyboard, pad));
+
+        // the controllers are read only with a button set for something
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf", "effects = cas\n");
+        Config         config;
+        RuntimeControl control;
+        control.start(&config, {});
+        control.remoteEnabled = false;
+        CHECK(!control.gamepad.enabled());
+        sandbox.write("vkPost.conf", "effects = cas\ntoggleButton = Back+RB\nmenuButton = Back+LB\n");
+        config.reload();
+        control.applyConfig(&config);
+        CHECK(control.gamepad.enabled() && control.toggleKey.pad.buttons.size() == 2 && control.menuUp.pad.valid());
+    }
+
+    // the settings menu's effects: added (a built-in effect, an installed shader file), moved and removed with a controller
+    // fake Vulkan handles for the depth tracker (it only compares them)
+    template<typename T> T fakeHandle(uint64_t value)
+    {
+        if constexpr (std::is_pointer_v<T>)
+            return reinterpret_cast<T>(static_cast<uintptr_t>(value));
+        else
+            return static_cast<T>(value);
+    }
+
+    void testDepthTracker()
+    {
+        // which images can be the depth buffer
+        VkImageCreateInfo info = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        info.imageType         = VK_IMAGE_TYPE_2D;
+        info.format            = VK_FORMAT_D32_SFLOAT;
+        info.extent            = {320, 240, 1};
+        info.mipLevels         = 1;
+        info.arrayLayers       = 1;
+        info.samples           = VK_SAMPLE_COUNT_1_BIT;
+        info.tiling            = VK_IMAGE_TILING_OPTIMAL;
+        info.usage             = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        CHECK(DepthTracker::isCandidate(info));
+        {
+            VkImageCreateInfo other = info;
+            other.samples           = VK_SAMPLE_COUNT_4_BIT;
+            CHECK(!DepthTracker::isCandidate(other));
+            other       = info;
+            other.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+            CHECK(!DepthTracker::isCandidate(other));
+            other        = info;
+            other.format = VK_FORMAT_R8G8B8A8_UNORM;
+            CHECK(!DepthTracker::isCandidate(other));
+            other       = info;
+            other.flags = VK_IMAGE_CREATE_SPARSE_BINDING_BIT;
+            CHECK(!DepthTracker::isCandidate(other));
+            other        = info;
+            other.extent = {1, 1, 1};
+            CHECK(!DepthTracker::isCandidate(other));
+            VkExternalMemoryImageCreateInfo external = {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
+            other                                    = info;
+            other.pNext                              = &external;
+            CHECK(!DepthTracker::isCandidate(other));
+            other           = info;
+            other.imageType = VK_IMAGE_TYPE_3D;
+            CHECK(!DepthTracker::isCandidate(other));
+        }
+
+        // the handle set: lookups, removed entries, a full set
+        {
+            HandleSet set;
+            for (uint64_t i = 1; i <= 100; i++)
+                CHECK(set.insert(i * 4096));
+            CHECK(set.contains(4096) && set.contains(100 * 4096) && !set.contains(101 * 4096) && !set.contains(0));
+            for (uint64_t i = 1; i <= 50; i++)
+                set.erase(i * 4096);
+            CHECK(!set.contains(4096) && set.contains(51 * 4096));
+            CHECK(set.insert(4096) && set.contains(4096));
+            HandleSet full;
+            uint64_t  inserted = 0;
+            for (uint64_t i = 1; i <= HandleSet::capacity + 5; i++)
+                inserted += full.insert(i) ? 1 : 0;
+            CHECK(inserted == HandleSet::capacity && full.needsRebuild());
+            full.clear();
+            CHECK(!full.contains(1) && !full.needsRebuild());
+        }
+
+        const auto image  = [](uint64_t v) { return fakeHandle<VkImage>(v); };
+        const auto view   = [](uint64_t v) { return fakeHandle<VkImageView>(v); };
+        const auto cmd    = [](uint64_t v) { return fakeHandle<VkCommandBuffer>(v); };
+        const VkImage ui = image(0x1000), scene = image(0x2000), shadow = image(0x3000), unused = image(0x4000);
+        const VkImageView uiView = view(0x1100), sceneView = view(0x2100), shadowView = view(0x3100);
+        const VkRenderPass  pass     = fakeHandle<VkRenderPass>(0x5000);
+        const VkRenderPass  discard  = fakeHandle<VkRenderPass>(0x5100); // the depth isn't stored
+        const VkFramebuffer uiFb     = fakeHandle<VkFramebuffer>(0x6000);
+        const VkFramebuffer sceneFb  = fakeHandle<VkFramebuffer>(0x6100);
+        const VkFramebuffer shadowFb = fakeHandle<VkFramebuffer>(0x6200);
+        const VkFramebuffer colorFb  = fakeHandle<VkFramebuffer>(0x6300);
+        const VkCommandBuffer a = cmd(0x7000), b = cmd(0x7100), secondary = cmd(0x7200);
+        const VkImageLayout attachment = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        const VkImageLayout readOnly   = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        DepthTracker tracker;
+        // the UI's depth is created first, like the one the old code always took
+        tracker.imageCreated(ui, info);
+        tracker.imageCreated(scene, info);
+        VkImageCreateInfo shadowInfo = info;
+        shadowInfo.extent            = {256, 256, 1};
+        tracker.imageCreated(shadow, shadowInfo);
+        tracker.imageCreated(unused, info);
+        CHECK(tracker.followedImages() == 4 && tracker.follows(scene) && !tracker.follows(image(0x9999)));
+        tracker.viewCreated(uiView, ui);
+        tracker.viewCreated(sceneView, scene);
+        tracker.viewCreated(shadowView, shadow);
+        tracker.viewCreated(view(0x8888), image(0x9999)); // not a depth image
+        // attachment 0: color, 1: depth
+        tracker.renderPassCreated(pass, {VK_IMAGE_LAYOUT_UNDEFINED, attachment}, {false, true}, {VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_1_BIT});
+        tracker.renderPassCreated(discard, {VK_IMAGE_LAYOUT_UNDEFINED, attachment}, {false, false}, {VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_4_BIT});
+        CHECK(tracker.attachmentSamples(discard, 1) == VK_SAMPLE_COUNT_4_BIT && tracker.attachmentSamples(fakeHandle<VkRenderPass>(1), 0) == 0);
+        const VkImageView colorView = view(0x9100);
+        VkImageView       attachments[2];
+        attachments[0] = colorView;
+        attachments[1] = uiView;
+        tracker.framebufferCreated(uiFb, false, attachments, 2);
+        attachments[1] = sceneView;
+        tracker.framebufferCreated(sceneFb, false, attachments, 2);
+        attachments[1] = shadowView;
+        tracker.framebufferCreated(shadowFb, false, attachments, 2);
+        attachments[1] = colorView;
+        tracker.framebufferCreated(colorFb, false, attachments, 2);
+
+        auto renderPass = [&](VkCommandBuffer cb, VkFramebuffer framebuffer, VkRenderPass renderPass = VK_NULL_HANDLE) {
+            VkRenderPassBeginInfo begin = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+            begin.renderPass            = renderPass ? renderPass : pass;
+            begin.framebuffer           = framebuffer;
+            tracker.beginRenderPass(cb, begin);
+        };
+        // a frame like a game's: the UI's depth once, the scene's twice, the shadow map's three times
+        auto frame = [&](int uiPasses = 1, int scenePasses = 2) {
+            tracker.beginCommandBuffer(a);
+            for (int i = 0; i < 3; i++)
+                renderPass(a, shadowFb);
+            for (int i = 0; i < scenePasses; i++)
+                renderPass(a, sceneFb);
+            for (int i = 0; i < uiPasses; i++)
+                renderPass(a, uiFb);
+            renderPass(a, colorFb);
+            tracker.submitted(&a, 1);
+        };
+
+        // nothing used yet: nothing to choose (the unused one has no known layout)
+        DepthTracker::Choice choice = tracker.choose({320, 240});
+        CHECK(choice.image == VK_NULL_HANDLE);
+
+        frame();
+        choice = tracker.choose({320, 240});
+        CHECK(choice.image == scene && choice.layout == attachment && choice.uses == 2 && choice.format == VK_FORMAT_D32_SFLOAT);
+        CHECK(choice.extent.width == 320 && choice.extent.height == 240);
+
+        // the counts are per choice: recorded but not submitted again counts nothing, the choice stays
+        choice = tracker.choose({320, 240});
+        CHECK(choice.image == scene && choice.uses == 0);
+
+        // another one wins for a while before it replaces the one in use
+        for (int i = 0; i < 29; i++)
+        {
+            frame(5);
+            CHECK(tracker.choose({320, 240}).image == scene);
+        }
+        frame(5);
+        CHECK(tracker.choose({320, 240}).image == ui);
+        // one frame of the other doesn't switch back
+        frame(1, 2);
+        CHECK(tracker.choose({320, 240}).image == ui);
+        // frames without any depth use (loading screens) don't count toward a switch
+        for (int i = 0; i < 40; i++)
+        {
+            tracker.beginCommandBuffer(a);
+            tracker.submitted(&a, 1);
+            CHECK(tracker.choose({320, 240}).image == ui);
+        }
+
+        // destroyed: the best one right away
+        DepthTracker other;
+        other.imageCreated(ui, info);
+        other.imageCreated(scene, info);
+        other.viewCreated(uiView, ui);
+        other.viewCreated(sceneView, scene);
+        other.renderPassCreated(pass, {VK_IMAGE_LAYOUT_UNDEFINED, attachment}, {false, true}, {VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_1_BIT});
+        attachments[1] = uiView;
+        other.framebufferCreated(uiFb, false, attachments, 2);
+        attachments[1] = sceneView;
+        other.framebufferCreated(sceneFb, false, attachments, 2);
+        auto otherFrame = [&]() {
+            other.beginCommandBuffer(a);
+            VkRenderPassBeginInfo begin = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+            begin.renderPass            = pass;
+            begin.framebuffer           = sceneFb;
+            other.beginRenderPass(a, begin);
+            other.beginRenderPass(a, begin);
+            begin.framebuffer = uiFb;
+            other.beginRenderPass(a, begin);
+            other.submitted(&a, 1);
+        };
+        otherFrame();
+        CHECK(other.choose({320, 240}).image == scene);
+        other.imageDestroyed(scene);
+        CHECK(other.followedImages() == 1);
+        otherFrame(); // its framebuffer still exists, the image doesn't
+        choice = other.choose({320, 240});
+        CHECK(choice.image == ui && choice.uses == 1);
+        other.framebufferDestroyed(sceneFb);
+        other.viewDestroyed(uiView);
+        other.renderPassDestroyed(pass);
+
+        // layouts count in the order of submission, not of recording
+        {
+            DepthTracker order;
+            order.imageCreated(scene, info);
+            order.viewCreated(sceneView, scene);
+            order.renderPassCreated(pass, {VK_IMAGE_LAYOUT_UNDEFINED, attachment}, {false, true}, {VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_1_BIT});
+            attachments[1] = sceneView;
+            order.framebufferCreated(sceneFb, false, attachments, 2);
+            order.beginCommandBuffer(b);
+            order.barrier(b, scene, VK_IMAGE_ASPECT_DEPTH_BIT, readOnly);
+            order.barrier(b, scene, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_LAYOUT_GENERAL); // the stencil's own layout
+            order.barrier(b, image(0x9999), VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_GENERAL); // not followed
+            order.beginCommandBuffer(a);
+            VkRenderPassBeginInfo begin = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+            begin.renderPass            = pass;
+            begin.framebuffer           = sceneFb;
+            order.beginRenderPass(a, begin);
+            VkCommandBuffer submit[2] = {a, b};
+            order.submitted(submit, 2);
+            choice = order.choose({320, 240});
+            CHECK(choice.image == scene && choice.layout == readOnly && choice.uses == 1);
+            submit[0] = b;
+            submit[1] = a;
+            order.submitted(submit, 2);
+            CHECK(order.choose({320, 240}).layout == attachment);
+            // begun again: its old commands don't count anymore
+            order.beginCommandBuffer(b);
+            order.submitted(&b, 1);
+            CHECK(order.choose({320, 240}).layout == attachment);
+
+            // a secondary command buffer's barrier counts where the primary executes it
+            order.beginCommandBuffer(secondary);
+            order.barrier(secondary, scene, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, readOnly);
+            order.beginCommandBuffer(a);
+            order.beginRenderPass(a, begin);
+            order.executeCommands(a, 1, &secondary);
+            order.submitted(&a, 1);
+            choice = order.choose({320, 240});
+            CHECK(choice.layout == readOnly && choice.uses == 1);
+            // a render pass after it in the primary: its final layout
+            order.beginCommandBuffer(a);
+            order.executeCommands(a, 1, &secondary);
+            order.beginRenderPass(a, begin);
+            order.submitted(&a, 1);
+            CHECK(order.choose({320, 240}).layout == attachment);
+        }
+
+        // dynamic rendering: the layout it renders in; a store that is discarded or a resumed render pass isn't a use
+        {
+            DepthTracker dynamicTracker;
+            dynamicTracker.imageCreated(scene, info);
+            dynamicTracker.viewCreated(sceneView, scene);
+            VkRenderingAttachmentInfo depth = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+            depth.imageView                 = sceneView;
+            depth.imageLayout               = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            depth.storeOp                   = VK_ATTACHMENT_STORE_OP_STORE;
+            VkRenderingInfo rendering       = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+            rendering.pDepthAttachment      = &depth;
+            dynamicTracker.beginCommandBuffer(a);
+            dynamicTracker.beginRendering(a, rendering);
+            rendering.flags = VK_RENDERING_RESUMING_BIT;
+            dynamicTracker.beginRendering(a, rendering);
+            rendering.flags = 0;
+            depth.storeOp   = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            dynamicTracker.beginRendering(a, rendering);
+            rendering.pDepthAttachment = nullptr;
+            dynamicTracker.beginRendering(a, rendering);
+            dynamicTracker.submitted(&a, 1);
+            choice = dynamicTracker.choose({320, 240});
+            CHECK(choice.image == scene && choice.uses == 1 && choice.layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+        }
+
+        // imageless framebuffers: the attachments come with the render pass
+        {
+            DepthTracker imageless;
+            imageless.imageCreated(scene, info);
+            imageless.viewCreated(sceneView, scene);
+            imageless.renderPassCreated(pass, {VK_IMAGE_LAYOUT_UNDEFINED, readOnly}, {false, true}, {VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_1_BIT});
+            imageless.framebufferCreated(sceneFb, true, nullptr, 2);
+            VkImageView                     views[2]   = {colorView, sceneView};
+            VkRenderPassAttachmentBeginInfo attachInfo = {VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO};
+            attachInfo.attachmentCount                 = 2;
+            attachInfo.pAttachments                    = views;
+            VkRenderPassBeginInfo begin                = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+            begin.pNext                                = &attachInfo;
+            begin.renderPass                           = pass;
+            begin.framebuffer                          = sceneFb;
+            imageless.beginCommandBuffer(a);
+            imageless.beginRenderPass(a, begin);
+            imageless.submitted(&a, 1);
+            choice = imageless.choose({320, 240});
+            CHECK(choice.image == scene && choice.uses == 1 && choice.layout == readOnly);
+        }
+
+        // render scaling: the window's aspect ratio when the game has no depth buffer of the window's size; its size wins
+        {
+            DepthTracker scaled;
+            VkImageCreateInfo small = info, exact = info, wide = info;
+            small.extent            = {640, 360, 1};
+            exact.extent            = {1280, 720, 1};
+            wide.extent             = {1280, 600, 1};
+            const VkImage smallImage = image(0xa000), exactImage = image(0xb000), wideImage = image(0xc000);
+            scaled.imageCreated(smallImage, small);
+            scaled.imageCreated(exactImage, exact);
+            scaled.imageCreated(wideImage, wide);
+            scaled.viewCreated(view(0xa100), smallImage);
+            scaled.viewCreated(view(0xb100), exactImage);
+            scaled.viewCreated(view(0xc100), wideImage);
+            VkRenderingAttachmentInfo depth = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+            depth.imageLayout               = attachment;
+            depth.storeOp                   = VK_ATTACHMENT_STORE_OP_STORE;
+            VkRenderingInfo rendering       = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+            rendering.pDepthAttachment      = &depth;
+            auto use = [&](VkImageView v, int count) {
+                depth.imageView = v;
+                for (int i = 0; i < count; i++)
+                    scaled.beginRendering(a, rendering);
+            };
+            scaled.beginCommandBuffer(a);
+            use(view(0xa100), 3);
+            use(view(0xc100), 9);
+            scaled.submitted(&a, 1);
+            CHECK(scaled.choose({1280, 720}).image == smallImage);
+            DepthTracker::Choice none = scaled.choose({1280, 720});
+            CHECK(none.image == smallImage); // kept while nothing is used
+            scaled.beginCommandBuffer(a);
+            use(view(0xa100), 3);
+            use(view(0xb100), 1);
+            scaled.submitted(&a, 1);
+            // the window's size: it would win after a while (the scaled one is still used)
+            for (int i = 0; i < 29; i++)
+            {
+                scaled.submitted(&a, 1);
+                CHECK(scaled.choose({1280, 720}).image == smallImage);
+            }
+            scaled.submitted(&a, 1);
+            CHECK(scaled.choose({1280, 720}).image == exactImage);
+        }
+    }
+
+    void testMenuEffects()
+    {
+        Sandbox sandbox;
+        sandbox.write("data/vkPost/shaders/Test/Shaders/Vibrance.fx", "// a shader\n");
+        sandbox.write("vkPost.conf", "effects = cas:color\nmenuButton = Back+LB\n");
+        Config         config;
+        RuntimeControl control;
+        control.start(&config, {});
+        control.remoteEnabled = false;
+        std::vector<Setting> settings = builtinSettings(&config, "cas", "cas");
+        for (const auto& s : builtinSettings(&config, "color", "color"))
+            settings.push_back(s);
+        control.setSettings(settings);
+        bool reload = false, preset = false;
+        control.runCommand("menu on", reload, preset, &config);
+        const int pad   = control.gamepad.addTestDevice();
+        auto      press = [&](uint16_t button) {
+            input_event event = {};
+            event.type        = EV_KEY;
+            event.code        = button;
+            event.value       = 1;
+            control.gamepad.processEvent(pad, event);
+            control.update(&config);
+            event.value = 0;
+            control.gamepad.processEvent(pad, event);
+            control.update(&config);
+        };
+        // Up from the first setting: the add row, the last
+        press(BTN_DPAD_UP);
+        CHECK(control.menuSelection + 1 == control.menuRows.size() && control.menuRows.back().label == "+ add");
+        // pick the shader and add it
+        const auto& candidates = control.addCandidates;
+        const auto  shader     = std::find(candidates.begin(), candidates.end(), "Vibrance.fx");
+        CHECK(shader != candidates.end() && std::find(candidates.begin(), candidates.end(), "taa") != candidates.end());
+        while (control.addCandidate != size_t(shader - candidates.begin()))
+            press(BTN_DPAD_RIGHT);
+        press(BTN_START);
+        CHECK(config.findOverride("effects") && *config.findOverride("effects") == "cas:color:vibrance");
+        CHECK(config.findOverride("vibrance") && *config.findOverride("vibrance") == "Vibrance.fx");
+        // the first effect (cas) one down, then taken out
+        control.setSettings(settings); // as after the effects were built again
+        control.update(&config);
+        size_t settingRows = 0;
+        for (const auto& s : settings)
+            settingRows += size_t(s.components);
+        control.menuSelection = settingRows; // "1. cas"
+        control.update(&config);
+        CHECK(control.menuRows[settingRows].label == "1. cas");
+        press(BTN_DPAD_RIGHT);
+        CHECK(*config.findOverride("effects") == "color:cas:vibrance");
+        control.setSettings(settings);
+        control.update(&config);
+        CHECK(control.menuSelection == settingRows + 1); // it followed cas
+        press(BTN_Y);
+        CHECK(*config.findOverride("effects") == "color:vibrance");
+        // saved: the chain and the shader's name go into the config
+        control.menuSelection = 0;
+        press(BTN_START);
+        const std::string written = readFile(sandbox.dir / "vkPost.conf");
+        CHECK(written.find("effects = color:vibrance") != std::string::npos && written.find("vibrance = Vibrance.fx") != std::string::npos);
+    }
+
+    // hot reload: saving a shader, a file it includes, a RetroArch preset or one of its shaders makes the config reload
+    void testShaderHotReload()
+    {
+        Sandbox sandbox;
+        sandbox.write("shaders/Look.fx", "#include \"Common.fxh\"\nfloat4 PS(float4 p : SV_Position) : SV_Target { return 1; }\n");
+        sandbox.write("shaders/Common.fxh", "#define LOOK 1\n");
+        sandbox.write("crt/crt.slangp", "shaders = 1\nshader0 = \"pass.slang\"\n#reference \"base.slangp\"\n");
+        sandbox.write("crt/pass.slang", "#version 450\n");
+        sandbox.write("crt/base.slangp", "shaders = 0\n");
+        sandbox.write("vkPost.conf", "effects = look\nlook = " + (sandbox.dir / "shaders/Look.fx").string() + "\n");
+        Config config;
+        auto   preprocess = [&] {
+            reshadefx::preprocessor preprocessor;
+            try
+            {
+                preprocessReshadeShader(preprocessor, &config, "look", ReshadeTarget());
+            }
+            catch (const std::exception&)
+            {
+                // a broken shader: the effect is skipped, its files are still watched
+            }
+        };
+        preprocess();
+        watchRetroarchPreset(&config, (sandbox.dir / "crt/crt.slangp").string());
+        CHECK(!config.fileChanged());
+        auto touch = [&](const char* file, const char* text) {
+            sandbox.write(file, text);
+            const bool changed = config.fileChanged();
+            config.reload();
+            preprocess();
+            watchRetroarchPreset(&config, (sandbox.dir / "crt/crt.slangp").string());
+            return changed;
+        };
+        CHECK(touch("shaders/Common.fxh", "#define LOOK 2 // saved\n"));
+        CHECK(touch("shaders/Look.fx", "#include \"Common.fxh\"\nfloat4 PS(float4 p : SV_Position) : SV_Target { return 0.5; }\n"));
+        CHECK(touch("crt/pass.slang", "#version 450 // saved\n"));
+        CHECK(touch("crt/base.slangp", "shaders = 0 // saved\n"));
+        CHECK(!config.fileChanged());
+        // a shader with an error is watched too, so fixing it works the same way
+        CHECK(touch("shaders/Common.fxh", "#error broken\n") && !config.fileChanged());
+        CHECK(touch("shaders/Common.fxh", "#define LOOK 3\n"));
+        // off: nothing but the config
+        sandbox.write("vkPost.conf", "effects = look\nreloadOnShaderChange = off\nlook = " + (sandbox.dir / "shaders/Look.fx").string() + "\n");
+        config.reload();
+        preprocess();
+        watchRetroarchPreset(&config, (sandbox.dir / "crt/crt.slangp").string());
+        sandbox.write("shaders/Common.fxh", "#define LOOK 4 // not watched\n");
+        sandbox.write("crt/pass.slang", "#version 450 // not watched\n");
+        CHECK(!config.fileChanged());
+    }
+
     void testFrameLimiter()
     {
         using clock = std::chrono::steady_clock;
@@ -1622,6 +2207,10 @@ namespace
         CHECK(control.limiter.limit() == 0.0 && !control.limiter.early() && control.takeRebuild(all).empty() && !all);
         Setting found;
         CHECK(findBuiltinSetting(&config, "fpsLimit", found) && found.effect == generalSettingsGroup);
+        // depthCapture is turned on and off while the game runs: the effects are built again with or without depth
+        CHECK(findBuiltinSetting(&config, "depthCapture", found) && found.effect == generalSettingsGroup && !found.live);
+        control.runCommand("set depthCapture=on", reload, preset, &config);
+        CHECK(control.takeRebuild(all).empty() && all && config.getOption<bool>("depthCapture", false));
 
         CHECK(parseColorblindType("Deutan") == 1 && parseColorblindType("protanomaly") == 0 && parseColorblindType("2") == 2
               && parseColorblindType("achromatopsia") == 3 && parseColorblindType("purple") == -1);
@@ -1660,6 +2249,11 @@ int main()
     testReshadeSettings();
     testTimings();
     testFrameLimiter();
+    testShaderHotReload();
+    testHdrScreenshots();
+    testGamepad();
+    testMenuEffects();
+    testDepthTracker();
     testReshadeWindowsIncludes();
     testReshadePreprocessorEdges();
 

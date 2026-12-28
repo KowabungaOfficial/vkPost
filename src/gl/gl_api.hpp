@@ -22,6 +22,8 @@ namespace vkPost::gl
     using GLubyte    = unsigned char;
     using GLintptr   = std::ptrdiff_t;
     using GLsizeiptr = std::ptrdiff_t;
+    using GLsync     = struct __GLsync*;
+    using GLuint64   = uint64_t;
     using GLint64    = int64_t;
     using GLuint64   = uint64_t;
 
@@ -459,7 +461,10 @@ namespace vkPost::gl
     X(void, ClearBufferuiv, (GLenum buffer, GLint drawbuffer, const GLuint* value)) \
     X(void, ClearBufferfi, (GLenum buffer, GLint drawbuffer, GLfloat depth, GLint stencil)) \
     X(void, CopyImageSubData, (GLuint srcName, GLenum srcTarget, GLint srcLevel, GLint srcX, GLint srcY, GLint srcZ, GLuint dstName, GLenum dstTarget, GLint dstLevel, GLint dstX, GLint dstY, GLint dstZ, GLsizei srcWidth, GLsizei srcHeight, GLsizei srcDepth)) \
-    X(void, Flush, ())
+    X(void, Flush, ()) \
+    X(GLsync, FenceSync, (GLenum condition, GLbitfield flags)) \
+    X(GLenum, ClientWaitSync, (GLsync sync, GLbitfield flags, GLuint64 timeout)) \
+    X(void, DeleteSync, (GLsync sync))
 
     struct Functions
     {

@@ -55,6 +55,9 @@ namespace vkPost
     // folders RetroArch and distribution packages keep slang shaders in. Throws if there is none.
     std::string retroarchPresetFile(Config* config, const std::string& effectName);
 
+    // watches the preset file, its shaders and the presets it references, for hot reload (reloadOnShaderChange)
+    void watchRetroarchPreset(Config* config, const std::string& file, int depth = 0);
+
     // the message of an error, which is freed
     std::string librashaderError(const Librashader& lib, libra_error_t error);
 

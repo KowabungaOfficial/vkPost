@@ -654,6 +654,8 @@ namespace vkPost::gl
             return std::make_unique<SimpleEffect>(device, "nis", shaders::nis_frag, nisConstants(config, hdr ? 1 : 0), false);
         if (name == "colorblind")
             return std::make_unique<SimpleEffect>(device, "colorblind", shaders::colorblind_frag, colorblindConstants(config, hdr ? 1 : 0), false);
+        if (name == "hdrtonemap")
+            return std::make_unique<SimpleEffect>(device, "hdrtonemap", shaders::hdrtonemap_frag, hdrToneMapConstants(config, hdr ? 1 : 0), false);
         if (name == "lut")
             return std::make_unique<LutEffect>(device, loadLut(config), hdr, bits);
         if (name == "smaa")

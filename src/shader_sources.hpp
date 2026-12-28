@@ -21,6 +21,10 @@ namespace vkPost
 #include "colorblind.frag.h"
     };
 
+    const std::vector<uint32_t> hdrtonemap_frag = {
+#include "hdrtonemap.frag.h"
+    };
+
     const std::vector<uint32_t> nis_frag = {
 #include "nis.frag.h"
     };
