@@ -153,13 +153,18 @@ LONG_NAME="$(printf 'x%.0s' $(seq 1 3000))"
 FLOOD_COMMANDS="${FLOOD_COMMANDS:-150}"
 send_commands() {
     local seed="$1" i=0 folder command
+    # (and the settings: the menu, set with values that fit, don't fit or aren't numbers, effects changed by set, unset,
+    # reset, save into the config file while it's reloaded)
     local commands=("toggle" "on" "off" "split" "split on" "split off" "timings" "timings on" "screenshot" "reload"
         "preset next" "preset previous" "preset default" "preset a" "preset b" "preset nope" "preset $LONG_NAME" "dance"
-        "TOGGLE" "  preset   a  " "split maybe")
+        "TOGGLE" "  preset   a  " "split maybe"
+        "menu" "menu on" "set casSharpness=0.9" "set casSharpness=nonsense colorSaturation=0.2" "set casSharpness=1e309"
+        "set casSharpness=nan" "set colorGamma=-inf casDenoise=1" "set effects=smaa:cas" "set effects=nope:cas"
+        "set $LONG_NAME=1" "set =" "unset casSharpness" "reset" "save" "set smaaEdgeDetection=depth" "menu off")
     while [ -e "$WORK/flooding" ] && [ "$i" -lt "$FLOOD_COMMANDS" ]; do
         for folder in "$CONTROL"/*/commands; do
             [ -d "$folder" ] || continue
-            command="${commands[$(( (i * 5 + seed) % ${#commands[@]} ))]}" # 5 and 21 are coprime: every command
+            command="${commands[$(( (i * 5 + seed) % ${#commands[@]} ))]}" # 5 and 37 are coprime: every command
             printf '%s\n' "$command" >"$folder/.flood-$seed" 2>/dev/null &&
                 mv -f "$folder/.flood-$seed" "$folder/$(date +%s%N)-$seed-$i" 2>/dev/null
             i=$((i + 1))

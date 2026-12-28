@@ -322,6 +322,17 @@ jobs:
           printf 'LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n' >corpus/lut.cube
           ./fuzz_parsers -max_total_time=120 -timeout=10 -rss_limit_mb=2048 corpus
 
+      - name: Fuzz the on-screen text, the settings menu and saving settings into the config
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          clang++ -g -O1 -std=c++20 -fsanitize=fuzzer,address,undefined -Isrc -Ibuild/src tests/fuzz/fuzz_text.cpp \
+            src/pixels.cpp src/settings.cpp src/config.cpp src/logger.cpp src/app_info.cpp -o fuzz_text
+          mkdir -p corpus-text
+          cp config/vkPost.conf corpus-text/
+          printf '\001\040\001Hi\001Title\nx' >corpus-text/markup
+          ./fuzz_text -max_total_time=120 -timeout=10 -rss_limit_mb=2048 corpus-text
+
       - name: Fuzz the ReShade FX compiler
         env:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -169,6 +170,7 @@ namespace vkPost
         KeyBinding           shiftLeft, shiftRight;
         std::string          menuDisplay;       // the menu's text this frame
         std::string          menuStatus;        // a line under the menu
+        std::map<std::string, std::string> unchangedValues; // a changed setting's value before its first change
         uint64_t             menuStatusUntilNs = 0;
         std::string          lastSettingsText;  // the remote control's settings file
         // changes waiting to be applied: the effects to rebuild (all of them if rebuildAll)

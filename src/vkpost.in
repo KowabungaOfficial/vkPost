@@ -231,7 +231,8 @@ control_settings()
     folders=$(control_folders)
     lines
     for folder in $folders; do
-        [ -f "$folder/settings" ] || continue
+        # (a game that is closing removes its files: without its state it's gone)
+        [ -f "$folder/settings" ] && [ -f "$folder/state" ] || continue
         if [ -n "$app" ] && [ "$(lower "$(state_value "$folder" app)")" != "$(lower "$app")" ]; then
             continue
         fi

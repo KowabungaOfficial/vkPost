@@ -529,6 +529,8 @@ namespace vkPost
                         pairs.emplace_back(key, value);
                     else if (!key.empty())
                         notify("set: " + printableText(key, 60) + " has no =VALUE", true);
+                    else if (any)
+                        notify("set: =" + printableText(value, 60) + " has no KEY", true);
                     key.clear(), value.clear(), target = &key, any = false;
                 }
                 else
@@ -550,6 +552,13 @@ namespace vkPost
                 }
                 else
                 {
+                    // a built-in effect's option is checked also when that effect isn't in use: it would be saved as it is
+                    Setting builtin;
+                    if (findBuiltinSetting(config, k, builtin) && !builtin.parse(v))
+                    {
+                        notify("set: " + printableText(v, 60) + " isn't a value for " + k, true);
+                        continue;
+                    }
                     // any option: the effects are built again, all of them
                     config->setOverride(k, v);
                     queueRebuild("", nowNs());
@@ -654,7 +663,21 @@ namespace vkPost
 
     void RuntimeControl::changeSetting(Config* config, const Setting& setting)
     {
-        config->setOverride(setting.key, setting.configValue());
+        // back to the value it had before it was changed (Backspace on a default, Right and then Left) is no change
+        const std::string value = setting.configValue();
+        if (!config->findOverride(setting.key))
+        {
+            auto current = std::find_if(settings.begin(), settings.end(), [&](const Setting& s) { return s.key == setting.key; });
+            if (current != settings.end())
+                unchangedValues[setting.key] = current->configValue();
+            else
+                unchangedValues.erase(setting.key);
+        }
+        auto unchanged = unchangedValues.find(setting.key);
+        if (unchanged != unchangedValues.end() && unchanged->second == value)
+            config->removeOverride(setting.key);
+        else
+            config->setOverride(setting.key, value);
         for (auto& s : settings)
         {
             if (s.key == setting.key)

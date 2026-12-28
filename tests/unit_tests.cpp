@@ -168,6 +168,10 @@ namespace
         CHECK(setConfigOptionsInText("effects = cas\r\n", "new", {{"lutFile", "/my luts/a.cube"}})
               == "effects = cas\r\n\r\n[new]\r\nlutFile = \"/my luts/a.cube\"\r\n");
         CHECK(setConfigOptionsInText("", "", {{"casSharpness", "0.5"}}) == "casSharpness = 0.5\n");
+        // a section that's there twice: the reader takes the later value, so both parts get it; a new option goes into
+        // the last part. [] isn't a section (the reader ignores it): its options stay where they are
+        CHECK(setConfigOptionsInText("[a]\nk = 1\n[b]\n[a]\nk = 2\n", "a", {{"k", "5"}, {"n", "1"}}) == "[a]\nk = 5\n[b]\n[a]\nk = 5\nn = 1\n");
+        CHECK(setConfigOptionsInText("x = 1\n[]\nk = 1\n", "", {{"k", "5"}}) == "x = 1\n[]\nk = 5\n");
 
         Sandbox sandbox;
         sandbox.write("config/vkPost/vkPost.conf", text);
@@ -197,20 +201,52 @@ namespace
         CHECK(config.getOption<float>("casSharpness") == 1.2f);
         unsetenv("VKPOST_CONFIG");
 
-        // a config file that can't be written is copied to the user's config with the changes (root can write anything)
+        // a config that is a link (kept with other dotfiles): the file it points to gets the changes, the link stays
+        {
+            Sandbox linked;
+            linked.write("dotfiles/vkPost.conf", "effects = cas\ncasSharpness = 0.4\n");
+            fs::create_directories(linked.dir / "config/vkPost");
+            fs::create_symlink(linked.dir / "dotfiles/vkPost.conf", linked.dir / "config/vkPost/vkPost.conf");
+            Config                   linkConfig;
+            const Config::SaveResult throughLink = linkConfig.saveOptions({{"casSharpness", "0.8"}});
+            CHECK(throughLink.saved && throughLink.path == (linked.dir / "config/vkPost/vkPost.conf").string());
+            CHECK(fs::is_symlink(linked.dir / "config/vkPost/vkPost.conf"));
+            CHECK(readFile(linked.dir / "dotfiles/vkPost.conf") == "effects = cas\ncasSharpness = 0.8\n");
+        }
+
+        // a config file that can't be written is copied to the user's config with the changes, which is used instead
+        // of it from then on (root can write anything)
         if (geteuid() == 0)
             return;
         Sandbox other;
-        other.write("system/vkPost.conf", "effects = cas\ncasSharpness = 0.4\n");
-        fs::permissions(other.dir / "system", fs::perms::owner_read | fs::perms::owner_exec);
-        setenv("VKPOST_CONFIG_FILE", (other.dir / "system/vkPost.conf").c_str(), 1);
-        Config systemConfig;
+        other.write("data/vkPost/vkPost.conf", "effects = cas\ncasSharpness = 0.4\n");
+        fs::permissions(other.dir / "data/vkPost/vkPost.conf", fs::perms::owner_read);
+        Config                   systemConfig;
         const Config::SaveResult copied = systemConfig.saveOptions({{"casSharpness", "0.7"}});
-        fs::permissions(other.dir / "system", fs::perms::owner_all);
-        unsetenv("VKPOST_CONFIG_FILE");
+        fs::permissions(other.dir / "data/vkPost/vkPost.conf", fs::perms::owner_read | fs::perms::owner_write);
         CHECK(copied.saved && copied.path == (other.dir / "config/vkPost/vkPost.conf").string());
         CHECK(readFile(other.dir / "config/vkPost/vkPost.conf") == "effects = cas\ncasSharpness = 0.7\n");
-        CHECK(readFile(other.dir / "system/vkPost.conf") == "effects = cas\ncasSharpness = 0.4\n");
+        CHECK(readFile(other.dir / "data/vkPost/vkPost.conf") == "effects = cas\ncasSharpness = 0.4\n");
+        Config next;
+        CHECK(next.getOption<float>("casSharpness") == 0.7f);
+
+        // a file that can be written in a folder that can't: written in place
+        Sandbox folder;
+        folder.write("fixed/vkPost.conf", "effects = cas\n");
+        fs::permissions(folder.dir / "fixed", fs::perms::owner_read | fs::perms::owner_exec);
+        setenv("VKPOST_CONFIG_FILE", (folder.dir / "fixed/vkPost.conf").c_str(), 1);
+        Config                   fixedConfig;
+        const Config::SaveResult inPlace = fixedConfig.saveOptions({{"casSharpness", "0.6"}});
+        CHECK(inPlace.saved && readFile(folder.dir / "fixed/vkPost.conf") == "effects = cas\ncasSharpness = 0.6\n");
+
+        // a config chosen with VKPOST_CONFIG_FILE that can't be written isn't copied: the copy wouldn't be used
+        fs::permissions(folder.dir / "fixed/vkPost.conf", fs::perms::owner_read);
+        Config                   chosenConfig;
+        const Config::SaveResult refused = chosenConfig.saveOptions({{"casSharpness", "0.5"}});
+        fs::permissions(folder.dir / "fixed", fs::perms::owner_all);
+        fs::permissions(folder.dir / "fixed/vkPost.conf", fs::perms::owner_read | fs::perms::owner_write);
+        unsetenv("VKPOST_CONFIG_FILE");
+        CHECK(!refused.saved && refused.error.find("can't write") == 0 && !fs::exists(folder.dir / "config/vkPost/vkPost.conf"));
     }
 
     void testSettings()
@@ -291,6 +327,15 @@ namespace
         control.runCommand("set casSharpness=1.1 lutFile=\"/my luts/a.cube\" casDenoise=nonsense", reload, preset, &config);
         CHECK(config.getOption<float>("casSharpness") == 1.1f && config.getOption<std::string>("lutFile") == "/my luts/a.cube");
         CHECK(config.findOverride("casDenoise") == nullptr);
+        // an option of a built-in effect that isn't in use is checked too (it would be saved as it is), numbers with
+        // something after them aren't numbers, and a value without a key is no setting
+        control.runCommand("set colorGamma=-inf colorSaturation=0.5x vignetteStrength=nan grainSize=2 =3", reload, preset, &config);
+        CHECK(config.findOverride("colorGamma") == nullptr && config.findOverride("colorSaturation") == nullptr);
+        CHECK(config.findOverride("vignetteStrength") == nullptr && config.findOverride("grainSize") != nullptr);
+        CHECK(config.findOverride("") == nullptr);
+        control.runCommand("unset grainSize", reload, preset, &config);
+        Setting gamma;
+        CHECK(findBuiltinSetting(&config, "colorGamma", gamma) && gamma.parse("2") && !gamma.parse("2x") && !findBuiltinSetting(&config, "nope", gamma));
         bool                     all_ = false;
         std::vector<std::string> names = control.takeRebuild(all_);
         CHECK(all_ && names == std::vector<std::string>{"cas"}); // lutFile isn't a setting: everything is built again
@@ -303,6 +348,16 @@ namespace
         control.runCommand("set casSharpness=0.2", reload, preset, &config);
         control.runCommand("reset", reload, preset, &config);
         CHECK(config.getOverrides().empty() && !reload);
+        // back to the value before the change (Backspace on a default, Right and then Left): no change left to save
+        const auto denoise = std::find_if(all.begin(), all.end(), [](const Setting& s) { return s.key == "casDenoise"; });
+        CHECK(denoise != all.end());
+        const std::string before = denoise->configValue();
+        control.runCommand("set casDenoise=0.55", reload, preset, &config);
+        CHECK(config.findOverride("casDenoise") != nullptr);
+        control.runCommand("set casDenoise=" + before, reload, preset, &config);
+        CHECK(config.findOverride("casDenoise") == nullptr);
+        control.runCommand("set casDenoise=" + before, reload, preset, &config);
+        CHECK(config.findOverride("casDenoise") == nullptr);
         control.runCommand("menu on", reload, preset, &config);
         CHECK(control.menuOpen);
         control.runCommand("menu", reload, preset, &config);
