@@ -14,7 +14,8 @@ case " $ID ${ID_LIKE:-} " in
         ;;
     *" fedora "*) dnf -y -q install python3 python3-gobject gtk4 libadwaita xorg-x11-server-Xvfb dbus-daemon >/dev/null ;;
     *" suse "* | *" opensuse "*)
-        zypper --non-interactive --quiet install python3 python3-gobject typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 xorg-x11-server-Xvfb dbus-1 dbus-1-daemon >/dev/null ;;
+        # (nothing there pulls in a font, and GTK crashes without any)
+        zypper --non-interactive --quiet install dejavu-fonts python3 python3-gobject typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 xorg-x11-server-Xvfb dbus-1 dbus-1-daemon >/dev/null ;;
     *" arch "*) pacman -Sy --noconfirm --needed python python-gobject gtk4 libadwaita xorg-server-xvfb dbus >/dev/null ;;
     *) echo "unknown distribution: $ID" >&2; exit 1 ;;
 esac
