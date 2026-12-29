@@ -10,7 +10,7 @@
 // weighted t and 1 - t (for t = 1/2 the average of this frame at p - m/2 and the last one at p + m/2).
 // Of the motion of its block and of the blocks around it, the one whose two samples match best is taken (the border of a
 // moving object, where the block's motion is the background's or the other way round). Where none match (something
-// appears or disappears), the sample of this frame is taken. After a pause or on the first frame, it is this frame.
+// appears or disappears), the sample of this frame is taken. With the hud effect the HUD isn't moved at all. After a pause or on the first frame, it is this frame.
 //
 // Works on the image as the other built-in effects do: the gamma encoded image for SDR, the HDR10 signal for HDR.
 //
@@ -293,6 +293,11 @@ float4 PS_Interpolate(float4 vpos : SV_Position, float2 uv : TEXCOORD) : SV_Targ
     const float stored = tex2Dfetch(LastTime, int2(0, 0)).r;
     if (!(stored > 0.0 && fgTimer >= stored && fgTimer - stored < 250.0))
         return current;
+#ifdef VKPOST_HUD_MASK
+    // the HUD (alpha 0, from the hud effect) stays where it is, whatever moves behind it: as in this frame
+    if (current.a < 0.5)
+        return current;
+#endif
 
     float3 best      = current.rgb;
     float  bestError = 1e9;

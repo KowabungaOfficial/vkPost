@@ -24,6 +24,9 @@ namespace vkPost
     // Asked for on a connection of vkPost's own, never on the game's: its surfaces would be told about vkPost's screens
     double waylandRefreshRate();
 
+    // the size in pixels of the largest screen, false if unknown (asked for like the refresh rate)
+    bool waylandScreenSize(uint32_t& width, uint32_t& height);
+
     // reads pending Wayland events, returns false if no Wayland display is known
     bool pollWaylandKeyboard();
 

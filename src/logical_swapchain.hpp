@@ -100,7 +100,10 @@ namespace vkPost
         // next present, where its queue is safe to upload on
         bool rebuildPending = false;
         std::vector<std::shared_ptr<Effect>> effects;
+        // performance mode: per effect a copy that is recorded instead of it while it is left out, none for the others
+        std::vector<std::shared_ptr<Effect>> pausedCopies;
         std::shared_ptr<Effect>              defaultTransfer;
+        bool                                 hudMask          = false;   // the effects' picture says in its alpha where the HUD is
         class AutoHdrEffect*                 autoHdrPass      = nullptr; // the last effect with Auto HDR, for the split view
         uint32_t                             recreatePresents = 0;       // presents since recreateRequested was set
         std::deque<uint32_t>                 latencyImages;              // the images of the last presents (maxFrameLatency)

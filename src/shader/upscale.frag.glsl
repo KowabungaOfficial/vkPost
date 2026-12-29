@@ -33,7 +33,7 @@ void main()
             fragColor = vec4(0.0, 0.0, 0.0, 1.0);
             return;
         }
-        fragColor = vec4(texelFetch(img, ivec2(p / factor), 0).rgb, 1.0);
+        fragColor = texelFetch(img, ivec2(p / factor), 0);
         return;
     }
     if (mode == 1)
@@ -46,5 +46,5 @@ void main()
         vec2 f           = (centerDist - clamp(centerDist, -regionRange, regionRange)) * scale + 0.5;
         uv               = (whole + f) / inputSize;
     }
-    fragColor = vec4(texture(img, uv).rgb, 1.0);
+    fragColor = texture(img, uv);
 }

@@ -35,7 +35,9 @@ namespace vkPost
                       Config*              pConfig,
                       std::string          effectName,
                       VkColorSpaceKHR      colorSpace     = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
-                      bool                 outputCopyable = true); // outputImages can be copied from (transfer source)
+                      bool                 outputCopyable = true, // outputImages can be copied from (transfer source)
+                      std::vector<VkImage> originalImages = {},   // the game's own picture (VKPOST_ORIGINAL); none: inputImages
+                      bool                 hudAlpha       = false); // see ReshadeTarget
         void virtual applyEffect(uint32_t imageIndex, VkCommandBuffer commandBuffer) override;
         bool virtual needsSetup() override { return setupPending; }
         void virtual recordSetup(uint32_t imageIndex, VkCommandBuffer commandBuffer) override;
@@ -50,6 +52,9 @@ namespace vkPost
         LogicalDevice*           pLogicalDevice = nullptr;
         std::vector<VkImage>     inputImages;
         std::vector<VkImage>     outputImages;
+        std::vector<VkImage>     originalImages; // only if a texture has the semantic for it and they aren't inputImages
+        std::vector<VkImageView> originalImageViewsSRGB;
+        std::vector<VkImageView> originalImageViewsUNORM;
         std::vector<VkImageView> inputImageViewsSRGB;
         std::vector<VkImageView> inputImageViewsUNORM;
         std::vector<VkImageView> outputImageViewsSRGB;
@@ -125,7 +130,7 @@ namespace vkPost
 
         std::vector<std::shared_ptr<ReshadeUniform>> uniforms;
 
-        void          createReshadeModule();
+        void          createReshadeModule(bool hudAlpha);
         // records passes [begin, end) of passList
         void          recordPasses(size_t begin, size_t end, uint32_t imageIndex, VkCommandBuffer commandBuffer);
         void          recordBackBufferCopy(size_t pass, uint32_t imageIndex, VkCommandBuffer commandBuffer);

@@ -49,7 +49,8 @@ namespace vkPost
                       const VkSwapchainCreateInfoKHR& swapchainCreateInfo,
                       Config*                         pConfig,
                       int                             encoding,
-                      std::shared_ptr<Effect>         before = nullptr);
+                      std::shared_ptr<Effect>         before  = nullptr,
+                      bool                            hudMask = false); // the input's alpha says where the HUD is
         ~UpscaleEffect();
 
         void applyEffect(uint32_t imageIndex, VkCommandBuffer commandBuffer) override;

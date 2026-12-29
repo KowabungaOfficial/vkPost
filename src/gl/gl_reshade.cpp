@@ -249,6 +249,7 @@ namespace vkPost::gl
                     throw std::runtime_error("failed to compile " + shaderFile + " for effect " + effectName + ": no code generated");
                 }
                 module = codegen->module();
+                limitMipLevels(module);
                 if (module.techniques.empty())
                 {
                     throw std::runtime_error("shader " + shaderFile + " for effect " + effectName + " does not contain a technique");
@@ -362,10 +363,16 @@ namespace vkPost::gl
                 uniformData.assign(module.total_uniform_size, 0);
             }
 
+            bool usesOriginal() const override
+            {
+                return std::any_of(module.textures.begin(), module.textures.end(), [](const auto& t) { return t.semantic == originalSemantic; });
+            }
+
             void apply(Device& device, const Image& input, const Image& output) override
             {
                 Functions& gl = *device;
                 depthTexture  = device.depthTexture;
+                original      = device.original.texture ? device.original : input;
 
                 if (!uniformData.empty())
                 {
@@ -754,6 +761,10 @@ namespace vkPost::gl
                 {
                     return info.srgb ? color.srgbView : color.texture;
                 }
+                if (texture != module.textures.end() && texture->semantic == originalSemantic)
+                {
+                    return info.srgb ? original.srgbView : original.texture;
+                }
                 if (texture != module.textures.end() && texture->semantic == "DEPTH")
                 {
                     // the frame's depth buffer with depthCapture = on, else black as in ReShade without a depth buffer
@@ -782,6 +793,7 @@ namespace vkPost::gl
             Image                                        depthPlaceholder;
             GLuint                                       stencil       = 0;
             GLuint                                       depthTexture  = 0; // of this frame
+            Image                                        original;          // of this frame
             GLuint                                       uniformBuffer = 0;
             std::vector<uint8_t>                         uniformData;
             std::vector<std::shared_ptr<ReshadeUniform>> uniforms;

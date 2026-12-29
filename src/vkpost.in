@@ -1699,7 +1699,7 @@ the settings menu in the game (End) and the settings app make one"
     while IFS='	' read -r effect section; do
         [ -n "$effect" ] || continue
         case "$effect" in
-            none | off | cas | dls | fxaa | smaa | deband | lut | color | rcas | nis | taa | cmaa2 | grain | vignette | colorblind | hdrtonemap | \
+            none | off | cas | dls | fxaa | smaa | deband | lut | color | rcas | nis | taa | cmaa2 | hud | grain | vignette | colorblind | hdrtonemap | \
                 autohdr | screenprofile | cineon) continue ;;
         esac
         own=$(preset_options "$config" "$section" | want="$effect" awk -F '\t' 'BEGIN { want = ENVIRON["want"] } $1 == want { print $2 }')

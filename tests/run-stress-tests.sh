@@ -202,6 +202,11 @@ run "aa-devices" "$AA" devices
 run "aa-frames-odd" "effects=taa:cmaa2;taaMotionEstimation=off;cmaa2Quality=low" frames 60 33x17
 run "aa-frames-tall" "effects=cmaa2:taa" frames 20 3x700
 VKPOST_DISABLE_MUTABLE_FORMAT=1 run "aa-no-mutable" "effects=cmaa2:taa" resize
+run "hud-frames" "effects=cas:grain:hud:colorblind;hudShow=on" frames 60
+run "hud-tiny" "effects=cas:hud;hudAreas=0,0,50,50:90,90,20,20" frames 20 3x5
+run "hud-resize" "effects=cas:taa:hud;$OVERLAY;splitView=on" resize
+run "hud-formats" "effects=cas:hud;frameGeneration=on" formats
+VKPOST_DISABLE_MUTABLE_FORMAT=1 run "hud-no-mutable" "effects=hud:cas:hud" resize
 run "aa-overlay" "effects=taa:cmaa2;$OVERLAY;screenshotAtFrame=2:9:33" resize
 
 # the frame limiter from several threads and swapchains, with a limit high enough to keep the tests quick
@@ -448,6 +453,8 @@ done
 run_upscale "extra-crt-upscale" "effects=cas;crtBeam=on;crtBeamFrames=3;upscale=fsr;renderScale=0.5" "" frames 40
 run_upscale "extra-framegen-upscale" "effects=cas;frameGeneration=on;upscale=sharp;renderScale=0.5" "" frames 40
 run_upscale "extra-framegen4-temporal" "effects=cas;frameGeneration=4;upscale=temporal;renderScale=0.5" "" frames 40
+run_upscale "extra-hud-framegen-temporal" "effects=cas:hud;frameGeneration=on;upscale=temporal;renderScale=0.5" "" frames 40
+run_upscale "extra-hud-framegen-fsr" "effects=cas:hud:color;frameGeneration=3;upscale=fsr;renderScale=0.5" "" frames 40
 run "extra-framegen4-formats" "effects=color;frameGeneration=4" formats
 run "extra-crt-formats" "effects=color;crtBeam=on" formats
 run "extra-framegen-formats" "effects=color;frameGeneration=on" formats
@@ -461,11 +468,46 @@ STRESS_EXPECTED_ERRORS='config reloaded: ' \
     VKPOST_STRESS_CHAINS=$'cas\nframeGeneration = adaptive\nrefreshRate = 1000|cas\nframeGeneration = adaptive\nrefreshRate = 24' \
     run "extra-adaptive-reload" "" reload
 
+# upscaling in windows whose size the program chooses (headless surfaces, like native Wayland ones): each new size is learned
+# and upscaled to; a program that keeps to its own size is asked three times and then left alone
+VKPOST_LOG_LEVEL=info run "upscale-own-window" "effects=cas;upscale=fsr;renderScale=0.5" frames 60
+VKPOST_LOG_LEVEL=info run "upscale-own-window-resize" "effects=smaa;upscale=nis;renderScale=0.67" resize
+run "upscale-own-window-multi" "effects=color;upscale=bilinear" multi
+run "upscale-own-window-threads" "effects=cas;upscale=temporal;renderScale=0.5" threads
+# (the validation layer is right that the size isn't the one the surface has)
+VK_INSTANCE_LAYERS="" VKPOST_STRESS_OWN_SIZE=1 VKPOST_LOG_LEVEL=info \
+    STRESS_EXPECTED_ERRORS="the game renders at the size of its window whatever it is told" \
+    run "upscale-refused" "effects=cas;upscale=fsr;renderScale=0.5" frames 1000
+if selected upscale-own-window-resize && ! grep -q 'upscale: the game renders at 685x515, upscaled to 1023x769' "$WORK/upscale-own-window-resize.log"; then
+    echo "FAIL  upscale-own-window-sizes: $(grep 'upscale: the game renders' "$WORK/upscale-own-window-resize.log" | sort -u | head -n 4 | tr '\n' ';')"
+    FAILED=$((FAILED + 1))
+    FAILED_NAMES+=("upscale-own-window-sizes")
+fi
+if selected upscale-refused; then
+    asked="$(grep -c 'upscale: a new swapchain for the new size' "$WORK/upscale-refused.log")"
+    if [ "$asked" -ge 2 ] && [ "$asked" -le 3 ] && grep -q 'renders at the size of its window whatever it is told' "$WORK/upscale-refused.log"; then
+        echo "PASS  upscale-refused-asks ($asked times)"
+        PASSED=$((PASSED + 1))
+    else
+        echo "FAIL  upscale-refused-asks: asked $asked times"
+        FAILED=$((FAILED + 1))
+        FAILED_NAMES+=("upscale-refused-asks")
+    fi
+fi
+
 # depth capture: the scene's depth buffer of several, in the layouts games leave it in, turned on and off while running
 if [ -f "$DEPTH_TEST" ] && python3 -c 'import PIL' 2>/dev/null; then
     for variant in renderpass readonly dynamic stencil imageless secondary order resize memreq; do
         run_depth "depth-$variant" "$variant" 64 "depthCapture = on"
     done
+    # a game that clears the scene's depth before it draws the weapon: the scene's with depthBeforeClear (the default), the
+    # weapon's without it, or where the depth can't be copied
+    for variant in renderpass stencil dynamic attachments image secondary two resize corner never; do
+        run_depth "depth-cleared-$variant" "cleared-$variant" 64 "depthCapture = on"
+    done
+    run_depth "depth-cleared-query" cleared-query 255 "depthCapture = on"
+    run_depth "depth-cleared-off" cleared-renderpass 255 "$(printf 'depthCapture = on\ndepthBeforeClear = off')"
+    run_depth "depth-cleared-turned-off" cleared-dynamic 0 "depthCapture = on" "depthCapture = off"
     run_depth "depth-turned-on" renderpass 64 "depthCapture = off" "depthCapture = on"
     run_depth "depth-turned-on-dynamic" dynamic 64 "depthCapture = off" "depthCapture = on"
     run_depth "depth-turned-off" readonly 0 "depthCapture = on" "depthCapture = off"

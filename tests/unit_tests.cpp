@@ -15,6 +15,7 @@
 #include "retroarch_common.hpp"
 #include "remote_control.hpp"
 #include "reshade_preset.hpp"
+#include "performance_mode.hpp"
 #include "run_record.hpp"
 #include "runtime_control.hpp"
 #include "settings.hpp"
@@ -1515,6 +1516,141 @@ namespace
         CHECK(!missing.append_file(sandbox.dir / "shaders" / "missing.fx"));
     }
 
+    // the performance mode with a game that takes gameMs for a frame, on a screen that shows vsyncMs (0: no vsync)
+    void testPerformanceMode()
+    {
+        struct Game
+        {
+            PerformanceMode          mode;
+            std::vector<std::string> names{"cas", "dls", "color", "smaa"};
+            std::vector<double>      costs{0.5, 4.0, 3.0, 2.0};
+            double                   gameMs      = 12.0;
+            double                   processorMs = 0.0; // the least a frame takes, whatever the GPU does
+            double                   vsyncMs     = 0.0;
+            uint64_t                 now         = 1000000000;
+            int                      changes     = 0;
+
+            Game(double target, std::vector<std::string> keep = {})
+            {
+                mode.configure(target, keep);
+                mode.setChain(names, names);
+            }
+            double frameMs() const
+            {
+                double ms = gameMs;
+                for (size_t i = 0; i < names.size(); i++)
+                    ms += mode.paused()[i] ? 0.05 : costs[i];
+                ms = std::max(ms, processorMs);
+                return vsyncMs > 0.0 ? std::max(ms, vsyncMs) : ms;
+            }
+            // that many seconds, and what is left out then
+            std::string run(double seconds)
+            {
+                const uint64_t end = now + uint64_t(seconds * 1e9);
+                while (now < end)
+                {
+                    std::vector<double> ms;
+                    for (size_t i = 0; i < names.size(); i++)
+                        ms.push_back(mode.paused()[i] ? 0.05 : costs[i]);
+                    mode.addTimes(ms);
+                    now += uint64_t(frameMs() * 1e6);
+                    changes += mode.frame(now) ? 1 : 0;
+                }
+                return mode.pausedNames(",");
+            }
+        };
+
+        {
+            // 21.5 ms a frame, 50 fps wanted: without dls (the most expensive) it's 17.6 ms
+            Game game(50.0);
+            CHECK(game.run(1.4).empty()); // not at once
+            CHECK(game.run(3.0) == "dls");
+            bool              show = false;
+            const std::string text = game.mode.takeMessage(show);
+            CHECK(text == "dls off (47 of 50 fps)" && show);
+            // it would be too slow with it: it stays away, however long it takes
+            CHECK(game.run(300.0) == "dls" && game.changes == 1);
+            // the game gets easier: it comes back
+            game.gameMs = 8.0;
+            CHECK(game.run(15.0).empty());
+            CHECK(game.mode.takeMessage(show) == "dls on again (73 fps)" && !show); // the first half second has an old frame
+        }
+        {
+            // 60 fps wanted: dls and smaa together, but not color (it isn't there for the looks)
+            Game game(60.0);
+            CHECK(game.run(20.0) == "dls,smaa");
+            // what doesn't matter stays, though the target isn't reached
+            game.gameMs   = 40.0;
+            game.costs[0] = 0.1;
+            CHECK(game.run(20.0) == "dls,smaa");
+        }
+        {
+            Game game(60.0, {"dls", "cas"});
+            CHECK(game.run(30.0) == "smaa"); // the config's performanceKeep
+        }
+        {
+            // fast enough: nothing
+            Game game(40.0);
+            CHECK(game.run(60.0).empty() && game.changes == 0);
+            // the target is raised, and turned off again
+            game.mode.configure(50.0, {});
+            CHECK(game.run(5.0) == "dls");
+            game.mode.configure(0.0, {});
+            CHECK(game.mode.paused() == std::vector<bool>(4, false) && !game.mode.on());
+            CHECK(game.run(5.0).empty());
+        }
+        {
+            // vsync at the target: nobody can see whether there's time to spare, so it tries, less and less often
+            Game game(60.0);
+            game.vsyncMs = 1000.0 / 60.0;
+            game.costs   = {0.5, 4.0, 1.0, 0.5};
+            CHECK(game.run(8.0) == "dls");
+            const int before = game.changes;
+            game.run(600.0);
+            const int tries = (game.changes - before) / 2;
+            CHECK(tries >= 4 && tries <= 9);
+            game.gameMs = 5.0;
+            CHECK(game.run(150.0).empty());
+        }
+        {
+            // the processor is what's slow: leaving effects out changes nothing, so they come back
+            Game game(60.0);
+            game.processorMs = 30.0;
+            game.run(20.0);
+            CHECK(game.mode.pausedNames().empty());
+            const int before = game.changes;
+            game.run(30.0);
+            CHECK(game.changes == before); // and it waits a minute before it tries again
+            game.run(1200.0);
+            CHECK(game.changes - before <= 15);
+        }
+        {
+            // a moment of a lot going on, and a loading screen
+            Game game(50.0);
+            game.costs = {0.5, 1.0, 1.0, 1.0};
+            game.run(5.0);
+            game.gameMs = 40.0;
+            game.run(0.5);
+            game.gameMs = 12.0;
+            game.run(5.0);
+            game.now += 20000000000ull;
+            CHECK(game.run(5.0).empty() && game.changes == 0);
+        }
+        {
+            // another chain starts with everything; a GPU that can't measure leaves out one after the other
+            Game game(60.0);
+            CHECK(game.run(20.0) == "dls,smaa");
+            game.names = {"smaa", "fx"};
+            game.costs = {2.0, 5.0};
+            game.mode.setChain({"smaa", "fx"}, {"smaa", ""});
+            CHECK(game.mode.pausedNames().empty());
+            CHECK(game.run(5.0) == "fx");
+        }
+        PerformanceMode empty;
+        empty.configure(60.0, {});
+        CHECK(!empty.frame(1) && !empty.frame(2000000000));
+    }
+
     void testRunRecord()
     {
         Sandbox sandbox;
@@ -1817,6 +1953,104 @@ namespace
             return reinterpret_cast<T>(static_cast<uintptr_t>(value));
         else
             return static_cast<T>(value);
+    }
+
+    // depthBeforeClear: which clears need a copy of the depth first
+    void testEarlyClear()
+    {
+        EarlyClear clears;
+        CHECK(!clears.copying() && !clears.copyBefore(1000));
+        // the scene, a clear, the weapon: noticed after ten frames
+        for (int i = 0; i < 9; i++)
+            clears.frame(3000, 1500, 6);
+        CHECK(!clears.copying());
+        clears.frame(3000, 1500, 6);
+        CHECK(clears.copying() && clears.copyBefore(3000) && clears.copyBefore(1500));
+        CHECK(!clears.copyBefore(6) && !clears.copyBefore(0)); // the clear at the start of the next frame
+        // a menu without it for a while changes nothing, a second does
+        for (int i = 0; i < 59; i++)
+            clears.frame(0, 0, 500);
+        CHECK(clears.copying());
+        clears.frame(3000, 1500, 6);
+        for (int i = 0; i < 59; i++)
+            clears.frame(0, 0, 500);
+        CHECK(clears.copying());
+        clears.frame(0, 0, 500);
+        CHECK(!clears.copying());
+        // less before the clear than after it (a reflection in the same depth buffer): the end of the frame is right
+        for (int i = 0; i < 100; i++)
+            clears.frame(300, 150, 3000);
+        CHECK(!clears.copying());
+
+        // in the tracker: a frame's commands, with the copies they ask for
+        DepthTracker tracker;
+        tracker.countDraws(true);
+        const VkImage         image = fakeHandle<VkImage>(0x100), copy = fakeHandle<VkImage>(0x200);
+        const VkImageView     view  = fakeHandle<VkImageView>(0x300);
+        const VkCommandBuffer cb    = fakeHandle<VkCommandBuffer>(0x400);
+        VkImageCreateInfo     info  = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        info.format                 = VK_FORMAT_D32_SFLOAT;
+        info.extent                 = {320, 240, 1};
+        tracker.imageCreated(image, info);
+        tracker.viewCreated(view, image);
+        VkRenderingAttachmentInfo depth = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        depth.imageView                 = view;
+        depth.imageLayout               = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        depth.loadOp                    = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        VkRenderingAttachmentInfo color = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        color.imageView                 = fakeHandle<VkImageView>(0x500);
+        color.loadOp                    = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        VkRenderingInfo rendering       = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+        rendering.pDepthAttachment      = &depth;
+        rendering.colorAttachmentCount  = 1;
+        rendering.pColorAttachments     = &color;
+        VkClearRect all                 = {{{0, 0}, {320, 240}}, 0, 1};
+        VkClearRect corner              = {{{0, 0}, {32, 32}}, 0, 1};
+
+        DepthTracker::Copy atStart, inside;
+        auto               frame = [&](bool query = false) {
+            tracker.beginCommandBuffer(cb);
+            atStart = tracker.beginRendering(cb, rendering);
+            if (query)
+                tracker.scope(cb, true);
+            tracker.draw(cb, 3000);
+            CHECK(!tracker.clearAttachment(cb, 1, &corner)); // not the picture's depth
+            inside = tracker.clearAttachment(cb, 1, &all);
+            tracker.draw(cb, 6);
+            tracker.endPass(cb);
+            tracker.submitted(&cb, 1);
+            return tracker.choose({320, 240}, true);
+        };
+        DepthTracker::Choice choice;
+        for (int i = 0; i < 10; i++)
+        {
+            choice = frame();
+            CHECK(!atStart && !inside && choice.image == image && choice.copy == VK_NULL_HANDLE);
+        }
+        CHECK(choice.needsCopy);
+        choice = frame();
+        CHECK(!inside && choice.needsCopy && choice.copy == VK_NULL_HANDLE); // nowhere to copy to yet
+        tracker.setCopyImage(image, copy);
+        choice = frame();
+        CHECK(!atStart && inside && choice.copy == copy);
+        CHECK(inside.image == image && inside.target == copy && inside.layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+        // the rendering that goes on after the copy keeps what it had
+        CHECK(inside.rendering && inside.rendering->info.colorAttachmentCount == 1 && inside.rendering->info.pColorAttachments != &color);
+        CHECK(inside.rendering && inside.rendering->info.pColorAttachments[0].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD
+              && inside.rendering->info.pDepthAttachment->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD);
+        // inside of a query it can't be ended, and one that doesn't store can't go on
+        frame(true);
+        CHECK(!inside);
+        color.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        frame();
+        CHECK(!inside);
+        color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        frame();
+        CHECK(inside);
+        // the effects don't read depth anymore: no copies
+        tracker.choose({320, 240}, false);
+        frame();
+        CHECK(!inside);
     }
 
     void testDepthTracker()
@@ -2569,6 +2803,69 @@ namespace
         CHECK(hitMessage(control.visibleMessage(), 1280, 720, 0, "top-left", 30, 20, hit) && hit.line == 0);
     }
 
+    // the hud effect's areas: from the config, and marked with the mouse next to the menu
+    void testHudAreas()
+    {
+        std::string errors;
+        auto        areas = parsePictureAreas(" 0, 90, 25.5, 10 : 50,0,80,5 ", &errors);
+        CHECK(errors.empty() && areas.size() == 2);
+        CHECK(areas[0].left == 0.0f && areas[0].top == 0.9f && std::fabs(areas[0].right - 0.255f) < 1e-6f && areas[0].bottom == 1.0f);
+        CHECK(areas[1].right == 1.0f); // not beyond the picture
+        CHECK(parsePictureAreas("", &errors).empty() && errors.empty());
+        CHECK(parsePictureAreas("1,2,3:10,10,10,10:a,b,c,d:1,1,0,5:1,1,5%,5:nan,1,1,1", &errors).size() == 1);
+        CHECK(errors == "1,2,3, a,b,c,d, 1,1,0,5, 1,1,5%,5, nan,1,1,1");
+        std::string many;
+        for (int i = 0; i < 20; i++)
+            many += "1,1,1,1:";
+        CHECK(parsePictureAreas(many).size() == 16);
+
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf", "effects = cas:hud\n");
+        Config         config;
+        RuntimeControl control;
+        control.remoteEnabled = false;
+        control.start(&config, {});
+        control.setSettings(builtinSettings(&config, "hud", "hud"));
+        bool reload = false, preset = false;
+        control.runCommand("menu on", reload, preset, &config);
+        control.setWindow(0, 1000, 500);
+        control.update(&config);
+        auto click = [&](int x, int y, bool left) {
+            control.pointer.inside      = true;
+            control.pointer.x           = x;
+            control.pointer.y           = y;
+            control.pointer.leftClicks  = left ? 1 : 0;
+            control.pointer.rightClicks = left ? 0 : 1;
+            control.pointer.wheel       = 0;
+            control.pointerInjected     = true;
+            control.update(&config);
+        };
+        // nothing without hudShow: the areas aren't seen
+        click(900, 450, true);
+        click(800, 400, true);
+        CHECK(!config.findOverride("hudAreas"));
+        config.setOverride("hudShow", "on");
+        click(900, 450, true);
+        CHECK(!config.findOverride("hudAreas"));
+        click(800, 400, true);
+        CHECK(config.findOverride("hudAreas") && *config.findOverride("hudAreas") == "80,80,10,10");
+        click(990, 10, true);
+        click(950, 20, true);
+        CHECK(*config.findOverride("hudAreas") == "80,80,10,10:95,2,4,2");
+        // a click with the other button takes an area away, two of them outside of one mark what isn't HUD
+        click(850, 420, false);
+        CHECK(*config.findOverride("hudAreas") == "95,2,4,2" && !config.findOverride("hudExceptAreas"));
+        click(500, 400, false);
+        click(600, 500, false);
+        CHECK(config.findOverride("hudExceptAreas") && *config.findOverride("hudExceptAreas") == "50,80,10,20");
+        click(550, 450, true);
+        CHECK(config.findOverride("hudExceptAreas")->empty());
+        // the same corner twice is no area
+        click(700, 300, true);
+        click(700, 300, true);
+        CHECK(*config.findOverride("hudAreas") == "95,2,4,2");
+    }
+
     // the menu and messages in other languages, with Latin-1's letters
     void testTranslations()
     {
@@ -2992,6 +3289,8 @@ int main()
     testReshadeTechniques();
     testReshadeConstantCasts();
     testReshadeSettings();
+    testEarlyClear();
+    testPerformanceMode();
     testRunRecord();
     testTimings();
     testFrameLimiter();
@@ -3005,6 +3304,7 @@ int main()
     testFrameGeneration();
     testHdrCalibration();
     testMenuMouse();
+    testHudAreas();
     testTranslations();
     testScreenProfiles();
 

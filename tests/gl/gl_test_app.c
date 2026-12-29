@@ -10,6 +10,9 @@
 //     --depth window|fbo     depth 0.25 in the top half and 0.75 in the bottom half: in the window's depth buffer, or in a
 //                            framebuffer object with a depth buffer that the picture is drawn into and copied to the window
 //                            from, as games do
+//     --weapon clear|buffer|corner|query   with --depth: draws 3000 vertices with that depth, clears the depth to 1.0
+//                            (with glClear, glClearBufferfv, only in a corner, or glClear in a query) and draws 6, like a
+//                            game its weapon
 //     --resize-at N          make the window larger at frame N
 //     --wait-ms N            wait after every frame (for screenshots and keys from outside)
 //     --debug                a debug context: OpenGL errors that vkPost causes are printed as "GL DEBUG ERROR: ..."
@@ -47,6 +50,7 @@ static int         height  = 240;
 static int         samples = 0;
 static int         useFbo  = 0;
 static const char* depthMode = "";
+static const char* weapon    = "";
 static int         resizeAt = -1;
 static int         waitMs  = 0;
 static int         debug   = 0;
@@ -130,6 +134,13 @@ static void (*p_glBindRenderbuffer)(GLenum, GLuint);
 static void (*p_glRenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
 static void (*p_glFramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
 
+// --weapon
+static void (*p_glDrawArrays)(GLenum, GLint, GLsizei);
+static void (*p_glClearBufferfv)(GLenum, GLint, const GLfloat*);
+static void (*p_glGenQueries)(GLsizei, GLuint*);
+static void (*p_glBeginQuery)(GLenum, GLuint);
+static void (*p_glEndQuery)(GLenum);
+
 static void loadFunctions(void)
 {
 #define LOAD(ret, name, params)                                   \
@@ -148,6 +159,11 @@ static void loadFunctions(void)
     p_glBindRenderbuffer         = (void (*)(GLenum, GLuint)) getProc("glBindRenderbuffer");
     p_glRenderbufferStorage      = (void (*)(GLenum, GLenum, GLsizei, GLsizei)) getProc("glRenderbufferStorage");
     p_glFramebufferRenderbuffer  = (void (*)(GLenum, GLenum, GLenum, GLuint)) getProc("glFramebufferRenderbuffer");
+    p_glDrawArrays               = (void (*)(GLenum, GLint, GLsizei)) getProc("glDrawArrays");
+    p_glClearBufferfv            = (void (*)(GLenum, GLint, const GLfloat*)) getProc("glClearBufferfv");
+    p_glGenQueries               = (void (*)(GLsizei, GLuint*)) getProc("glGenQueries");
+    p_glBeginQuery               = (void (*)(GLenum, GLuint)) getProc("glBeginQuery");
+    p_glEndQuery                 = (void (*)(GLenum)) getProc("glEndQuery");
     if (*depthMode && !((p_glClearDepth || p_glClearDepthf) && p_glDepthMask && p_glGenRenderbuffers && p_glBindRenderbuffer && p_glRenderbufferStorage
                         && p_glFramebufferRenderbuffer))
     {
@@ -204,6 +220,38 @@ static void bindScene(int w, int h)
     p_glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
 }
 
+// what draws nothing: triangles behind the camera
+static void drawNothing(int vertices)
+{
+    static GLuint nothing, array, query;
+    if (!nothing)
+    {
+        const char* vertex   = isEs() ? "#version 300 es\nvoid main() { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); }"
+                                      : "#version 130\nvoid main() { gl_Position = vec4(0.0, 0.0, -2.0, 1.0); }";
+        const char* fragment = isEs() ? "#version 300 es\nprecision mediump float; out vec4 c; void main() { c = vec4(1.0); }"
+                                      : "#version 130\nout vec4 c; void main() { c = vec4(1.0); }";
+        const GLenum types[]   = {GL_VERTEX_SHADER, GL_FRAGMENT_SHADER};
+        const char*  sources[] = {vertex, fragment};
+        nothing                = p_glCreateProgram();
+        for (int i = 0; i < 2; i++)
+        {
+            GLuint shader = p_glCreateShader(types[i]);
+            p_glShaderSource(shader, 1, &sources[i], NULL);
+            p_glCompileShader(shader);
+            p_glAttachShader(nothing, shader);
+        }
+        p_glLinkProgram(nothing);
+        p_glGenVertexArrays(1, &array);
+        p_glGenQueries(1, &query);
+    }
+    p_glUseProgram(nothing);
+    p_glBindVertexArray(array);
+    for (int i = 0; i < vertices / 6; i++)
+        p_glDrawArrays(GL_TRIANGLES, 0, 6);
+    p_glUseProgram(0);
+    p_glBindVertexArray(0);
+}
+
 static void drawPicture(int w, int h)
 {
     const int toScene = !strcmp(depthMode, "fbo");
@@ -223,6 +271,30 @@ static void drawPicture(int w, int h)
         p_glScissor(0, 0, w, h / 2);
         clearDepth(0.75);
         p_glClear(GL_DEPTH_BUFFER_BIT);
+    }
+    if (*weapon)
+    {
+        static GLuint query;
+        const int     inQuery = !strcmp(weapon, "query");
+        if (inQuery && !query)
+            p_glGenQueries(1, &query);
+        if (inQuery)
+            p_glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
+        drawNothing(3000);
+        const GLfloat far = 1.0f;
+        clearDepth(1.0f);
+        if (!strcmp(weapon, "corner"))
+            p_glScissor(0, 0, 32, 32);
+        else
+            p_glDisable(GL_SCISSOR_TEST);
+        if (!strcmp(weapon, "buffer"))
+            p_glClearBufferfv(GL_DEPTH, 0, &far);
+        else
+            p_glClear(GL_DEPTH_BUFFER_BIT);
+        p_glEnable(GL_SCISSOR_TEST);
+        drawNothing(6);
+        if (inQuery)
+            p_glEndQuery(GL_ANY_SAMPLES_PASSED);
     }
     p_glScissor(0, h / 2, w, h - h / 2);
     p_glClearColor(0.8f, 0.2f, 0.2f, 1.0f);
@@ -438,6 +510,8 @@ int main(int argc, char** argv)
             useFbo = 1;
         else if (!strcmp(argv[i], "--depth"))
             depthMode = next, i++;
+        else if (!strcmp(argv[i], "--weapon"))
+            weapon = next, i++;
         else if (!strcmp(argv[i], "--resize-at"))
             resizeAt = atoi(next), i++;
         else if (!strcmp(argv[i], "--wait-ms"))

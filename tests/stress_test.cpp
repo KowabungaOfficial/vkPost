@@ -270,6 +270,9 @@ namespace
             extent        = size;
             extent.width  = std::max(caps.minImageExtent.width, std::min(caps.maxImageExtent.width, extent.width));
             extent.height = std::max(caps.minImageExtent.height, std::min(caps.maxImageExtent.height, extent.height));
+            // a game that knows the size of its window itself and doesn't care for what Vulkan says (native Wayland)
+            if (std::getenv("VKPOST_STRESS_OWN_SIZE"))
+                extent = size;
 
             VkSwapchainCreateInfoKHR info = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
             info.surface                  = surface;

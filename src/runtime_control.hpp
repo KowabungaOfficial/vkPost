@@ -9,6 +9,7 @@
 
 #include "frame_limiter.hpp"
 #include "keyboard_input.hpp"
+#include "performance_mode.hpp"
 #include "gamepad_input.hpp"
 #include "remote_control.hpp"
 #include "screenshot.hpp"
@@ -135,6 +136,13 @@ namespace vkPost
 
         // fpsLimit, fpsLimitMethod: the present calls wait with limiter.wait()
         FrameLimiter limiter;
+        // performanceTarget, performanceKeep: effects are left out while the game is too slow (the runtime does what
+        // performance.paused() says)
+        PerformanceMode performance;
+        // the effects the runtime built, for the performance mode
+        void setPerformanceChain(Config* config, const std::vector<std::string>& effects);
+        // every frame: what performance.paused() says may be something else then
+        void updatePerformance(uint64_t now);
         // low latency mode: how many frames the game may have on the GPU before it starts the next one (0: the
         // driver's way)
         int maxFrameLatency = 0;
@@ -160,6 +168,11 @@ namespace vkPost
         // the GPU times of one frame, in milliseconds per effect (names and times in the order of the chain); the text
         // is the average of half a second
         void addTimings(const std::vector<std::string>& names, const std::vector<double>& ms, uint64_t now);
+        // whether the GPU times are needed: they are shown, or the performance mode decides with them
+        bool wantsTimings() const
+        {
+            return showTimings || performance.on();
+        }
         // the text of averaged times, e.g. "GPU time\ncas     0.12 ms\ntotal   0.12 ms"
         static std::string formatTimings(const std::vector<std::string>& names, const std::vector<double>& ms);
 
@@ -223,6 +236,12 @@ namespace vkPost
         std::string          menuStatus;        // a line under the menu
         std::map<std::string, std::string> unchangedValues; // a changed setting's value before its first change
         uint64_t             menuStatusUntilNs = 0;
+        // the first corner of an area drawn with the mouse for the hud effect (hudShow = on), in parts of the picture
+        struct
+        {
+            bool   set = false, except = false;
+            double x = 0.0, y = 0.0;
+        } areaCorner;
         std::string          lastSettingsText;  // the remote control's settings file
         // changes waiting to be applied: the effects to rebuild (all of them if rebuildAll)
         std::vector<std::string> rebuildEffects;
@@ -248,6 +267,7 @@ namespace vkPost
 
     private:
         void handleMenu(Config* config, uint64_t now);
+        void hudAreaClick(Config* config); // a click next to the menu, for the hud effect's areas
         // with the menu open, every frame: the game doesn't get its input
         void holdInput();
         // the effects of the config ("effects", with changes not saved yet)

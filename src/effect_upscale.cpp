@@ -175,7 +175,8 @@ namespace vkPost
                                  const VkSwapchainCreateInfoKHR& swapchainCreateInfo,
                                  Config*                         pConfig,
                                  int                             encoding,
-                                 std::shared_ptr<Effect>         before) : pLogicalDevice(pLogicalDevice), before(std::move(before))
+                                 std::shared_ptr<Effect>         before,
+                                 bool                            hudMask) : pLogicalDevice(pLogicalDevice), before(std::move(before))
     {
         if (mode == UpscaleMode::Fsr)
         {
@@ -213,7 +214,7 @@ namespace vkPost
                                                              inputImages,
                                                              outputImages,
                                                              pConfig,
-                                                             temporalUpscaleEffectName(inputExtent.width, inputExtent.height, sharpness),
+                                                             temporalUpscaleEffectName(inputExtent.width, inputExtent.height, sharpness, hudMask),
                                                              encoding == 1   ? VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
                                                              : encoding == 2 ? VK_COLOR_SPACE_HDR10_ST2084_EXT
                                                                              : VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,

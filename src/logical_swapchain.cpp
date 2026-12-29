@@ -35,6 +35,7 @@ namespace vkPost
     {
         subframePasses.clear();
         effects.clear();
+        pausedCopies.clear();
         effectNames.clear();
 
         if (setupCommandBuffer != VK_NULL_HANDLE)

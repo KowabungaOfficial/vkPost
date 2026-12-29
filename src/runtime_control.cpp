@@ -11,6 +11,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <iomanip>
+#include <locale>
 
 #include <unistd.h>
 
@@ -304,8 +306,40 @@ namespace vkPost
         return text + "\n" + line("total", total);
     }
 
-    void RuntimeControl::addTimings(const std::vector<std::string>& names, const std::vector<double>& ms, uint64_t now)
+    void RuntimeControl::setPerformanceChain(Config* config, const std::vector<std::string>& effects)
     {
+        std::vector<std::string> kinds;
+        for (const auto& effect : effects)
+            kinds.push_back(builtinEffectName(config, effect));
+        performance.setChain(effects, kinds);
+    }
+
+    void RuntimeControl::updatePerformance(uint64_t now)
+    {
+        if (!performance.on() || !effectsActive())
+            return;
+        performance.frame(now);
+        bool show = false;
+        if (const std::string text = performance.takeMessage(show); !text.empty())
+        {
+            const std::string line = tr("performance mode") + ": " + text;
+            if (show)
+                notify(line);
+            else
+                Logger::info(line);
+        }
+    }
+
+    void RuntimeControl::addTimings(const std::vector<std::string>& effects, const std::vector<double>& ms, uint64_t now)
+    {
+        performance.addTimes(ms);
+        if (performance.on() && !showTimings)
+            return; // measured for the performance mode only
+        // the effects that are left out now say so
+        std::vector<std::string> names = effects;
+        for (size_t i = 0; performance.on() && i < names.size() && i < performance.paused().size(); i++)
+            if (performance.paused()[i])
+                names[i] += " (off)";
         if (names != timingNames || ms.size() != timingSumsMs.size())
         {
             // another chain: start over
@@ -706,7 +740,7 @@ namespace vkPost
             changed += (changed.empty() ? "" : ",") + key;
         return "pid=" + std::to_string(getpid()) + "\napp=" + config->getAppName() + "\napi=" + api + "\neffects="
                + (effectsEnabled ? "on" : "off") + "\npreset=" + config->getActivePreset() + "\npresets=" + presets
-               + "\nchain=" + chain + "\nsplit=" + (splitView ? "on" : "off") + "\ntimings=" + (showTimings ? "on" : "off")
+               + "\nchain=" + chain + "\npaused=" + performance.pausedNames(",") + "\nsplit=" + (splitView ? "on" : "off") + "\ntimings=" + (showTimings ? "on" : "off")
                + "\nmenu=" + (menuOpen ? "on" : "off") + "\nchanged=" + changed + "\nversion=" VKPOST_VERSION "\ncommands="
                + std::to_string(commandsDone) + "\n";
     }
@@ -752,6 +786,12 @@ namespace vkPost
             Logger::info(latency ? "low latency mode: at most " + std::to_string(latency) + " frame" + (latency > 1 ? "s" : "") + " ahead of the GPU"
                                  : "low latency mode off");
         maxFrameLatency = latency;
+        // a frame rate limit below the target can't be left behind
+        const double wanted = std::max(0.0f, config->getOption<float>("performanceTarget", 0.0f));
+        const bool   wasOn  = performance.on();
+        performance.configure(fps > 0.0 ? std::min(wanted, fps) : wanted, config->getOption<std::vector<std::string>>("performanceKeep", {}));
+        if (performance.on() != wasOn)
+            Logger::info(performance.on() ? "performance mode: effects are left out below " + formatNumber(wanted, 1.0) + " fps" : "performance mode off");
         // only while it is asked for (the menu, `vkpost set`), never from the config file: a game that starts on the pattern
         // would look broken
         const std::string* asked       = config->findOverride("hdrCalibration");
@@ -953,6 +993,9 @@ namespace vkPost
         }
         // the settings first (where the menu opens), the effects' rows at the end (Up from the first setting gets there)
         menuRows = settings;
+        for (auto& row : menuRows)
+            if (row.key == "hudShow")
+                row.tooltip = tr("shows the HUD in red; next to the menu, two left clicks mark an area as HUD, two right clicks as not HUD");
         const std::vector<std::string> effects = chainEffects(config);
         for (size_t i = 0; i < effects.size(); i++)
         {
@@ -999,6 +1042,63 @@ namespace vkPost
         menuMessage(message);
     }
 
+    void RuntimeControl::hudAreaClick(Config* config)
+    {
+        if (!config->getOption<bool>("hudShow") || windowWidth == 0 || windowHeight == 0)
+            return;
+        const std::vector<std::string> effects = chainEffects(config);
+        const auto hud = std::find_if(effects.begin(), effects.end(), [&](const std::string& e) { return builtinEffectName(config, e) == "hud"; });
+        if (hud == effects.end())
+            return;
+        const bool   except = pointer.leftClicks == 0;
+        const double x = std::clamp(double(pointer.x) / windowWidth, 0.0, 1.0), y = std::clamp(double(pointer.y) / windowHeight, 0.0, 1.0);
+        auto text = [](const std::vector<PictureArea>& areas) {
+            std::ostringstream list;
+            list.imbue(std::locale::classic());
+            list << std::setprecision(4);
+            for (const auto& a : areas)
+                list << (list.tellp() > 0 ? ":" : "") << 100.0 * a.left << "," << 100.0 * a.top << "," << 100.0 * (a.right - a.left) << ","
+                     << 100.0 * (a.bottom - a.top);
+            return list.str();
+        };
+        if (!areaCorner.set || areaCorner.except != except)
+        {
+            // a click of the other button into an area takes that one away
+            const std::string        other = except ? "hudAreas" : "hudExceptAreas";
+            std::vector<PictureArea> areas = parsePictureAreas(config->getOption<std::string>(other));
+            const auto               under = std::find_if(
+                areas.begin(), areas.end(), [&](const PictureArea& a) { return x >= a.left && x <= a.right && y >= a.top && y <= a.bottom; });
+            if (!areaCorner.set && under != areas.end())
+            {
+                areas.erase(under);
+                config->setOverride(other, text(areas));
+                queueRebuild(*hud, nowNs());
+                menuMessage(tr("the area is gone"));
+                return;
+            }
+            areaCorner.set    = true;
+            areaCorner.except = except;
+            areaCorner.x      = x;
+            areaCorner.y      = y;
+            menuMessage(except ? tr("not HUD: now a right click on the opposite corner") : tr("HUD: now a left click on the opposite corner"));
+            return;
+        }
+        areaCorner.set = false;
+        const std::string        key   = except ? "hudExceptAreas" : "hudAreas";
+        std::vector<PictureArea> areas = parsePictureAreas(config->getOption<std::string>(key));
+        const PictureArea        area  = {float(std::min(x, areaCorner.x)), float(std::min(y, areaCorner.y)), float(std::max(x, areaCorner.x)),
+                                          float(std::max(y, areaCorner.y))};
+        if (area.right - area.left < 0.002f || area.bottom - area.top < 0.002f)
+        {
+            menuMessage(tr("too small for an area"));
+            return;
+        }
+        areas.push_back(area);
+        config->setOverride(key, text(areas));
+        queueRebuild(*hud, nowNs());
+        menuMessage(except ? tr("marked as not HUD") : tr("marked as HUD"));
+    }
+
     void RuntimeControl::handleMenu(Config* config, uint64_t now)
     {
         buildMenuRows(config, now);
@@ -1037,6 +1137,8 @@ namespace vkPost
                 mouseUp   = pointer.wheel > 0;
                 mouseDown = pointer.wheel < 0;
             }
+            else if (pointer.leftClicks || pointer.rightClicks)
+                hudAreaClick(config);
         }
         menuSelection = std::min(menuSelection, rows.size() - 1);
         // on the add row (the last) Enter adds the effect, everywhere else it saves; a click on it adds, a right click
@@ -1120,7 +1222,12 @@ namespace vkPost
                             name = base + std::to_string(n);
                         config->setOverride(name, candidate);
                     }
-                    effects.push_back(name);
+                    // hud is for the effects before it: a new one goes there too, corrections for the screen or the eyes don't
+                    const std::string builtin = builtinEffectName(config, name);
+                    auto              at      = effects.end();
+                    if (builtin != "colorblind" && builtin != "screenprofile" && builtin != "autohdr" && builtin != "hdrtonemap" && builtin != "hud")
+                        at = std::find_if(effects.begin(), effects.end(), [&](const std::string& e) { return builtinEffectName(config, e) == "hud"; });
+                    effects.insert(at, name);
                     setChain(config, effects, tr("added %1", {name}));
                     chainFollow = -2; // the add row stays selected: more can be added
                 }

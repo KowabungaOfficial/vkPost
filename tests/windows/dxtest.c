@@ -3,7 +3,8 @@
 // D3D11) or VKD3D-Proton (D3D12), it presents with Vulkan, so vkPost's layer applies its effects to it.
 //
 //   x86_64-w64-mingw32-gcc -O2 -o dxtest.exe dxtest.c -ld3d9 -ld3d11 -ld3d12 -ldxgi
-//   dxtest.exe --api d3d9|d3d11|d3d12 [--frames N] [--faults 1]
+//   dxtest.exe --api d3d9|d3d11|d3d12 [--frames N] [--faults 1] [--input 1] [--depth 1]
+//             [--size WxH] [--fullscreen 1] (the display mode changes to that size)
 //
 // --faults 1: another thread makes invalid memory accesses all the time and handles them, as games and their copy
 // protection do (Wine makes them Windows exceptions with the signals that vkPost's crash guard uses too); prints "faults
@@ -19,13 +20,13 @@
 #include <d3d9.h>
 #include <d3d11_1.h>
 #include <d3d12.h>
+#include <d3dcompiler.h>
 #include <dxgi1_4.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define WIDTH  320
-#define HEIGHT 240
+static int WIDTH = 320, HEIGHT = 240; // --size 640x480
 
 static const float RED[4]  = {0.8f, 0.2f, 0.2f, 1.0f};
 static const float BLUE[4] = {0.2f, 0.2f, 0.8f, 1.0f};
@@ -44,6 +45,27 @@ static const float BLUE[4] = {0.2f, 0.2f, 0.8f, 1.0f};
 
 // --input 1: prints the keys and clicks the program gets
 static int printInput;
+
+// --depth 1: draws a scene (3000 vertices) with a depth of 0.25, clears the depth to 1.0 and draws a weapon (6 vertices),
+// like many games
+static int drawDepth;
+#define SCENE_VERTICES  3000
+#define WEAPON_VERTICES 6
+
+// a vertex shader that draws nothing: behind the camera
+static ID3DBlob* compileVertexShader(void)
+{
+    static const char source[] = "float4 main(uint id : SV_VertexID) : SV_Position { return float4(0, 0, -1, 1); }";
+    HMODULE           compiler = LoadLibraryA("d3dcompiler_47.dll");
+    pD3DCompile       compile  = compiler ? (pD3DCompile) (void*) GetProcAddress(compiler, "D3DCompile") : NULL;
+    ID3DBlob*         code     = NULL;
+    if (!compile || FAILED(compile(source, sizeof(source) - 1, NULL, NULL, NULL, "main", "vs_5_0", 0, 0, &code, NULL)))
+    {
+        printf("can't compile the vertex shader\n");
+        exit(1);
+    }
+    return code;
+}
 
 static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
@@ -107,6 +129,8 @@ static void runD3D9(HWND window, int frames)
     parameters.hDeviceWindow         = window;
     parameters.Windowed              = TRUE;
     parameters.PresentationInterval  = D3DPRESENT_INTERVAL_IMMEDIATE;
+    parameters.EnableAutoDepthStencil = drawDepth;
+    parameters.AutoDepthStencilFormat = D3DFMT_D24S8;
     IDirect3DDevice9* device         = NULL;
     CHECK(IDirect3D9_CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window, D3DCREATE_HARDWARE_VERTEXPROCESSING, &parameters, &device));
     D3DADAPTER_IDENTIFIER9 adapter;
@@ -119,6 +143,23 @@ static void runD3D9(HWND window, int frames)
     {
         CHECK(IDirect3DDevice9_Clear(device, 1, &top, D3DCLEAR_TARGET, D3DCOLOR_XRGB(204, 51, 51), 1.0f, 0));
         CHECK(IDirect3DDevice9_Clear(device, 1, &bottom, D3DCLEAR_TARGET, D3DCOLOR_XRGB(51, 51, 204), 1.0f, 0));
+        if (drawDepth)
+        {
+            // outside of the window
+            static struct
+            {
+                float x, y, z, rhw;
+            } vertices[SCENE_VERTICES];
+            for (int i = 0; i < SCENE_VERTICES; i++)
+                vertices[i].x = -10.0f - (float) (i % 3), vertices[i].y = -10.0f - (float) (i % 2), vertices[i].rhw = 1.0f;
+            CHECK(IDirect3DDevice9_Clear(device, 0, NULL, D3DCLEAR_ZBUFFER, 0, 0.25f, 0));
+            CHECK(IDirect3DDevice9_BeginScene(device));
+            CHECK(IDirect3DDevice9_SetFVF(device, D3DFVF_XYZRHW));
+            CHECK(IDirect3DDevice9_DrawPrimitiveUP(device, D3DPT_TRIANGLELIST, SCENE_VERTICES / 3, vertices, sizeof(vertices[0])));
+            CHECK(IDirect3DDevice9_Clear(device, 0, NULL, D3DCLEAR_ZBUFFER, 0, 1.0f, 0));
+            CHECK(IDirect3DDevice9_DrawPrimitiveUP(device, D3DPT_TRIANGLELIST, WEAPON_VERTICES / 3, vertices, sizeof(vertices[0])));
+            CHECK(IDirect3DDevice9_EndScene(device));
+        }
         CHECK(IDirect3DDevice9_Present(device, NULL, NULL, NULL, NULL));
         frameDone(frame);
     }
@@ -148,6 +189,27 @@ static void runD3D11(HWND window, int frames)
     CHECK(D3D11CreateDeviceAndSwapChain(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, &level, 1, D3D11_SDK_VERSION, &desc, &swapchain, &device, NULL, &context));
     CHECK(ID3D11DeviceContext_QueryInterface(context, &IID_ID3D11DeviceContext1, (void**) &context1));
 
+    ID3D11DepthStencilView* depthView    = NULL;
+    ID3D11VertexShader*     vertexShader = NULL;
+    if (drawDepth)
+    {
+        D3D11_TEXTURE2D_DESC depthDesc = {0};
+        depthDesc.Width                = WIDTH;
+        depthDesc.Height               = HEIGHT;
+        depthDesc.MipLevels            = 1;
+        depthDesc.ArraySize            = 1;
+        depthDesc.Format               = DXGI_FORMAT_D24_UNORM_S8_UINT;
+        depthDesc.SampleDesc.Count     = 1;
+        depthDesc.BindFlags            = D3D11_BIND_DEPTH_STENCIL;
+        ID3D11Texture2D* depth         = NULL;
+        CHECK(ID3D11Device_CreateTexture2D(device, &depthDesc, NULL, &depth));
+        CHECK(ID3D11Device_CreateDepthStencilView(device, (ID3D11Resource*) depth, NULL, &depthView));
+        ID3D11Texture2D_Release(depth);
+        ID3DBlob* code = compileVertexShader();
+        CHECK(ID3D11Device_CreateVertexShader(device, ID3D10Blob_GetBufferPointer(code), ID3D10Blob_GetBufferSize(code), NULL, &vertexShader));
+        ID3D10Blob_Release(code);
+    }
+
     const D3D11_RECT top    = {0, 0, WIDTH, HEIGHT / 2};
     const D3D11_RECT bottom = {0, HEIGHT / 2, WIDTH, HEIGHT};
     for (int frame = 0; frame < frames && pumpMessages(); frame++)
@@ -159,6 +221,19 @@ static void runD3D11(HWND window, int frames)
         CHECK(ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource*) backBuffer, NULL, &view));
         ID3D11DeviceContext1_ClearView(context1, (ID3D11View*) view, RED, &top, 1);
         ID3D11DeviceContext1_ClearView(context1, (ID3D11View*) view, BLUE, &bottom, 1);
+        if (drawDepth)
+        {
+            const D3D11_VIEWPORT viewport = {0, 0, WIDTH, HEIGHT, 0, 1};
+            ID3D11DeviceContext_OMSetRenderTargets(context, 1, &view, depthView);
+            ID3D11DeviceContext_RSSetViewports(context, 1, &viewport);
+            ID3D11DeviceContext_VSSetShader(context, vertexShader, NULL, 0);
+            ID3D11DeviceContext_IASetPrimitiveTopology(context, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ID3D11DeviceContext_ClearDepthStencilView(context, depthView, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.25f, 0);
+            ID3D11DeviceContext_Draw(context, SCENE_VERTICES, 0);
+            // while it is bound: DXVK clears it in the middle of its render pass
+            ID3D11DeviceContext_ClearDepthStencilView(context, depthView, D3D11_CLEAR_DEPTH, 1.0f, 0);
+            ID3D11DeviceContext_Draw(context, WEAPON_VERTICES, 0);
+        }
         ID3D11RenderTargetView_Release(view);
         ID3D11Texture2D_Release(backBuffer);
         CHECK(IDXGISwapChain_Present(swapchain, 0, 0));
@@ -222,6 +297,54 @@ static void runD3D12(HWND window, int frames)
     HANDLE event      = CreateEventA(NULL, FALSE, FALSE, NULL);
     UINT64 fenceValue = 0;
 
+    ID3D12RootSignature*        rootSignature = NULL;
+    ID3D12PipelineState*        pipeline      = NULL;
+    D3D12_CPU_DESCRIPTOR_HANDLE depthHandle   = {0};
+    if (drawDepth)
+    {
+        D3D12_HEAP_PROPERTIES heapProperties = {0};
+        heapProperties.Type                  = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC depthDesc        = {0};
+        depthDesc.Dimension                  = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        depthDesc.Width                      = WIDTH;
+        depthDesc.Height                     = HEIGHT;
+        depthDesc.DepthOrArraySize           = 1;
+        depthDesc.MipLevels                  = 1;
+        depthDesc.Format                     = DXGI_FORMAT_D32_FLOAT;
+        depthDesc.SampleDesc.Count           = 1;
+        depthDesc.Flags                      = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+        ID3D12Resource* depth                = NULL;
+        CHECK(ID3D12Device_CreateCommittedResource(
+            device, &heapProperties, D3D12_HEAP_FLAG_NONE, &depthDesc, D3D12_RESOURCE_STATE_DEPTH_WRITE, NULL, &IID_ID3D12Resource, (void**) &depth));
+        heapDesc.Type                   = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+        heapDesc.NumDescriptors         = 1;
+        ID3D12DescriptorHeap* depthHeap = NULL;
+        CHECK(ID3D12Device_CreateDescriptorHeap(device, &heapDesc, &IID_ID3D12DescriptorHeap, (void**) &depthHeap));
+        depthHeap->lpVtbl->GetCPUDescriptorHandleForHeapStart(depthHeap, &depthHandle);
+        ID3D12Device_CreateDepthStencilView(device, depth, NULL, depthHandle);
+
+        D3D12_ROOT_SIGNATURE_DESC rootDesc = {0};
+        ID3DBlob*                 root     = NULL;
+        CHECK(D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &root, NULL));
+        CHECK(ID3D12Device_CreateRootSignature(
+            device, 0, ID3D10Blob_GetBufferPointer(root), ID3D10Blob_GetBufferSize(root), &IID_ID3D12RootSignature, (void**) &rootSignature));
+        ID3DBlob*                          code         = compileVertexShader();
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC pipelineDesc = {0};
+        pipelineDesc.pRootSignature                     = rootSignature;
+        pipelineDesc.VS.pShaderBytecode                 = ID3D10Blob_GetBufferPointer(code);
+        pipelineDesc.VS.BytecodeLength                  = ID3D10Blob_GetBufferSize(code);
+        pipelineDesc.SampleMask                         = ~0u;
+        pipelineDesc.RasterizerState.FillMode           = D3D12_FILL_MODE_SOLID;
+        pipelineDesc.RasterizerState.CullMode           = D3D12_CULL_MODE_NONE;
+        pipelineDesc.DepthStencilState.DepthEnable      = TRUE;
+        pipelineDesc.DepthStencilState.DepthWriteMask   = D3D12_DEPTH_WRITE_MASK_ALL;
+        pipelineDesc.DepthStencilState.DepthFunc        = D3D12_COMPARISON_FUNC_LESS;
+        pipelineDesc.PrimitiveTopologyType              = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        pipelineDesc.DSVFormat                          = DXGI_FORMAT_D32_FLOAT;
+        pipelineDesc.SampleDesc.Count                   = 1;
+        CHECK(ID3D12Device_CreateGraphicsPipelineState(device, &pipelineDesc, &IID_ID3D12PipelineState, (void**) &pipeline));
+    }
+
     const D3D12_RECT top    = {0, 0, WIDTH, HEIGHT / 2};
     const D3D12_RECT bottom = {0, HEIGHT / 2, WIDTH, HEIGHT};
     for (int frame = 0; frame < frames && pumpMessages(); frame++)
@@ -239,6 +362,21 @@ static void runD3D12(HWND window, int frames)
         D3D12_CPU_DESCRIPTOR_HANDLE handle = {start.ptr + index * increment};
         ID3D12GraphicsCommandList_ClearRenderTargetView(list, handle, RED, 1, &top);
         ID3D12GraphicsCommandList_ClearRenderTargetView(list, handle, BLUE, 1, &bottom);
+        if (drawDepth)
+        {
+            const D3D12_VIEWPORT viewport = {0, 0, WIDTH, HEIGHT, 0, 1};
+            const D3D12_RECT     all      = {0, 0, WIDTH, HEIGHT};
+            ID3D12GraphicsCommandList_OMSetRenderTargets(list, 0, NULL, FALSE, &depthHandle);
+            ID3D12GraphicsCommandList_RSSetViewports(list, 1, &viewport);
+            ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &all);
+            ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, rootSignature);
+            ID3D12GraphicsCommandList_SetPipelineState(list, pipeline);
+            ID3D12GraphicsCommandList_IASetPrimitiveTopology(list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ID3D12GraphicsCommandList_ClearDepthStencilView(list, depthHandle, D3D12_CLEAR_FLAG_DEPTH, 0.25f, 0, 0, NULL);
+            ID3D12GraphicsCommandList_DrawInstanced(list, SCENE_VERTICES, 1, 0, 0);
+            ID3D12GraphicsCommandList_ClearDepthStencilView(list, depthHandle, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, NULL);
+            ID3D12GraphicsCommandList_DrawInstanced(list, WEAPON_VERTICES, 1, 0, 0);
+        }
         barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
         barrier.Transition.StateAfter  = D3D12_RESOURCE_STATE_PRESENT;
         ID3D12GraphicsCommandList_ResourceBarrier(list, 1, &barrier);
@@ -299,6 +437,7 @@ int main(int argc, char** argv)
     const char* api    = "d3d11";
     int         frames = 300;
     int         faults = 0;
+    int         fullscreen = 0;
     for (int i = 1; i + 1 < argc; i += 2)
     {
         if (!strcmp(argv[i], "--api"))
@@ -309,8 +448,25 @@ int main(int argc, char** argv)
             faults = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--input"))
             printInput = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--depth"))
+            drawDepth = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--size"))
+            sscanf(argv[i + 1], "%dx%d", &WIDTH, &HEIGHT);
+        else if (!strcmp(argv[i], "--fullscreen"))
+            fullscreen = atoi(argv[i + 1]);
     }
 
+    if (fullscreen)
+    {
+        // like a game in fullscreen at a lower resolution than the desktop's
+        DEVMODEA mode     = {0};
+        mode.dmSize       = sizeof(mode);
+        mode.dmPelsWidth  = WIDTH;
+        mode.dmPelsHeight = HEIGHT;
+        mode.dmFields     = DM_PELSWIDTH | DM_PELSHEIGHT;
+        const LONG result = ChangeDisplaySettingsA(&mode, CDS_FULLSCREEN);
+        printf("display mode: %s\n", result == DISP_CHANGE_SUCCESSFUL ? "changed" : "not changed");
+    }
     WNDCLASSA windowClass     = {0};
     windowClass.lpfnWndProc   = windowProc;
     windowClass.hInstance     = GetModuleHandleA(NULL);

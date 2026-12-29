@@ -3,7 +3,8 @@ subdir('reshade')
 
 # the built-in effects written as ReShade FX shaders (see shader/fx/embed_fx.py)
 builtin_fx = custom_target('builtin_fx',
-    input: files('shader/fx/TAA.fx', 'shader/fx/CMAA2.fx', 'shader/fx/FrameGen.fx', 'shader/fx/TemporalUpscale.fx'),
+    input: files('shader/fx/TAA.fx', 'shader/fx/CMAA2.fx', 'shader/fx/FrameGen.fx', 'shader/fx/TemporalUpscale.fx',
+                 'shader/fx/Hud.fx'),
     output: 'builtin_fx.hpp',
     command: [find_program('python3'), files('shader/fx/embed_fx.py'), '@OUTPUT@', '@INPUT@'])
 
@@ -57,6 +58,7 @@ vkPost_src = [
     'disk_cache.cpp',
     'pipeline_cache.cpp',
     'remote_control.cpp',
+    'performance_mode.cpp',
     'run_record.cpp',
     'reshade_uniforms.cpp',
     'runtime_control.cpp',
@@ -166,6 +168,7 @@ if get_option('opengl')
         'retroarch_common.cpp',
         'disk_cache.cpp',
         'remote_control.cpp',
+        'performance_mode.cpp',
         'run_record.cpp',
         'reshade_uniforms.cpp',
         'runtime_control.cpp',

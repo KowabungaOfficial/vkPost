@@ -7,10 +7,21 @@
 - Games leave a small record of their last start in `~/.cache/vkPost/games`, for the doctor (at most 100, only on this computer)
 - The settings menu's keys and clicks don't reach the game anymore while the menu is open, on X11 and XWayland, in Vulkan and OpenGL games, native and with Proton and Wine; other keys and the desktop's shortcuts still work. The mouse has a pointer over the menu also when the game hides it. A controller that is used for the menu is vkPost's alone meanwhile. `menuBlocksGame = off` for the way it was. (Not in native Wayland windows, and not the mouse of a game that holds it itself)
 - Forms for bug reports and ideas on GitHub
+- The performance mode (`performanceTarget = 60`): below that frame rate the most expensive effects are left out, one after the other, by the GPU time they take, and come back when there's time for them. Effects for the colors (`color`, `lut`, `colorblind`, `screenprofile`, `hdrtonemap`, `autohdr`) and the ones of `performanceKeep` stay. Vulkan and OpenGL games
+- Upscaling (`upscale`) in native Wayland windows, also when they are resized, and in Proton's native Wayland mode for games in fullscreen at a lower resolution than the screen's (`renderResolution`, and `outputResolution` with more than one screen)
+- `hud`, which keeps the effects before it (sharpening, grain, CRT shaders) off the game's HUD: vkPost finds the HUD by what stays where it is while the scene moves. `hudShow = on` shows in red what it found, and with two clicks next to the settings menu an area is always HUD (`hudAreas`) or never (`hudExceptAreas`). Frame generation and `upscale = temporal` leave the HUD where it is too. Vulkan and OpenGL games, SDR and HDR
+- Depth effects in games that clear the depth buffer before they draw the weapon, the HUD or a menu (`depthBeforeClear = on`, the default): the depth is copied right before that clear. Vulkan games with render passes and dynamic rendering, Direct3D 9 to 12 with DXVK and VKD3D-Proton, and OpenGL games
+
+### Fixed
+- A ReShade shader that asks for more mip levels than a texture of a small window can have made an invalid Vulkan image (and no texture in OpenGL)
 
 ### Tests
 - `tests/run-doctor-tests.sh`, in CI
+- `hud` on moving scenes with a HUD, with one that disappears and on still pictures, in SDR, HDR10 and scRGB, alone and before frame generation and temporal upscaling
 - What a program gets with the settings menu open: native Vulkan and OpenGL programs, a Direct3D 11 program in Wine, and after a crash in vkPost
+- Upscaling in a native Wayland window with resizes, with programs that keep to their own size, and in GE-Proton's Wayland mode
+- The performance mode with a simulated game (vsync, a slow processor, loading screens) and in Vulkan and OpenGL programs
+- Programs that clear their depth in the middle of a frame, in eleven ways in Vulkan, in Direct3D 9, 11 and 12, and in OpenGL and OpenGL ES
 
 ## 1.3.1
 

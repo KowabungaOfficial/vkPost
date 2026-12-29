@@ -42,7 +42,9 @@ namespace vkPost
                                  Config*              pConfig,
                                  std::string          effectName,
                                  VkColorSpaceKHR      colorSpace,
-                                 bool                 outputCopyable)
+                                 bool                 outputCopyable,
+                                 std::vector<VkImage> originalImages,
+                                 bool                 hudAlpha)
     {
         this->colorSpace = colorSpace;
         Logger::debug("in creating ReshadeEffect");
@@ -58,7 +60,7 @@ namespace vkPost
 
         // Compile first: if the shader can't be loaded or compiled this throws before any Vulkan object exists,
         // and the effect chain replaces this effect with a pass-through instead of crashing the game.
-        createReshadeModule();
+        createReshadeModule(hudAlpha);
 
         // like ReShade, refuse to run an effect whose textures are missing (checked before any Vulkan object is created)
         checkReshadeTextureFiles(module, pConfig, effectName);
@@ -77,6 +79,13 @@ namespace vkPost
         inputImageViewsSRGB  = createImageViews(pLogicalDevice, inputOutputFormatSRGB, inputImages);
         inputImageViewsUNORM = createImageViews(pLogicalDevice, inputOutputFormatUNORM, inputImages);
         Logger::debug("created input ImageViews");
+        if (std::any_of(module.textures.begin(), module.textures.end(), [](const auto& t) { return t.semantic == originalSemantic; })
+            && !originalImages.empty() && originalImages != inputImages)
+        {
+            this->originalImages    = originalImages;
+            originalImageViewsSRGB  = createImageViews(pLogicalDevice, inputOutputFormatSRGB, originalImages);
+            originalImageViewsUNORM = createImageViews(pLogicalDevice, inputOutputFormatUNORM, originalImages);
+        }
         outputImageViewsSRGB  = createImageViews(pLogicalDevice, inputOutputFormatSRGB, outputImages);
         outputImageViewsUNORM = createImageViews(pLogicalDevice, inputOutputFormatUNORM, outputImages);
         Logger::debug("created ImageViews");
@@ -148,13 +157,17 @@ namespace vkPost
             textureViewTypes[module.textures[i].unique_name] = viewType;
             textureMipLevels[module.textures[i].unique_name] = module.textures[i].levels;
             textureExtents[module.textures[i].unique_name]   = {module.textures[i].width, module.textures[i].height, depth};
-            if (module.textures[i].semantic == "COLOR")
+            if (module.textures[i].semantic == "COLOR" || module.textures[i].semantic == originalSemantic)
             {
-                textureImageViewsUNORM[module.textures[i].unique_name] = inputImageViewsUNORM;
-                renderImageViewsUNORM[module.textures[i].unique_name]  = inputImageViewsUNORM;
+                const bool  original   = module.textures[i].semantic == originalSemantic && !this->originalImages.empty();
+                const auto& viewsUNORM = original ? originalImageViewsUNORM : inputImageViewsUNORM;
+                const auto& viewsSRGB  = original ? originalImageViewsSRGB : inputImageViewsSRGB;
 
-                textureImageViewsSRGB[module.textures[i].unique_name] = inputImageViewsSRGB;
-                renderImageViewsSRGB[module.textures[i].unique_name]  = inputImageViewsSRGB;
+                textureImageViewsUNORM[module.textures[i].unique_name] = viewsUNORM;
+                renderImageViewsUNORM[module.textures[i].unique_name]  = viewsUNORM;
+
+                textureImageViewsSRGB[module.textures[i].unique_name] = viewsSRGB;
+                renderImageViewsSRGB[module.textures[i].unique_name]  = viewsSRGB;
 
                 textureFormatsUNORM[module.textures[i].unique_name] = inputOutputFormatUNORM;
                 textureFormatsSRGB[module.textures[i].unique_name]  = inputOutputFormatSRGB;
@@ -1061,6 +1074,13 @@ namespace vkPost
         const VkPipelineStageFlags readStages     = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | (usesCompute ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : 0);
         pLogicalDevice->vkd.CmdPipelineBarrier(
             commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, readStages, 0, 0, nullptr, 0, nullptr, 1, &memoryBarrier);
+        if (!originalImages.empty())
+        {
+            // the game's picture, which the first effect read before
+            memoryBarrier.image = originalImages[imageIndex];
+            pLogicalDevice->vkd.CmdPipelineBarrier(
+                commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, readStages, 0, 0, nullptr, 0, nullptr, 1, &memoryBarrier);
+        }
         memoryBarrier.image     = outputImages[imageIndex];
         memoryBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         memoryBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1124,6 +1144,12 @@ namespace vkPost
                                                nullptr,
                                                1,
                                                &secondBarrier);
+        if (!originalImages.empty())
+        {
+            secondBarrier.image = originalImages[imageIndex];
+            pLogicalDevice->vkd.CmdPipelineBarrier(
+                commandBuffer, readStages, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &secondBarrier);
+        }
         secondBarrier.image = outputImages[imageIndex];
         pLogicalDevice->vkd.CmdPipelineBarrier(commandBuffer,
                                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -1485,6 +1511,8 @@ namespace vkPost
         // (an effect that only draws, like a full-screen color), so they leaked for such effects (from vkBasalt)
         std::set<VkImageView> imageViewSet(inputImageViewsSRGB.begin(), inputImageViewsSRGB.end());
         imageViewSet.insert(inputImageViewsUNORM.begin(), inputImageViewsUNORM.end());
+        imageViewSet.insert(originalImageViewsSRGB.begin(), originalImageViewsSRGB.end());
+        imageViewSet.insert(originalImageViewsUNORM.begin(), originalImageViewsUNORM.end());
 
         for (auto& it : textureImageViewsSRGB)
         {
@@ -1587,7 +1615,7 @@ namespace vkPost
         }
     } // namespace
 
-    void ReshadeEffect::createReshadeModule()
+    void ReshadeEffect::createReshadeModule(bool hudAlpha)
     {
         const std::string shaderFile = reshadeShaderFile(pConfig, effectName);
 
@@ -1622,6 +1650,7 @@ namespace vkPost
         target.vendor   = deviceProperties.vendorID;
         target.device   = deviceProperties.deviceID;
         target.renderer = "0x20000";
+        target.hudAlpha = hudAlpha;
 
         reshadefx::preprocessor preprocessor;
         preprocessReshadeShader(preprocessor, pConfig, effectName, target);
@@ -1652,6 +1681,7 @@ namespace vkPost
             throw std::runtime_error("failed to compile " + shaderFile + " for effect " + effectName + ": no code generated");
         }
         module                 = codegen->module();
+        limitMipLevels(module);
         const std::string code = codegen->finalize_code();
         spirvCode.resize(code.size() / sizeof(uint32_t));
         std::memcpy(spirvCode.data(), code.data(), spirvCode.size() * sizeof(uint32_t));

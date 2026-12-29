@@ -185,6 +185,12 @@ run_app colorblind-gray "effects=colorblind;colorblindType=achromatopsia;colorbl
 run_app colorblind-none "effects=colorblind;colorblindStrength=0" "$RED" "$BLUE"
 run_app taa "effects=taa" "$RED" "$BLUE"
 run_app cmaa2 "effects=cmaa2;cmaa2Quality=ultra" "$RED" "$BLUE"
+# hud: the game's own picture in the areas of the config, the effects' everywhere else (what it finds by itself is tested by
+# the effect tests: this picture stands still)
+run_app hud "effects=color:hud;colorSaturation=0" "$GRAY_TOP" "$GRAY_BOTTOM"
+run_app hud-areas "effects=color:hud:cas;colorSaturation=0;hudAreas=0,0,100,50" "$RED" "$GRAY_BOTTOM"
+run_app hud-except "effects=color:hud;colorSaturation=0;hudAreas=0,50,100,50;hudExceptAreas=0,0,100,45" "$GRAY_TOP" "$BLUE"
+run_app hud-bad-areas "effects=color:hud;colorSaturation=0;hudAreas=0,0,100" "$GRAY_TOP" "$GRAY_BOTTOM" "hudAreas: not an area"
 run_app deband-options "effects=deband;debandThreshold=4;debandIterations=4" "$RED" "$BLUE"
 run_app lut-strength "effects=lut;lutFile=$LUT_CUBE;lutStrength=0;lutDither=off" "$RED" "$BLUE"
 run_app new-chain "effects=cmaa2:taa:nis:colorblind:color;colorblindStrength=0;colorSaturation=0" "$GRAY_TOP" "$GRAY_BOTTOM"
@@ -316,6 +322,17 @@ run_app depth-egl "$DEPTH_FX" "64,64,64" "191,191,191" "" -- --api egl --depth f
 run_app depth-multisampled "$DEPTH_FX" "64,64,64" "191,191,191" "" -- --api egl --samples 4 --depth window
 run_app depth-resize "$DEPTH_FX" "64,64,64" "191,191,191" "" -- --depth fbo --resize-at 3 --frames 8
 run_app depth-fbo-bound "$DEPTH_FX" "64,64,64" "191,191,191" "" -- --depth fbo --fbo
+# a program that clears the depth after it drew the scene (depthBeforeClear), like games do for a weapon or a HUD
+for weapon in clear buffer corner query; do
+    run_app "depth-weapon-$weapon-window" "$DEPTH_FX" "64,64,64" "191,191,191" "" -- --depth window --weapon "$weapon" --frames 30
+    run_app "depth-weapon-$weapon-fbo" "$DEPTH_FX" "64,64,64" "191,191,191" "" -- --depth fbo --weapon "$weapon" --frames 30
+done
+run_app depth-weapon-egl "$DEPTH_FX" "64,64,64" "191,191,191" "the game clears its depth buffer before" -- --api egl --depth fbo --weapon clear --frames 30
+run_app depth-weapon-dlsym "$DEPTH_FX" "64,64,64" "191,191,191" "" -- --load dlsym --depth fbo --weapon clear --frames 30
+run_app depth-weapon-compat "$DEPTH_FX" "64,64,64" "191,191,191" "" -- --profile compat --depth window --weapon clear --frames 30
+run_app depth-weapon-multisampled "$DEPTH_FX" "64,64,64" "191,191,191" "" -- --api egl --samples 4 --depth window --weapon clear --frames 30
+run_app depth-weapon-resize "$DEPTH_FX" "64,64,64" "191,191,191" "" -- --depth fbo --weapon clear --frames 30 --resize-at 15
+run_app depth-weapon-off "$DEPTH_FX;depthBeforeClear=off" "255,255,255" "255,255,255" "" -- --depth fbo --weapon clear --frames 30
 run_app depth-off "effects=fx;fx=$SHADERS/Depth.fx" "0,0,0" "0,0,0" "" -- --depth fbo
 run_app smaa-depth "effects=smaa;smaaEdgeDetection=depth;depthCapture=on" "$RED" "$BLUE" "" -- --depth fbo
 run_app reshade-shader-by-name "effects=fx;fx=Add@Math.fx;reshadeIncludePath=$FX" "255,115,115" "115,115,255"
@@ -354,6 +371,7 @@ ES_RUNS=(
     "low-latency|effects=cas;maxFrameLatency=1|$RED|$BLUE|"
     "colorblind-gray|effects=colorblind;colorblindType=achromatopsia;colorblindMode=simulate|110,110,110|78,78,78|"
     "taa|effects=taa|$RED|$BLUE|"
+    "hud-areas|effects=color:hud:cas;colorSaturation=0;hudAreas=0,0,100,50|$RED|$GRAY_BOTTOM|"
     "cmaa2|effects=cmaa2|$RED|$BLUE|"
     "chain-multisampled|effects=smaa:cas:fxaa:dls:deband:color;colorSaturation=0|$GRAY_TOP|$GRAY_BOTTOM|--samples 4"
     "reshade-identity|effects=fx;fx=$FX/Identity.fx|$RED|$BLUE|"
@@ -377,6 +395,8 @@ ES_RUNS=(
     "depth-window|$DEPTH_FX|64,64,64|191,191,191|--depth window"
     "depth-framebuffer-object|$DEPTH_FX|64,64,64|191,191,191|--depth fbo"
     "depth-multisampled|$DEPTH_FX|64,64,64|191,191,191|--depth window --samples 4"
+    "depth-weapon-window|$DEPTH_FX|64,64,64|191,191,191|--depth window --weapon clear --frames 30"
+    "depth-weapon-fbo|$DEPTH_FX|64,64,64|191,191,191|--depth fbo --weapon buffer --frames 30"
     "smaa-depth|effects=smaa;smaaEdgeDetection=depth;depthCapture=on|$RED|$BLUE|--depth fbo"
 )
 for entry in "${ES_RUNS[@]}"; do

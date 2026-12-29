@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <list>
 #include <locale>
 #include <mutex>
@@ -254,14 +255,60 @@ namespace vkPost
         return nullptr;
     }
 
-    std::string frameGenerationEffectName(uint32_t k, uint32_t n)
+    void limitMipLevels(reshadefx::effect::effect_module& module)
     {
-        return frameGenerationEffect + ":" + std::to_string(k) + ":" + std::to_string(n);
+        for (auto& texture : module.textures)
+        {
+            uint32_t levels = 1;
+            for (uint32_t size = std::max({texture.width, uint32_t(texture.height), uint32_t(texture.depth)}); size > 1; size /= 2)
+                levels++;
+            texture.levels = std::min<decltype(texture.levels)>(texture.levels, levels);
+        }
     }
 
-    std::string temporalUpscaleEffectName(uint32_t inputWidth, uint32_t inputHeight, int sharpness)
+    std::string frameGenerationEffectName(uint32_t k, uint32_t n, bool hud)
     {
-        return temporalUpscaleEffect + ":" + std::to_string(inputWidth) + ":" + std::to_string(inputHeight) + ":" + std::to_string(sharpness);
+        return frameGenerationEffect + ":" + std::to_string(k) + ":" + std::to_string(n) + (hud ? ":hud" : "");
+    }
+
+    std::string temporalUpscaleEffectName(uint32_t inputWidth, uint32_t inputHeight, int sharpness, bool hud)
+    {
+        return temporalUpscaleEffect + ":" + std::to_string(inputWidth) + ":" + std::to_string(inputHeight) + ":" + std::to_string(sharpness)
+               + (hud ? ":hud" : "");
+    }
+
+    std::vector<PictureArea> parsePictureAreas(const std::string& text, std::string* errors)
+    {
+        std::vector<PictureArea> areas;
+        std::stringstream        list(text);
+        for (std::string item; std::getline(list, item, ':');)
+        {
+            item.erase(std::remove_if(item.begin(), item.end(), [](unsigned char c) { return std::isspace(c); }), item.end());
+            if (item.empty())
+                continue;
+            std::vector<double> numbers;
+            bool                valid = true;
+            std::stringstream   parts(item + ",");
+            for (std::string part; std::getline(parts, part, ',');)
+            {
+                std::istringstream number(part);
+                number.imbue(std::locale::classic());
+                double value = 0.0;
+                number >> value;
+                valid = valid && !number.fail() && number.eof() && std::isfinite(value);
+                numbers.push_back(value);
+            }
+            // at most as many as the shader looks through without costing much
+            if (!valid || numbers.size() != 4 || numbers[2] <= 0.0 || numbers[3] <= 0.0 || areas.size() >= 16)
+            {
+                if (errors)
+                    *errors += (errors->empty() ? "" : ", ") + item;
+                continue;
+            }
+            auto part = [](double percent) { return static_cast<float>(std::clamp(percent / 100.0, 0.0, 1.0)); };
+            areas.push_back({part(numbers[0]), part(numbers[1]), part(numbers[0] + numbers[2]), part(numbers[1] + numbers[3])});
+        }
+        return areas;
     }
 
     namespace
@@ -585,14 +632,36 @@ namespace vkPost
         auto definitions = parseReshadeDefinitions(config->getOption<std::string>("reshadeDefines"));
         // the internal effects' arguments, from their names
         const auto framegenArguments = internalEffectArguments(effectName, frameGenerationEffect);
-        if (framegenArguments.size() == 2)
+        if (framegenArguments.size() >= 2)
             definitions.push_back({"VKPOST_FG_PHASE", "(" + framegenArguments[0] + ".0 / " + framegenArguments[1] + ".0)"});
         const auto temporalArguments = internalEffectArguments(effectName, temporalUpscaleEffect);
-        if (temporalArguments.size() == 3)
+        if (framegenArguments.size() == 3 || temporalArguments.size() == 4)
+            definitions.push_back({"VKPOST_HUD_MASK", "1"});
+        if (temporalArguments.size() >= 3)
         {
             definitions.push_back({"VKPOST_INPUT_WIDTH", temporalArguments[0]});
             definitions.push_back({"VKPOST_INPUT_HEIGHT", temporalArguments[1]});
             definitions.push_back({"VKPOST_SHARPNESS", temporalArguments[2]});
+        }
+        if (source.embedded && builtinEffectName(config, effectName) == "hud")
+        {
+            definitions.push_back({"VKPOST_HUD_ALPHA", target.hudAlpha ? "1" : "0"});
+            for (const auto& [option, macro] : {std::pair("hudAreas", "VKPOST_HUD_AREA"), std::pair("hudExceptAreas", "VKPOST_HUD_EXCEPT")})
+            {
+                std::string errors;
+                const auto  areas = parsePictureAreas(config->getOption<std::string>(option), &errors);
+                if (!errors.empty())
+                    Logger::warn(std::string(option) + ": not an area (x,y,width,height in percent, at most 16 of them): " + errors);
+                if (areas.empty())
+                    continue;
+                std::ostringstream list;
+                list.imbue(std::locale::classic());
+                list << std::fixed << std::setprecision(5);
+                for (const auto& area : areas)
+                    list << (list.tellp() > 0 ? ", " : "") << "float4(" << area.left << ", " << area.top << ", " << area.right << ", " << area.bottom << ")";
+                definitions.push_back({std::string(macro) + "S", list.str()});
+                definitions.push_back({std::string(macro) + "_COUNT", std::to_string(areas.size())});
+            }
         }
         if (source.preset)
         {

@@ -14,6 +14,19 @@
 //   order       the command buffer that leaves it read-only is recorded before the one that renders it, submitted after
 //   resize      the window and the depth images change size on frame 30 (vkPost reads the old one when it is destroyed)
 //   memreq      the memory size comes from vkGetDeviceImageMemoryRequirements before the images are created
+// The game clears the scene's depth to 1.0 after it drew the scene (3000 vertices) and draws a weapon (6 vertices); the
+// effects must get the scene's (depthBeforeClear):
+//   cleared-renderpass   with a render pass that clears
+//   cleared-stencil      the same with a depth and stencil format
+//   cleared-dynamic      with a barrier from UNDEFINED and dynamic rendering that clears
+//   cleared-attachments  with vkCmdClearAttachments, in the middle of a dynamic rendering
+//   cleared-image        with vkCmdClearDepthStencilImage
+//   cleared-secondary    the draws are in secondary command buffers
+//   cleared-two          the weapon is in a command buffer of its own
+//   cleared-resize       like cleared-renderpass, the window and the depth images change size on frame 30
+//   cleared-query        like cleared-attachments, in a query that can't be interrupted: the effects get the weapon's
+//   cleared-corner       only a corner is cleared: that's the scene's depth still, nothing to copy
+//   cleared-never        draws like that, but no second clear: nothing to copy
 // With a third argument, the program writes it to VKPOST_CONFIG_FILE on frame 10 (depthCapture turned on while running).
 
 #include <vulkan/vulkan.h>
@@ -61,9 +74,14 @@ namespace
     PFN_vkQueueSubmit2                     pQueueSubmit2                     = nullptr;
     PFN_vkGetDeviceImageMemoryRequirements pGetDeviceImageMemoryRequirements = nullptr;
 
+    bool cleared()
+    {
+        return variant.rfind("cleared-", 0) == 0;
+    }
     bool dynamic()
     {
-        return variant == "dynamic";
+        return variant == "dynamic" || variant == "cleared-dynamic" || variant == "cleared-attachments" || variant == "cleared-query"
+               || variant == "cleared-corner";
     }
     bool readOnly()
     {
@@ -198,7 +216,7 @@ namespace
         CHECK(vkCreateCommandPool(device, &poolInfo, nullptr, &pool));
 
         depthFormat = VK_FORMAT_D32_SFLOAT;
-        if (variant == "stencil")
+        if (variant == "stencil" || variant == "cleared-stencil")
         {
             for (VkFormat format : {VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT})
             {
@@ -316,7 +334,8 @@ namespace
         info.samples           = VK_SAMPLE_COUNT_1_BIT;
         info.tiling            = VK_IMAGE_TILING_OPTIMAL;
         // read by the game itself too in the variants that leave it read-only
-        info.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | (readOnly() ? VK_IMAGE_USAGE_SAMPLED_BIT : 0);
+        info.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | (readOnly() ? VK_IMAGE_USAGE_SAMPLED_BIT : 0)
+                     | (variant == "cleared-image" ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0);
         return info;
     }
 
@@ -462,6 +481,212 @@ namespace
         depth.layout = to;
     }
 
+    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+    VkPipeline       pipeline       = VK_NULL_HANDLE; // draws nothing, for the draws that count
+    VkQueryPool      queryPool      = VK_NULL_HANDLE;
+    VkCommandBuffer  drawBuffers[2] = {};             // secondary ones, of the scene and the weapon
+
+    void createPipeline()
+    {
+        // gl_Position = vec4(0.0, 0.0, -1.0, 1.0)
+        static const uint32_t code[] = {
+        0x07230203, 0x00010000, 0x0008000b, 0x00000016, 0x00000000, 0x00020011, 0x00000001, 0x0006000b, 0x00000001, 0x4c534c47,
+        0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001, 0x0006000f, 0x00000000, 0x00000004, 0x6e69616d,
+        0x00000000, 0x0000000d, 0x00030047, 0x0000000b, 0x00000002, 0x00050048, 0x0000000b, 0x00000000, 0x0000000b, 0x00000000,
+        0x00050048, 0x0000000b, 0x00000001, 0x0000000b, 0x00000001, 0x00050048, 0x0000000b, 0x00000002, 0x0000000b, 0x00000003,
+        0x00050048, 0x0000000b, 0x00000003, 0x0000000b, 0x00000004, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002,
+        0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040015, 0x00000008, 0x00000020,
+        0x00000000, 0x0004002b, 0x00000008, 0x00000009, 0x00000001, 0x0004001c, 0x0000000a, 0x00000006, 0x00000009, 0x0006001e,
+        0x0000000b, 0x00000007, 0x00000006, 0x0000000a, 0x0000000a, 0x00040020, 0x0000000c, 0x00000003, 0x0000000b, 0x0004003b,
+        0x0000000c, 0x0000000d, 0x00000003, 0x00040015, 0x0000000e, 0x00000020, 0x00000001, 0x0004002b, 0x0000000e, 0x0000000f,
+        0x00000000, 0x0004002b, 0x00000006, 0x00000010, 0x00000000, 0x0004002b, 0x00000006, 0x00000011, 0xbf800000, 0x0004002b,
+        0x00000006, 0x00000012, 0x3f800000, 0x0007002c, 0x00000007, 0x00000013, 0x00000010, 0x00000010, 0x00000011, 0x00000012,
+        0x00040020, 0x00000014, 0x00000003, 0x00000007, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200f8,
+        0x00000005, 0x00050041, 0x00000014, 0x00000015, 0x0000000d, 0x0000000f, 0x0003003e, 0x00000015, 0x00000013, 0x000100fd,
+        0x00010038,
+        };
+        VkShaderModuleCreateInfo moduleInfo = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        moduleInfo.codeSize                 = sizeof(code);
+        moduleInfo.pCode                    = code;
+        VkShaderModule module;
+        CHECK(vkCreateShaderModule(device, &moduleInfo, nullptr, &module));
+        VkPipelineLayoutCreateInfo layoutInfo = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        CHECK(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &pipelineLayout));
+
+        VkPipelineShaderStageCreateInfo stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        stage.stage                           = VK_SHADER_STAGE_VERTEX_BIT;
+        stage.module                          = module;
+        stage.pName                           = "main";
+        VkPipelineVertexInputStateCreateInfo   vertexInput = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo assembly    = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        assembly.topology                                  = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkViewport                        view     = {0, 0, 16, 16, 0, 1};
+        VkRect2D                          scissor  = {{0, 0}, {16, 16}};
+        VkPipelineViewportStateCreateInfo viewport = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        viewport.viewportCount                     = 1;
+        viewport.pViewports                        = &view;
+        viewport.scissorCount                      = 1;
+        viewport.pScissors                         = &scissor;
+        VkPipelineRasterizationStateCreateInfo raster = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        raster.lineWidth                              = 1.0f;
+        VkPipelineMultisampleStateCreateInfo multisample = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        multisample.rasterizationSamples                 = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineDepthStencilStateCreateInfo depth      = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        VkPipelineRenderingCreateInfo         rendering  = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+        rendering.depthAttachmentFormat                  = depthFormat;
+        VkGraphicsPipelineCreateInfo info                = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        info.pNext                                       = dynamic() ? &rendering : nullptr;
+        info.stageCount                                  = 1;
+        info.pStages                                     = &stage;
+        info.pVertexInputState                           = &vertexInput;
+        info.pInputAssemblyState                         = &assembly;
+        info.pViewportState                              = &viewport;
+        info.pRasterizationState                         = &raster;
+        info.pMultisampleState                           = &multisample;
+        info.pDepthStencilState                          = &depth;
+        info.layout                                      = pipelineLayout;
+        info.renderPass                                  = clearPass;
+        CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline));
+        vkDestroyShaderModule(device, module, nullptr);
+
+        VkQueryPoolCreateInfo queries = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        queries.queryType             = VK_QUERY_TYPE_OCCLUSION;
+        queries.queryCount            = 1;
+        CHECK(vkCreateQueryPool(device, &queries, nullptr, &queryPool));
+        VkCommandBufferAllocateInfo allocate = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        allocate.commandPool                 = pool;
+        allocate.level                       = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+        allocate.commandBufferCount          = 2;
+        CHECK(vkAllocateCommandBuffers(device, &allocate, drawBuffers));
+    }
+
+    // vertices in triangles, some of them as instances and with vkCmdDraw's sibling, in pieces like a game's
+    void draw(VkCommandBuffer cb, uint32_t vertices)
+    {
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        for (uint32_t i = 0; i < vertices / 6; i++)
+            vkCmdDraw(cb, 3, 2, 0, 0);
+    }
+
+    void beginDepthPass(VkCommandBuffer cb, DepthImage& depth, bool clears, float value, bool secondary = false)
+    {
+        VkClearValue clear       = {};
+        clear.depthStencil.depth = value;
+        if (dynamic())
+        {
+            VkRenderingAttachmentInfo attachment = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+            attachment.imageView                 = depth.view;
+            attachment.imageLayout               = attachmentLayout();
+            attachment.loadOp                    = clears ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+            attachment.storeOp                   = VK_ATTACHMENT_STORE_OP_STORE;
+            attachment.clearValue                = clear;
+            VkRenderingInfo rendering            = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+            rendering.renderArea.extent          = depth.size;
+            rendering.layerCount                 = 1;
+            rendering.pDepthAttachment           = &attachment;
+            pCmdBeginRendering(cb, &rendering);
+            return;
+        }
+        VkRenderPassBeginInfo begin = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        begin.renderPass            = clears ? clearPass : loadPass;
+        begin.framebuffer           = depth.framebuffer;
+        begin.renderArea.extent     = depth.size;
+        begin.clearValueCount       = 1;
+        begin.pClearValues          = &clear;
+        vkCmdBeginRenderPass(cb, &begin, secondary ? VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS : VK_SUBPASS_CONTENTS_INLINE);
+    }
+    void endDepthPass(VkCommandBuffer cb)
+    {
+        if (dynamic())
+            pCmdEndRendering(cb);
+        else
+            vkCmdEndRenderPass(cb);
+    }
+
+    // the variants that clear the scene's depth: a shadow map, the scene, and the weapon with cleared depth, which can go
+    // into a command buffer of its own
+    void recordCleared(VkCommandBuffer cb, VkCommandBuffer weapon)
+    {
+        DepthImage& shadow = depthImages[2];
+        DepthImage& scene  = depthImages[1];
+        const bool  secondaries = variant == "cleared-secondary";
+        if (variant == "cleared-query")
+            vkCmdResetQueryPool(cb, queryPool, 0, 1);
+        if (secondaries)
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                VkCommandBufferInheritanceInfo inheritance = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};
+                inheritance.renderPass                     = clearPass;
+                VkCommandBufferBeginInfo begin             = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+                begin.flags            = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT | VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
+                begin.pInheritanceInfo = &inheritance;
+                CHECK(vkBeginCommandBuffer(drawBuffers[i], &begin));
+                draw(drawBuffers[i], i == 0 ? 3000 : 6);
+                CHECK(vkEndCommandBuffer(drawBuffers[i]));
+            }
+        }
+        // more vertices than the scene, in an image that isn't the window's
+        if (dynamic())
+            barrier(cb, shadow, VK_IMAGE_LAYOUT_UNDEFINED, attachmentLayout());
+        beginDepthPass(cb, shadow, true, 0.5f);
+        draw(cb, 6000);
+        endDepthPass(cb);
+
+        if (dynamic())
+            barrier(cb, scene, VK_IMAGE_LAYOUT_UNDEFINED, attachmentLayout());
+        const bool query = variant == "cleared-query";
+        beginDepthPass(cb, scene, true, scene.clear, secondaries);
+        if (query)
+            vkCmdBeginQuery(cb, queryPool, 0, 0);
+        if (secondaries)
+            vkCmdExecuteCommands(cb, 1, &drawBuffers[0]);
+        else
+            draw(cb, 3000);
+
+        if (variant == "cleared-attachments" || query || variant == "cleared-corner")
+        {
+            VkClearAttachment clear             = {};
+            clear.aspectMask                    = VK_IMAGE_ASPECT_DEPTH_BIT;
+            clear.clearValue.depthStencil.depth = 1.0f;
+            VkClearRect rect                    = {};
+            rect.rect.extent                    = variant == "cleared-corner" ? VkExtent2D{32, 32} : scene.size;
+            rect.layerCount                     = 1;
+            vkCmdClearAttachments(cb, 1, &clear, 1, &rect);
+            draw(cb, 6);
+            if (query)
+                vkCmdEndQuery(cb, queryPool, 0);
+            endDepthPass(cb);
+        }
+        else
+        {
+            endDepthPass(cb);
+            scene.layout = attachmentLayout();
+            if (variant == "cleared-image")
+            {
+                barrier(weapon, scene, attachmentLayout(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                VkClearDepthStencilValue value = {1.0f, 0};
+                VkImageSubresourceRange  range = {depthAspects(), 0, 1, 0, 1};
+                vkCmdClearDepthStencilImage(weapon, scene.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &value, 1, &range);
+                barrier(weapon, scene, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, attachmentLayout());
+                beginDepthPass(weapon, scene, false, 0.0f);
+            }
+            else
+            {
+                if (dynamic())
+                    barrier(weapon, scene, VK_IMAGE_LAYOUT_UNDEFINED, attachmentLayout());
+                beginDepthPass(weapon, scene, variant != "cleared-never", 1.0f, secondaries);
+            }
+            if (secondaries)
+                vkCmdExecuteCommands(weapon, 1, &drawBuffers[1]);
+            else
+                draw(weapon, 6);
+            endDepthPass(weapon);
+        }
+        scene.layout  = attachmentLayout();
+        shadow.layout = attachmentLayout();
+    }
+
     // the render passes of a frame: each clears its depth image in the first one and loads it in the others
     void recordPasses(VkCommandBuffer cb)
     {
@@ -539,6 +764,8 @@ namespace
         createSwapchain();
         createRenderPasses();
         createDepthImages();
+        if (cleared())
+            createPipeline();
 
         VkCommandBuffer             cbs[3];
         VkCommandBufferAllocateInfo allocate = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
@@ -570,7 +797,7 @@ namespace
                 }
                 std::ofstream(path) << laterConfig << "\n";
             }
-            if (frame == 30 && variant == "resize")
+            if (frame == 30 && (variant == "resize" || variant == "cleared-resize"))
             {
                 // a new window size: new depth images, the old ones (one is read by vkPost) are destroyed
                 CHECK(vkQueueWaitIdle(queue));
@@ -601,6 +828,22 @@ namespace
                 CHECK(vkEndCommandBuffer(cbs[0]));
                 scene.layout = readLayout();
                 submit       = {cbs[0], cbs[1]};
+            }
+            else if (cleared())
+            {
+                const bool two = variant == "cleared-two";
+                CHECK(vkBeginCommandBuffer(cbs[0], &begin));
+                if (two)
+                    CHECK(vkBeginCommandBuffer(cbs[1], &begin));
+                recordCleared(cbs[0], two ? cbs[1] : cbs[0]);
+                recordColor(cbs[0], swapchainImages[index]);
+                CHECK(vkEndCommandBuffer(cbs[0]));
+                submit = {cbs[0]};
+                if (two)
+                {
+                    CHECK(vkEndCommandBuffer(cbs[1]));
+                    submit.push_back(cbs[1]);
+                }
             }
             else
             {
@@ -676,6 +919,9 @@ namespace
 
         CHECK(vkDeviceWaitIdle(device));
         destroyDepthImages();
+        vkDestroyPipeline(device, pipeline, nullptr);
+        vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
+        vkDestroyQueryPool(device, queryPool, nullptr);
         vkDestroyRenderPass(device, clearPass, nullptr);
         vkDestroyRenderPass(device, loadPass, nullptr);
         vkDestroyFence(device, fence, nullptr);
@@ -698,7 +944,9 @@ int main(int argc, char** argv)
         return 2;
     }
     variant                = argv[1];
-    const char* variants[] = {"renderpass", "readonly", "dynamic", "stencil", "imageless", "secondary", "order", "resize", "memreq"};
+    const char* variants[] = {"renderpass", "readonly", "dynamic", "stencil", "imageless", "secondary", "order", "resize", "memreq",
+                              "cleared-renderpass", "cleared-stencil", "cleared-dynamic", "cleared-attachments", "cleared-image", "cleared-secondary",
+                              "cleared-two", "cleared-resize", "cleared-query", "cleared-corner", "cleared-never"};
     if (std::none_of(std::begin(variants), std::end(variants), [](const char* v) { return variant == v; }))
     {
         std::fprintf(stderr, "unknown variant %s\n", argv[1]);

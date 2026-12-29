@@ -33,6 +33,7 @@ namespace vkPost::gl
     {
         Functions   functions;
         GLuint      depthTexture = 0; // the frame's depth buffer (depthCapture), top down like the images; 0 for none
+        Image       original;             // the frame before the effects, while one of them asks for it (usesOriginal)
         bool        es           = false; // an OpenGL ES 3.2 context
         bool        srgbControl  = true;  // GL_FRAMEBUFFER_SRGB can be switched (always on desktop, GL_EXT_sRGB_write_control on ES)
         bool        norm16       = true;  // 16-bit normalized textures (always on desktop, GL_EXT_texture_norm16 on ES)
@@ -99,6 +100,9 @@ namespace vkPost::gl
 
         // the texture units the effect binds, whose bindings the runtime restores (it restores 16 anyway)
         virtual int textureUnits() const { return 0; }
+
+        // whether it reads the frame as the game made it, before the effects (Device::original)
+        virtual bool usesOriginal() const { return false; }
     };
 
     // sRGB encoding of writes into sRGB images: switched on desktop OpenGL, always on in OpenGL ES (and kept on there)
