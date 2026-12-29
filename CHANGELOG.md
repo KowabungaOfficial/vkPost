@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### New
+- `vkpost doctor [GAME]` checks the installation (64 and 32-bit, the Vulkan layer, the OpenGL library, second installations, versions that don't match), the Vulkan loader and driver, the config's effects and their files, and the games: whether vkPost was loaded into one, when, with which effects, driver and errors, its last crash, and its Steam launch options. It says what to do about each problem. `vkpost doctor --report` makes the text for a bug report, without the user name
+- Games leave a small record of their last start in `~/.cache/vkPost/games`, for the doctor (at most 100, only on this computer)
+- The settings menu's keys and clicks don't reach the game anymore while the menu is open, on X11 and XWayland, in Vulkan and OpenGL games, native and with Proton and Wine; other keys and the desktop's shortcuts still work. The mouse has a pointer over the menu also when the game hides it. A controller that is used for the menu is vkPost's alone meanwhile. `menuBlocksGame = off` for the way it was. (Not in native Wayland windows, and not the mouse of a game that holds it itself)
+- Forms for bug reports and ideas on GitHub
+
+### Tests
+- `tests/run-doctor-tests.sh`, in CI
+- What a program gets with the settings menu open: native Vulkan and OpenGL programs, a Direct3D 11 program in Wine, and after a crash in vkPost
+
 ## 1.3.1
 
 ### New

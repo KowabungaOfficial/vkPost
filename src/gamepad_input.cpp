@@ -1,6 +1,7 @@
 #include "gamepad_input.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <cstring>
@@ -89,6 +90,9 @@ namespace vkPost
             return -1;
         }
 
+        // the controllers that are only for vkPost now, for dropExclusive()
+        std::atomic<int> exclusiveFds[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+
         bool testBit(const unsigned long* bits, int bit)
         {
             const int perLong = int(sizeof(unsigned long) * 8);
@@ -140,8 +144,59 @@ namespace vkPost
         }
     }
 
+    void GamepadState::dropExclusive()
+    {
+        for (auto& slot : exclusiveFds)
+        {
+            const int fd = slot.exchange(-1);
+            if (fd >= 0)
+                ioctl(fd, EVIOCGRAB, nullptr);
+        }
+    }
+
+    void GamepadState::updateExclusive(Device& device)
+    {
+        if (device.fd < 0 || device.exclusive == wantExclusive || !device.held.empty())
+            return;
+        if (wantExclusive)
+        {
+            for (int axis : {ABS_X, ABS_Y, ABS_RX, ABS_RY})
+            {
+                input_absinfo info = {};
+                if (ioctl(device.fd, EVIOCGABS(axis), &info) >= 0 && info.maximum > info.minimum
+                    && std::abs(2 * int64_t(info.value) - info.maximum - info.minimum) * 4 > int64_t(info.maximum) - info.minimum)
+                    return; // the stick is a quarter of the way out or more
+            }
+            for (auto& slot : exclusiveFds)
+            {
+                int none = -1;
+                if (!slot.compare_exchange_strong(none, device.fd))
+                    continue;
+                device.exclusive = ioctl(device.fd, EVIOCGRAB, 1) >= 0;
+                if (!device.exclusive)
+                    slot.store(-1); // another program has it for itself
+                return;
+            }
+            return;
+        }
+        for (auto& slot : exclusiveFds)
+        {
+            int fd = device.fd;
+            if (slot.compare_exchange_strong(fd, -1))
+                ioctl(device.fd, EVIOCGRAB, nullptr);
+        }
+        device.exclusive = false;
+    }
+
     void GamepadState::close(Device& device)
     {
+        for (auto& slot : exclusiveFds)
+        {
+            int fd = device.fd;
+            if (device.fd >= 0)
+                slot.compare_exchange_strong(fd, -1);
+        }
+        device.exclusive = false;
         if (device.fd >= 0)
             ::close(device.fd);
         device.fd = -1;
@@ -283,6 +338,7 @@ namespace vkPost
                 for (size_t e = 0; e < size_t(got) / sizeof(input_event); e++)
                     processEvent(int(i), events[e]);
             }
+            updateExclusive(device);
         }
         // devices that are gone are forgotten, so that they are found again when plugged in
         devices.erase(std::remove_if(devices.begin(), devices.end(), [](const Device& d) { return d.fd < 0 && d.path != "test"; }), devices.end());

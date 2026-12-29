@@ -257,5 +257,39 @@ if [ -x "$BUILD_DIR/tests/vkpost-gl-test-app" ] && [ -f "$BUILD_DIR/src/libvkpos
     check opengl "$problems"
 fi
 
+echo "== a crash while the settings menu is open"
+# its keys and clicks were vkPost's: after the crash the game gets them again
+if [ -f "$BUILD_DIR/src/vkpost" ] && command -v xdotool >/dev/null && command -v xev >/dev/null; then
+    problems=""
+    VKPOST_CONFIG="effects=cas;fpsLimit=60;$PLAIN" VKPOST_TEST_FAULT=crash VKPOST_TEST_FAULT_AT=1 VKPOST_TEST_FAULT_WHEN="$WORK/now" \
+        timeout 60 "${CUBE[@]}" >"$WORK/menu.log" 2>&1 &
+    pid=$!
+    sleep 3
+    window="$(xwininfo -root -children 2>/dev/null | awk '$1 ~ /^0x/ { print $1; exit }')"
+    xdotool windowfocus "$window" mousemove 100 100
+    sh "$BUILD_DIR/src/vkpost" menu on >/dev/null 2>&1 || problems+="menu on failed; "
+    sleep 0.5
+    xev -id "$window" >"$WORK/menu-events.log" 2>&1 &
+    xev=$!
+    sleep 0.5
+    xdotool key Down click 1
+    sleep 0.5
+    grep -q '^KeyPress\|^ButtonPress' "$WORK/menu-events.log" && problems+="the game got the menu's keys or clicks; "
+    touch "$WORK/now"
+    sh "$BUILD_DIR/src/vkpost" set casSharpness=0.9 >/dev/null 2>&1
+    sleep 1
+    grep -aq 'the game goes on without effects' "$WORK/menu.log" || problems+="it didn't crash; "
+    xdotool key Down click 1
+    sleep 0.5
+    grep -q '^KeyPress' "$WORK/menu-events.log" || problems+="after the crash the game gets no keys; "
+    grep -q '^ButtonPress' "$WORK/menu-events.log" || problems+="after the crash the game gets no clicks; "
+    kill -0 "$pid" 2>/dev/null || problems+="the program ended; "
+    kill "$xev" "$pid" 2>/dev/null
+    wait "$xev" "$pid" 2>/dev/null
+    check menu "$problems"
+else
+    echo "SKIP  menu (needs the vkpost launcher, xdotool and xev)"
+fi
+
 echo "$PASSED passed, $FAILED failed"
 [ "$FAILED" = 0 ]

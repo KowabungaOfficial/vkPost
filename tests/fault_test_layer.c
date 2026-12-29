@@ -7,14 +7,16 @@
 //
 // for call VKPOST_TEST_FAULT_AT (from 1) to VKPOST_TEST_FAULT_TO (the same if not set), counting every function of the list
 // below or only VKPOST_TEST_FAULT_CALL=vkCreateImage. (The game's own calls that go through vkPost's hooks can't be told
-// apart: the tests turn the depth hooks off, and vkGetSwapchainImagesKHR only counts when it is named.) It prints the number of calls at the end. Only for the tests: enable
-// with VK_INSTANCE_LAYERS.
+// apart: the tests turn the depth hooks off, and vkGetSwapchainImagesKHR only counts when it is named.) With
+// VKPOST_TEST_FAULT_WHEN=<file> only the calls from when that file exists count. It prints the number of calls at the end.
+// Only for the tests: enable with VK_INSTANCE_LAYERS.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <vulkan/vk_layer.h>
 #include <vulkan/vulkan.h>
@@ -38,6 +40,9 @@ static int fault(const char* name, void* caller)
     Dl_info     info;
     const char* only = getenv("VKPOST_TEST_FAULT_CALL");
     if ((only && strcmp(only, name)) || !dladdr(caller, &info) || !info.dli_fname || !strstr(info.dli_fname, "libvkpost.so"))
+        return 0;
+    const char* when = getenv("VKPOST_TEST_FAULT_WHEN");
+    if (when && access(when, F_OK))
         return 0;
     const unsigned long call = __atomic_add_fetch(&calls, 1, __ATOMIC_RELAXED);
     const unsigned long from = number("VKPOST_TEST_FAULT_AT", 0);

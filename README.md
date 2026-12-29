@@ -74,6 +74,7 @@ vkPost is a continuation of where vkBasalt left off.
 | Screenshots | | **PNG with the effects**, optionally also without, from a key (also HDR and 10-bit swapchains) |
 | Feedback in game | None, check the terminal | **On-screen messages**: on/off, presets, reloads, screenshots and effects that failed to load |
 | Excluding games when enabled globally | | `bypassApps = steamwebhelper:obs` or `bypass = on` per game |
+| When a game has no effects | Search the terminal's output | **[`vkpost doctor`](#check-your-setup)** checks the installation, the driver, the config and the game, and says what to do |
 | When something fails or crashes in it | | **The game goes on**: vkPost turns itself off and writes a crash log, see [Crashes](#crashes) |
 | ReShade compiler | ReShade 4.x | **ReShade 6.9.1** (latest), tested in CI with SweetFX, prod80, qUINT, FXShaders, AstrayFX, iMMERSE, Lilium's HDR shaders and CRT-Royale, and fuzzed |
 | ReShade compute shaders, 1D and 3D textures | No | **Yes**, in Vulkan and OpenGL games |
@@ -296,6 +297,17 @@ Per Game Basis
 2. Go to `ADVANCED` tab and scroll down to `Environment Variables`
 3. Add `ENABLE_VKPOST` to `Variable Name` and `1` to `Value`
 
+### Check Your Setup
+
+```sh
+vkpost doctor                  # the installation, the driver, the config and the last games
+vkpost doctor "Hades"          # why this game has no effects
+```
+
+`vkpost doctor` says what is wrong and what to do about it: vkPost or its 32-bit version missing for the Vulkan loader or for OpenGL games, two installations or two versions, a missing Vulkan driver (also the 32-bit one), effects in the config whose files are gone, variables that turn vkPost off. For a game, by the name of its program or a part of its name on Steam, it says whether vkPost was ever loaded into it, when, with which version, driver and effects, what failed, and what to change in its Steam launch options. Games leave that record in `~/.cache/vkPost/games` when they start (a small text file per game, nothing leaves your computer).
+
+`vkpost doctor --report` prints the same with the versions of your system, the config and the last crash log as text for a [bug report](https://github.com/KowabungaOfficial/vkPost/issues/new/choose), without your user name.
+
 ### OpenGL Games
 OpenGL games (native Linux games, Minecraft, emulators, older games through Wine without DXVK) work with the `vkpost` launcher, with the same config, effects, ReShade shaders, keys, presets, on-screen messages, screenshots and before/after view as Vulkan games. The launcher loads vkPost's OpenGL library into the game, which draws the effects right before each frame is shown, in the game's own OpenGL context, leaving the game's OpenGL state as it was. It needs OpenGL 4.3, which every current Mesa and NVIDIA driver has, or OpenGL ES 3.2 for OpenGL ES games, and works with GLX and EGL, X11 and native Wayland, and games that load OpenGL themselves like SDL games do.
 
@@ -425,7 +437,9 @@ Saving keeps the rest of the file as it is: comments, the order, other options. 
 
 A RetroArch preset's parameters are saved as `<effect>.<PARAMETER>`, e.g. `crt.CRT_GAMMA = 2.4`. A ReShade shader's settings are saved as `<effect>.<uniform>`, e.g. `Vibrance.Vibrance = 0.3` for `effects = Vibrance`. That's for this shader only, and it wins over a ReShade preset's value and over `Vibrance = ...` without the effect's name (vkBasalt's way, which still works and sets every shader's uniform of that name).
 
-The game gets the keys and clicks too, since a Vulkan layer can't take them away from it: the arrow keys may move you in the game while the menu is open. Pausing the game helps. On Wayland the keys work while the game's window has focus.
+**The game doesn't get the menu's keys and clicks** while the menu is open, on X11 and XWayland (all Proton and Wine games by default): the arrow keys, `Enter` and the others the menu uses go to vkPost only, and so does the mouse over the game's window, which has a pointer there even if the game hides it. Every other key still reaches the game, and so do the desktop's shortcuts. The controller is vkPost's too as long as the menu is open, if it's [used for the menu](#controller-buttons). `menuBlocksGame = off` lets the game have all of it as well.
+
+Two things can't be taken away. A game that holds the mouse itself (the camera of a first-person game) still gets its movements and clicks: open the game's own pause menu first. And in native Wayland windows (`PROTON_ENABLE_WAYLAND=1`, some native games) only the compositor decides who gets the keys, so the game sees them too. The keys work there while the game's window has focus.
 
 ### Before/After View, Screenshots And Messages
 
@@ -460,7 +474,7 @@ menuButton = Back+LB         # the settings menu
 screenshotButton = Back+X
 ```
 
-`toggleButton`, `menuButton`, `screenshotButton`, `splitButton`, `presetButton`, `reloadButton` and `timingsButton`; all are off unless set. The names are those of an Xbox controller: `A`, `B`, `X`, `Y`, `LB`, `RB`, `LT`, `RT`, `Back`, `Start`, `Guide`, `LS` and `RS` (the sticks pressed), `DpadUp`, `DpadDown`, `DpadLeft`, `DpadRight`; PlayStation names work too (`Cross`, `Circle`, `Square`, `Triangle`, `L1`, `R1`, `L2`, `R2`, `Select`, `Options`, `PS`). While the settings menu is open, the D-pad selects and changes settings, `LB` and `RB` jump between effects, `Y` sets a setting back to its default and `Start` saves. The game gets the buttons too, so pick a combination the game doesn't use (Steam's `Guide` button opens Steam's overlay).
+`toggleButton`, `menuButton`, `screenshotButton`, `splitButton`, `presetButton`, `reloadButton` and `timingsButton`; all are off unless set. The names are those of an Xbox controller: `A`, `B`, `X`, `Y`, `LB`, `RB`, `LT`, `RT`, `Back`, `Start`, `Guide`, `LS` and `RS` (the sticks pressed), `DpadUp`, `DpadDown`, `DpadLeft`, `DpadRight`; PlayStation names work too (`Cross`, `Circle`, `Square`, `Triangle`, `L1`, `R1`, `L2`, `R2`, `Select`, `Options`, `PS`). While the settings menu is open, the D-pad selects and changes settings, `LB` and `RB` jump between effects, `Y` sets a setting back to its default and `Start` saves, and the game doesn't get the controller (from when all buttons are up and the sticks in the middle, until that is so again after the menu closed). The combination that opens the menu, and the other ones, reach the game too, so pick ones the game doesn't use (Steam's `Guide` button opens Steam's overlay).
 
 vkPost reads the controllers' input devices (`/dev/input/event*`), which the user at the computer can read on most distributions; a controller can be plugged in while the game runs. With Steam Input the buttons work as they are on the controller. On the Steam Deck, the [Decky plugin](decky/README.md) and Steam's own button bindings (to the `vkpost` command) are alternatives.
 
@@ -760,6 +774,7 @@ vkpost set casSharpness=0.8    # changes settings while the game runs (several: 
 vkpost unset casSharpness      # back to the config's value (vkpost reset: all of them)
 vkpost save                    # writes the changed settings into the config file
 vkpost menu                    # the settings menu on/off
+vkpost doctor                  # checks the installation and the games, see Check Your Setup
 vkpost desktop on              # desktopEffects on the whole desktop (off, status), see Desktop Effects
 ```
 
@@ -862,15 +877,17 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bo
 
 `tests/run-desktop-tests.sh builddir` checks `vkpost desktop`: the shaders it writes for Hyprland, KDE Plasma, GNOME and picom compile, the desktops' tools are called as they expect (with stand-ins), and with picom installed, on X11, that the screen really changes and changes back.
 
-`tests/run-dx-tests.sh builddir` runs small Direct3D 9, 11 and 12 programs (`tests/windows/dxtest.c`, built with MinGW) under Wine with DXVK and VKD3D-Proton, the way Proton runs Windows games, and checks what their window shows without vkPost, with the layer, with the `vkpost` launcher, in a screenshot and with the toggle key (set `DXVK_DIR` and `VKD3D_DIR` to unpacked releases, `WINE` to the Wine binary).
+`tests/run-dx-tests.sh builddir` runs small Direct3D 9, 11 and 12 programs (`tests/windows/dxtest.c`, built with MinGW) under Wine with DXVK and VKD3D-Proton, the way Proton runs Windows games, and checks what their window shows without vkPost, with the layer, with the `vkpost` launcher, in a screenshot and with the toggle key, and that the program doesn't get the settings menu's keys and clicks (set `DXVK_DIR` and `VKD3D_DIR` to unpacked releases, `WINE` to the Wine binary).
 
 `tests/run-proton-wayland-tests.sh builddir [builddir32]` runs the same programs in GE-Proton's native Wayland mode (`PROTON_ENABLE_WAYLAND=1`) under a headless sway, 64 and 32-bit: what the screen shows without vkPost and with it, adaptive frame generation with the screen's refresh rate, a screenshot in the clipboard, and crashes in vkPost while another thread of the program has Windows exceptions all the time (set `PROTON_DIR` to an unpacked GE-Proton release).
 
-`tests/run-crash-tests.sh builddir [every]` checks that games survive what goes wrong in vkPost (build with `-Dtests=true`): a test layer below vkPost (`tests/fault_test_layer.c`) lets its Vulkan calls fail, one at a time and all from there on, and crashes in them; the program has to go on without effects, and there has to be a crash log. Also while the program runs, and in OpenGL. With `1` every single call is tried.
+`tests/run-crash-tests.sh builddir [every]` checks that games survive what goes wrong in vkPost (build with `-Dtests=true`): a test layer below vkPost (`tests/fault_test_layer.c`) lets its Vulkan calls fail, one at a time and all from there on, and crashes in them; the program has to go on without effects, and there has to be a crash log. Also while the program runs, with the settings menu open, and in OpenGL. With `1` every single call is tried.
+
+`tests/run-doctor-tests.sh builddir` runs `vkpost doctor` in a home folder of its own, in every shell there is (sh, dash, bash, busybox): installations that are fine and broken ones, games that ran, failed, crashed or never had vkPost, a Steam library with launch options, and what a report has in it and what not.
 
 `tests/run-steam-runtime-tests.sh <SteamLinuxRuntime_sniper> builddir` runs programs in Steam's container runtime (Steam Linux Runtime 3.0 'sniper', which native Steam games and Proton use) the way `vkpost %command%` does in Steam, and checks that the OpenGL library and the Vulkan layer work inside the container (needs vkPost installed with the prefix `/usr`, and the runtime from `repo.steampowered.com`). CI also builds the Arch packages from every commit and installs them with `packaging/test-packages.sh`, like the Fedora, openSUSE, Debian and Ubuntu packages.
 
-`tests/run-runtime-tests.sh builddir` runs vkcube with vkPost under the Vulkan validation layer (with synchronization validation) for every effect, broken configs, live reload, the toggle key, window resizes, presets, the before/after view, screenshots (and what they contain), on-screen messages, hold to toggle, per-game configs, bypass, the frame limiter's timing and Auto HDR (with `tests/hdr_test_layer.c`, a layer that gives an X server of 10 bits an HDR10 surface, so the PQ signal on the screen can be measured in nits). It works on a real GPU or with Mesa's software renderer lavapipe, and starts Xvfb if there is no display. Set `RESHADE_SHADERS=/path/to/reshade-shaders:/path/to/SweetFX` to also test every ReShade shader in those folders; shaders listed in `tests/reshade-expected-skips.txt` must be skipped with a clean error, every other shader must run without validation errors. If sway, wtype, grim and vkcube-wayland are installed it also tests the toggle key in a native Wayland window. CI runs all of it on every push, also with the sanitizers, fuzzes the parsers, with pinned versions of the reshade-shaders, SweetFX, prod80, qUINT, FXShaders and AstrayFX collections, builds the Flatpak extension and tests it inside a Flatpak sandbox, and builds the Fedora and Debian packages and installs them on several distributions.
+`tests/run-runtime-tests.sh builddir` runs vkcube with vkPost under the Vulkan validation layer (with synchronization validation) for every effect, broken configs, live reload, the toggle key, window resizes, presets, the before/after view, screenshots (and what they contain), on-screen messages, the settings menu with the keys and the mouse and what the game gets of them, hold to toggle, per-game configs, bypass, the frame limiter's timing and Auto HDR (with `tests/hdr_test_layer.c`, a layer that gives an X server of 10 bits an HDR10 surface, so the PQ signal on the screen can be measured in nits). It works on a real GPU or with Mesa's software renderer lavapipe, and starts Xvfb if there is no display. Set `RESHADE_SHADERS=/path/to/reshade-shaders:/path/to/SweetFX` to also test every ReShade shader in those folders; shaders listed in `tests/reshade-expected-skips.txt` must be skipped with a clean error, every other shader must run without validation errors. If sway, wtype, grim and vkcube-wayland are installed it also tests the toggle key in a native Wayland window. CI runs all of it on every push, also with the sanitizers, fuzzes the parsers, with pinned versions of the reshade-shaders, SweetFX, prod80, qUINT, FXShaders and AstrayFX collections, builds the Flatpak extension and tests it inside a Flatpak sandbox, and builds the Fedora and Debian packages and installs them on several distributions.
 
 #### Crashes
 
@@ -909,6 +926,8 @@ Yes, start them with the `vkpost` launcher like any other game, see [OpenGL Game
 Only the Vulkan loader reads it, to load the Vulkan layer, and OpenGL has no layers. vkPost gets into an OpenGL game by being loaded with the game (`LD_PRELOAD`), which is what the `vkpost` launcher does. Making `ENABLE_VKPOST=1` alone work would mean loading vkPost into every program on the computer (`/etc/ld.so.preload`), just to check the variable, so vkPost doesn't do that. `vkpost %command%` is the one thing to remember instead: it sets `ENABLE_VKPOST=1` for Vulkan games and loads the OpenGL version for OpenGL games.
 #### Does it work in web browsers?
 Yes, in Firefox and in Chrome and the browsers built on it, see [Web Browsers](#web-browsers).
+#### A game has no effects, what now?
+Run `vkpost doctor "the game's name"`, see [Check Your Setup](#check-your-setup).
 #### Does it work on Wayland?
 Yes. Effects and key bindings work in native Wayland games and in XWayland games.
 #### Is there a GUI?

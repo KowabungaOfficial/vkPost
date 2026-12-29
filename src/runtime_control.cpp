@@ -210,6 +210,7 @@ namespace vkPost
         // controllers are read only when a button is set for something
         gamepad.enable(toggleKey.pad.valid() || reloadKey.pad.valid() || presetKey.pad.valid() || timingsKey.pad.valid()
                        || screenshotKey.pad.valid() || splitKey.pad.valid() || menuKey.pad.valid());
+        menuBlocksGame = config->getOption<bool>("menuBlocksGame", true);
         shiftLeft  = parseKeyBinding("Shift_L");
         shiftRight = parseKeyBinding("Shift_R");
         const bool configured = config->getOption<bool>("showTimings", false);
@@ -442,6 +443,7 @@ namespace vkPost
 #endif
             pointer       = state;
             pointerPolled = pointerPolled || polled;
+            holdInput();
             handleMenu(config, frameNow);
         }
         else if (pointerPolled)
@@ -452,6 +454,9 @@ namespace vkPost
             x11::stopPointer();
 #endif
         }
+
+        if (!menuOpen)
+            releaseInput();
 
         // commands from outside, and what this process shows for them
         if (remoteEnabled)
@@ -820,6 +825,49 @@ namespace vkPost
         windowId     = x11Window;
         windowWidth  = width;
         windowHeight = height;
+    }
+
+    void RuntimeControl::holdInput()
+    {
+        if (!menuBlocksGame)
+        {
+            releaseInput();
+            return;
+        }
+        inputHeld = true;
+        gamepad.exclusive(true);
+#if VKPOST_XCB
+#if VKPOST_WAYLAND
+        // a native Wayland window's keys and clicks can't be taken away: only its compositor could
+        if (hasWaylandDisplay())
+            return;
+#endif
+        std::vector<uint32_t> keys;
+        for (const KeyAction* action : {&menuKey, &menuUp, &menuDown, &menuLeft, &menuRight, &menuPageUp, &menuPageDown, &menuDefault, &menuSave})
+            for (uint32_t keySym : action->binding.keySyms)
+                if (keySym < 0xffe1 || keySym > 0xffee) // not Shift, Control, Alt and Super themselves
+                    keys.push_back(keySym);
+        x11::holdInput(windowId, windowWidth, windowHeight, keys);
+#endif
+    }
+
+    void RuntimeControl::releaseInput()
+    {
+        if (!inputHeld)
+            return;
+        inputHeld = false;
+        gamepad.exclusive(false);
+#if VKPOST_XCB
+        x11::releaseInput();
+#endif
+    }
+
+    void RuntimeControl::dropInput()
+    {
+        GamepadState::dropExclusive();
+#if VKPOST_XCB
+        x11::dropInput();
+#endif
     }
 
     void RuntimeControl::menuMessage(const std::string& text)

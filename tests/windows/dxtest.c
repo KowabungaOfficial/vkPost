@@ -42,8 +42,24 @@ static const float BLUE[4] = {0.2f, 0.2f, 0.8f, 1.0f};
         }                                                                                                              \
     } while (0)
 
+// --input 1: prints the keys and clicks the program gets
+static int printInput;
+
 static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
+    if (printInput)
+    {
+        switch (message)
+        {
+            case WM_KEYDOWN: printf("input: key %02x down\n", (unsigned) wParam); break;
+            case WM_KEYUP: printf("input: key %02x up\n", (unsigned) wParam); break;
+            case WM_LBUTTONDOWN: printf("input: click\n"); break;
+            case WM_MOUSEWHEEL: printf("input: wheel\n"); break;
+            case WM_KILLFOCUS: printf("input: lost the focus\n"); break;
+            default: break;
+        }
+        fflush(stdout);
+    }
     if (message == WM_CLOSE)
     {
         PostQuitMessage(0);
@@ -291,6 +307,8 @@ int main(int argc, char** argv)
             frames = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--faults"))
             faults = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--input"))
+            printInput = atoi(argv[i + 1]);
     }
 
     WNDCLASSA windowClass     = {0};

@@ -24,6 +24,16 @@ namespace vkPost
         // stops counting clicks (the menu was closed): the next pollPointer() starts again with none
         void stopPointer();
 
+        // While the menu is open: its keys (X11 key symbols) and the mouse over window (as for pollPointer()) don't reach
+        // the game, and the mouse has a pointer there even if the game hides it. Called every frame, it follows the
+        // keyboard focus. What it can't take away: the mouse from a game that holds it itself (the camera of a
+        // first-person game), raw events (XInput 2), and keys the window manager has for itself.
+        void holdInput(uint32_t window, uint32_t width, uint32_t height, const std::vector<uint32_t>& keySyms);
+        // the game gets them again
+        void releaseInput();
+        // The same after a crash: no locks, no memory. The connection can't be used after it.
+        void dropInput();
+
         // the name of the monitor (RandR, e.g. "DP-1") the middle of the window is on, "" if unknown
         std::string monitorOf(uint32_t window);
 
