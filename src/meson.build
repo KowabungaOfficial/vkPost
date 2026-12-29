@@ -22,6 +22,7 @@ vkPost_src = [
     'effect_fxaa.cpp',
     'effect_grain.cpp',
     'effect_lut.cpp',
+    'icc_profile.cpp',
     'effect_rcas.cpp',
     'effect_vignette.cpp',
     'effect_autohdr.cpp',
@@ -60,7 +61,9 @@ vkPost_src = [
     'frame_limiter.cpp',
     'sampler.cpp',
     'screenshot.cpp',
+    'avif_writer.cpp',
     'settings.cpp',
+    'translations.cpp',
     'shader.cpp',
     'stb_image.c',
     'stb_image_resize.c',
@@ -81,10 +84,18 @@ else
     stb_deps = [declare_dependency(include_directories: include_directories('stb'))]
 endif
 
+# vkPost's own X11 connection for the mouse in the menu, monitor names and the clipboard: libxcb's header only, the
+# library is loaded at run time (see x11_client.cpp)
+xcb_args = []
+if cpp.has_header('xcb/xcb.h')
+    vkPost_src += 'x11_client.cpp'
+    xcb_args += '-DVKPOST_XCB=1'
+endif
+
 wayland_client_dep = dependency('wayland-client', required: get_option('wayland'))
 xkbcommon_dep      = dependency('xkbcommon', required: get_option('wayland'))
 wayland_deps       = []
-vkPost_cpp_args    = []
+vkPost_cpp_args    = xcb_args
 if wayland_client_dep.found() and xkbcommon_dep.found()
     vkPost_src += 'keyboard_input_wayland.cpp'
     # only the headers: both libraries are loaded at run time (see keyboard_input_wayland.cpp)
@@ -141,6 +152,7 @@ if get_option('opengl')
         'app_info.cpp',
         'config.cpp',
         'effect_params.cpp',
+        'icc_profile.cpp',
         'keyboard_input.cpp',
     'gamepad_input.cpp',
         'logger.cpp',
@@ -155,7 +167,9 @@ if get_option('opengl')
         'runtime_control.cpp',
         'frame_limiter.cpp',
         'screenshot.cpp',
+        'avif_writer.cpp',
         'settings.cpp',
+        'translations.cpp',
         'stb_image.c',
         'stb_image_resize.c',
         'stb_image_write.c',
@@ -163,6 +177,9 @@ if get_option('opengl')
     ]
     if wayland_client_dep.found() and xkbcommon_dep.found()
         gl_common_src += 'keyboard_input_wayland.cpp'
+    endif
+    if xcb_args.length() > 0
+        gl_common_src += 'x11_client.cpp'
     endif
 
     gl_src = [
@@ -219,6 +236,8 @@ if get_option('opengl')
     gl_launcher_conf = configuration_data()
     gl_launcher_conf.set('gl_library', gl_library)
     gl_launcher_conf.set('sysconfdir', get_option('prefix') / get_option('sysconfdir'))
+    gl_launcher_conf.set('datadir', get_option('prefix') / get_option('datadir'))
+    gl_launcher_conf.set('version', meson.project_version())
     configure_file(input: 'vkpost.in',
         output: 'vkpost',
         configuration: gl_launcher_conf,

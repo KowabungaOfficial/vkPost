@@ -9,6 +9,8 @@
 #include <sstream>
 
 #include "config.hpp"
+#include "effect_params.hpp"
+#include "translations.hpp"
 
 namespace vkPost
 {
@@ -105,6 +107,9 @@ namespace vkPost
                 {generalSettingsGroup, "frameGeneration", T::Bool, 0, 0, 1, 1, {}},
                 {generalSettingsGroup, "bfi", T::Bool, 0, 0, 1, 1, {}},
                 {generalSettingsGroup, "crtBeam", T::Bool, 0, 0, 1, 1, {}},
+                {generalSettingsGroup, "hdrCalibration", T::Choice, 0, 0, 2, 1, {"off", "peak", "paperwhite"}},
+                {generalSettingsGroup, "hdrScreenPeak", T::Float, 1000.0, 100.0, 10000.0, 10.0, {}},
+                {generalSettingsGroup, "hdrScreenPaperWhite", T::Float, 200.0, 80.0, 500.0, 5.0, {}},
             };
             return options;
         }
@@ -328,6 +333,12 @@ namespace vkPost
             setting.choices      = option.choices;
             setting.choiceByName = true;
             setting.defaults     = {option.value};
+            // the HDR effects' brightness is the screen's, from the HDR calibration, unless they have their own
+            const std::string key = option.key;
+            if (key == "hdrPeakBrightness" || key == "autoHdrPeakBrightness")
+                setting.defaults = {double(screenPeakBrightness(config))};
+            else if (key == "autoHdrPaperWhite")
+                setting.defaults = {double(screenPaperWhite(config))};
             setting.values       = setting.defaults;
             if (config->hasOption(option.key) && !setting.parse(config->getOption<std::string>(option.key)))
             {
@@ -385,17 +396,24 @@ namespace vkPost
     }
 
     std::string settingsMenuText(const std::vector<Setting>& settings, size_t selected, const std::string& title,
-                                 const std::vector<std::string>& changed, const std::string& status)
+                                 const std::vector<std::string>& changed, const std::string& status, std::vector<int>* lineRows)
     {
         struct Line
         {
             std::string text;
             bool        selectable;
+            int         row = -1;
+        };
+        std::vector<int> rowsOfLines;
+        auto             addLines = [&](const std::string& added, int row) {
+            for (char c : added)
+                if (c == '\n')
+                    rowsOfLines.push_back(row);
         };
         std::vector<Line> lines;
         size_t            labelWidth = 8;
         for (const auto& s : settings)
-            labelWidth = std::max(labelWidth, s.label.size() + (s.components > 1 ? 4 : 0));
+            labelWidth = std::max(labelWidth, textLength(s.label) + (s.components > 1 ? 4 : 0));
         labelWidth = std::min<size_t>(labelWidth, 34);
 
         std::string effect;
@@ -416,22 +434,23 @@ namespace vkPost
                 std::string label = withoutMarkup(s.label);
                 if (s.components > 1)
                     label += c < 4 && s.components <= 4 ? std::string(" ") + "xyzw"[c] : " " + std::to_string(c + 1);
-                if (label.size() > labelWidth)
-                    label = label.substr(0, labelWidth - 3) + "...";
-                label.resize(labelWidth, ' ');
+                label = fitText(label, labelWidth);
                 if (row == selected)
                     selectedLine = lines.size();
                 // the selected line on a red strip, with the README's arrow; a changed setting's * in red
                 const std::string value = withoutMarkup(s.shownValue(c)) + (isChanged ? std::string(" ") + TextRed + "*" : "");
                 lines.push_back({row == selected ? std::string(1, TextSelected) + TextArrow + " " + label + "  " + value : "  " + label + "  " + value,
-                                 true});
+                                 true,
+                                 int(row)});
             }
         }
 
         std::string text = std::string(1, TextTitle) + withoutMarkup(title);
+        rowsOfLines.push_back(-1);
         if (settings.empty())
         {
-            text += "\nThe effects in use have no settings";
+            text += "\n" + tr("The effects in use have no settings");
+            rowsOfLines.push_back(-1);
         }
         else
         {
@@ -442,11 +461,20 @@ namespace vkPost
                 first = std::min(selectedLine > window / 2 ? selectedLine - window / 2 : 0, lines.size() - window);
             const size_t last = std::min(lines.size(), first + window);
             if (first > 0)
+            {
                 text += std::string("\n") + TextMuted + "  ...";
+                rowsOfLines.push_back(-1);
+            }
             for (size_t i = first; i < last; i++)
+            {
                 text += "\n" + lines[i].text;
+                rowsOfLines.push_back(lines[i].row);
+            }
             if (last < lines.size())
+            {
                 text += std::string("\n") + TextMuted + "  ...";
+                rowsOfLines.push_back(-1);
+            }
         }
         if (!selectedTooltip.empty())
         {
@@ -457,7 +485,7 @@ namespace vkPost
             std::stringstream words(selectedTooltip);
             while (words >> word && count < 2)
             {
-                if (!line.empty() && line.size() + 1 + word.size() > 60)
+                if (!line.empty() && textLength(line) + 1 + textLength(word) > 60)
                 {
                     tip += std::string("\n") + TextMuted + "  " + line;
                     line.clear();
@@ -469,12 +497,26 @@ namespace vkPost
             if (count < 2 && !line.empty())
                 tip += std::string("\n") + TextMuted + "  " + line;
             text += "\n" + tip;
+            addLines("\n" + tip, -1);
         }
         // the keys in gray: what's there to read is the settings
-        text += std::string("\n\n") + TextMuted + "Up/Down: select   Left/Right: change (Shift: x10)\n" + TextMuted
-                + "PgUp/PgDn: effect   Backspace: default\n" + TextMuted + "Enter: save to the config   menu key: close";
+        text += std::string("\n\n") + TextMuted + tr("Up/Down: select   Left/Right: change (Shift: x10)") + "\n" + TextMuted
+                + tr("PgUp/PgDn: effect   Backspace: default") + "\n" + TextMuted + tr("Mouse: click selects, again +, right click -") + "\n"
+                + TextMuted + tr("Enter (or click here): save   menu key: close");
+        rowsOfLines.insert(rowsOfLines.end(), {-1, -1, -1, -1, menuSaveLine});
         if (!status.empty())
-            text += "\n" + withoutMarkup(status);
+        {
+            // a line each
+            std::stringstream statusLines(status);
+            std::string       line;
+            while (std::getline(statusLines, line))
+            {
+                text += "\n" + withoutMarkup(line);
+                rowsOfLines.push_back(-1);
+            }
+        }
+        if (lineRows)
+            *lineRows = std::move(rowsOfLines);
         return text;
     }
 } // namespace vkPost

@@ -12,6 +12,10 @@ on:
         description: Publish this release to the AUR again, e.g. v0.6.2 (the Arch job builds and publishes it; leave empty for a normal CI run)
         required: false
         default: ''
+      aur_pkgrel:
+        description: The pkgrel for publishing a release to the AUR again, e.g. 2 when its package has to change (with aur_tag)
+        required: false
+        default: '1'
 
 permissions:
   contents: read
@@ -31,6 +35,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libstb-dev clang \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
             xvfb xdotool x11-utils x11-apps imagemagick locales sway wtype grim python3-numpy python3-pil \
+            xclip wl-clipboard libavif16 libxcb-randr0 libxcb-xinput0 \
             libgl-dev libegl-dev libsdl2-dev libgl1-mesa-dri libegl-mesa0 mesa-utils picom
           # the unit tests check that number parsing ignores a comma decimal separator locale
           sudo locale-gen de_DE.UTF-8
@@ -159,6 +164,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libstb-dev \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
             xvfb xdotool x11-utils x11-apps imagemagick locales sway wtype grim python3-numpy python3-pil \
+            xclip wl-clipboard libavif16 libxcb-randr0 libxcb-xinput0 \
             libgl-dev libegl-dev libsdl2-dev libgl1-mesa-dri libegl-mesa0 mesa-utils
           sudo locale-gen de_DE.UTF-8
 
@@ -247,6 +253,7 @@ jobs:
             libwayland-dev libxkbcommon-dev clang libclang-rt-dev \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
             xvfb xdotool x11-utils x11-apps imagemagick locales sway wtype grim python3-numpy python3-pil \
+            xclip wl-clipboard libavif16 libxcb-randr0 libxcb-xinput0 \
             libgl-dev libegl-dev libsdl2-dev libgl1-mesa-dri libegl-mesa0 mesa-utils
           sudo locale-gen de_DE.UTF-8
 
@@ -329,8 +336,10 @@ jobs:
         env:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
-          clang++ -g -O1 -std=c++20 -fsanitize=fuzzer,address,undefined -Isrc -Ibuild/src tests/fuzz/fuzz_text.cpp \
-            src/pixels.cpp src/settings.cpp src/config.cpp src/logger.cpp src/app_info.cpp -o fuzz_text
+          clang -g -O1 -fsanitize=address,undefined -Isrc/stb -c src/stb_image.c -o stb_image.o
+          clang++ -g -O1 -std=c++20 -fsanitize=fuzzer,address,undefined -Isrc -Isrc/stb -Ibuild/src tests/fuzz/fuzz_text.cpp \
+            src/pixels.cpp src/settings.cpp src/config.cpp src/logger.cpp src/app_info.cpp src/effect_params.cpp \
+            src/translations.cpp src/lut_cube.cpp stb_image.o -o fuzz_text
           mkdir -p corpus-text
           cp config/vkPost.conf corpus-text/
           printf '\001\040\001Hi\001Title\nx' >corpus-text/markup
@@ -730,6 +739,7 @@ jobs:
           done
           packaging/check-glibc.sh 2.35 "$DIR"/lib/*.so "$DIR"/lib32/*.so
           cp config/vkPost.conf install.sh README.md LICENSE build64/src/vkpost "$DIR/"
+          cp -r presets "$DIR/"
           # install.sh downloads it by this name, and GOverlay's vkPost install looks for "vkpost-*-linux.tar.gz"
           ARCHIVE="vkPost-${VERSION#v}-SteamDeck-Linux.tar.gz"
           tar -czf "$ARCHIVE" "$DIR"
@@ -779,6 +789,7 @@ jobs:
           done
           packaging/check-glibc.sh 2.35 "$DIR"/lib/*.so
           cp config/vkPost.conf install.sh README.md LICENSE build64/src/vkpost "$DIR/"
+          cp -r presets "$DIR/"
           # install.sh downloads it by this name on ARM64
           ARCHIVE="vkPost-${VERSION#v}-Linux-ARM64.tar.gz"
           tar -czf "$ARCHIVE" "$DIR"
@@ -892,6 +903,7 @@ jobs:
       contents: write
     env:
       TAG: ${{ github.event.release.tag_name || inputs.aur_tag }}
+      PKGREL: ${{ inputs.aur_pkgrel || '1' }}
       GH_TOKEN: ${{ github.token }}
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
     steps:
@@ -912,9 +924,12 @@ jobs:
         run: |
           VERSION="${TAG#v}"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          case "$PKGREL" in [1-9]|[1-9][0-9]) ;; *) echo "::error::aur_pkgrel is a number, not $PKGREL"; exit 1 ;; esac
           for dir in AUR AUR/32bit; do
-            sed -i "s/^pkgver=.*/pkgver=$VERSION/; s/^pkgrel=.*/pkgrel=1/" "$dir/PKGBUILD"
+            sed -i "s/^pkgver=.*/pkgver=$VERSION/; s/^pkgrel=.*/pkgrel=$PKGREL/" "$dir/PKGBUILD"
           done
+          # releases up to 1.2.0 depend on gcc-libs, which Arch split into libgcc, libstdc++ and others (December 2026)
+          sed -i "s/'gcc-libs'/'libgcc' 'libstdc++'/" AUR/PKGBUILD
           chown -R builder: AUR
           # no -debug packages in the release, they are big and nobody installs them from there
           sed -i -E 's/^(OPTIONS=\(.*[( ])debug([ )])/\1!debug\2/' /etc/makepkg.conf

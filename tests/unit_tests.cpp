@@ -21,6 +21,9 @@
 #include "reshade/effect_codegen.hpp"
 #include "reshade/effect_parser.hpp"
 #include "reshade/effect_preprocessor.hpp"
+#include "avif_writer.hpp"
+#include "translations.hpp"
+#include "icc_profile.hpp"
 #include "screenshot.hpp"
 
 #include <chrono>
@@ -1194,7 +1197,8 @@ namespace
         CHECK(results.size() == 2);
         CHECK(fs::exists(sandbox.dir / "queued/a.png"));
         CHECK(!fs::exists(sandbox.dir / "queued/b.png"));
-        CHECK(results.size() == 2 && results[0].rfind("screenshot saved: a.png", 0) == 0 && results[1].rfind("screenshot failed", 0) == 0);
+        CHECK(results.size() == 2 && results[0].message.rfind("screenshot saved: a.png", 0) == 0 && !results[0].error
+              && results[1].message.rfind("screenshot failed", 0) == 0 && results[1].error);
         CHECK(ScreenshotWriter::takeResults().empty());
     }
 } // namespace
@@ -1243,15 +1247,40 @@ namespace
                                   maxFrameAverageLight));
         CHECK(std::fabs(maxContentLight - 203.0f) < 3.0f);
 
-        // the writer: an SDR PNG and an HDR PNG next to it
-        Sandbox           sandbox;
-        const std::string path = (sandbox.dir / "shots/hdr.png").string();
-        ScreenshotWriter::queue(frame, 3, 1, VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT, path, true);
+        // the writer: an SDR PNG and an HDR PNG next to it (screenshotHdrFormat = png)
+        Sandbox                   sandbox;
+        const std::string         path = (sandbox.dir / "shots/hdr.png").string();
+        ScreenshotWriter::Options hdrPng;
+        hdrPng.hdrFile = true;
+        hdrPng.hdrAvif = false;
+        ScreenshotWriter::queue(frame, 3, 1, VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT, path, hdrPng);
         ScreenshotWriter::queue(frame, 3, 1, VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT,
-                                (sandbox.dir / "shots/sdr-only.png").string(), false);
+                                (sandbox.dir / "shots/sdr-only.png").string());
+        // and as AVIF (the default), where libavif can encode; PNG where it can't
+        ScreenshotWriter::Options hdrAvif;
+        hdrAvif.hdrFile = true;
+        // a picture of some size, as an encoder may need
+        std::vector<uint8_t> big;
+        for (int i = 0; i < 64 * 64; i++)
+            big.insert(big.end(), frame.begin() + (i % 3) * 4, frame.begin() + (i % 3) * 4 + 4);
+        ScreenshotWriter::queue(big, 64, 64, VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT,
+                                (sandbox.dir / "shots/avif.png").string(), hdrAvif);
         ScreenshotWriter::flush();
         const auto results = ScreenshotWriter::takeResults();
-        CHECK(results.size() == 2 && results[0].find("hdr.png and hdr_hdr.png") != std::string::npos);
+        CHECK(results.size() == 3 && results[0].message.find("hdr.png + hdr_hdr.png") != std::string::npos && !results[0].error);
+        std::string noAvif;
+        if (avifAvailable(&noAvif))
+        {
+            CHECK(results.size() == 3 && results[2].message.find("avif_hdr.avif") != std::string::npos && !results[2].error);
+            const std::string avif = readFile(sandbox.dir / "shots/avif_hdr.avif");
+            // an ISO BMFF file of the AVIF brand
+            CHECK(avif.size() > 32 && avif.compare(4, 8, "ftypavif") == 0);
+        }
+        else
+        {
+            std::printf("no AVIF screenshots to check (%s)\n", noAvif.c_str());
+            CHECK(results.size() == 3 && results[2].message.find("avif_hdr.png") != std::string::npos && !results[2].error);
+        }
         CHECK(fs::exists(sandbox.dir / "shots/hdr_hdr.png") && !fs::exists(sandbox.dir / "shots/sdr-only_hdr.png"));
         const std::string bytes = readFile(sandbox.dir / "shots/hdr_hdr.png");
         const size_t      cicp  = bytes.find("cICP");
@@ -2257,6 +2286,355 @@ namespace
               && parseColorblindType("achromatopsia") == 3 && parseColorblindType("purple") == -1);
         CHECK(builtinEffectName(&config, "Colorblind") == "colorblind");
     }
+
+    // the HDR calibration: its pattern, the options it sets and that it is never in the config file
+    void testHdrCalibration()
+    {
+        auto pq = [](float nits) {
+            const float m1 = 0.1593017578125f, m2 = 78.84375f, c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
+            const float y  = std::pow(nits / 10000.0f, m1);
+            return std::pow((c1 + c2 * y) / (1.0f + c3 * y), m2) * 1023.0f;
+        };
+        // the peak pattern: the square at the nits, the grid of smaller ones at the brightest signal
+        const uint32_t size  = 21; // cells of 3 pixels
+        auto           at    = [&](const std::vector<uint8_t>& p, uint32_t x, uint32_t y) {
+            uint32_t v;
+            std::memcpy(&v, &p[(size_t(y) * size + x) * 4], 4);
+            return int(v & 1023); // red, PQ
+        };
+        const auto peak = calibrationPattern(1, 600.0f, size, VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT);
+        CHECK(peak.size() == size_t(size) * size * 4);
+        if (peak.size() == size_t(size) * size * 4)
+        {
+            CHECK(std::abs(at(peak, 0, 0) - int(std::lround(pq(600.0f)))) <= 1);
+            CHECK(at(peak, 3, 3) == 1023 && at(peak, 9, 15) == 1023 && at(peak, 6, 6) != 1023);
+        }
+        // paper white: the page and the gray bars
+        const auto paper = calibrationPattern(2, 200.0f, size, VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT);
+        CHECK(paper.size() == size_t(size) * size * 4 && std::abs(at(paper, 0, 0) - int(std::lround(pq(200.0f)))) <= 1 && at(paper, 10, 3) < at(paper, 0, 0));
+        // scRGB: nits / 80; SDR: nothing to show
+        const auto scrgb = calibrationPattern(1, 400.0f, 7, VK_FORMAT_R16G16B16A16_SFLOAT, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT);
+        CHECK(scrgb.size() == 7 * 7 * 8);
+        CHECK(calibrationPattern(1, 400.0f, 7, VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR).empty());
+
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf", "effects = hdrtonemap:autohdr\nhdrScreenPeak = 600\nhdrScreenPaperWhite = 150\nhdrCalibration = peak\n");
+        Config config;
+        // the screen's brightness is what the HDR effects use, unless they have their own
+        CHECK(screenPeakBrightness(&config) == 600.0f && autoHdrPeak(&config) == 600.0f && autoHdrPaperWhite(&config) == 150.0f);
+        Setting tonemapPeak;
+        CHECK(findBuiltinSetting(&config, "hdrPeakBrightness", tonemapPeak) && tonemapPeak.defaults[0] == 600.0 && tonemapPeak.values[0] == 600.0);
+        config.setOverride("autoHdrPeakBrightness", "800");
+        CHECK(autoHdrPeak(&config) == 800.0f);
+        config.removeOverride("autoHdrPeakBrightness");
+        RuntimeControl control;
+        control.remoteEnabled = false;
+        control.start(&config, {});
+        control.applyGeneralOptions(&config);
+        CHECK(control.hdrCalibration == 0); // the config file can't start a game on the pattern
+        bool reload = false, preset = false;
+        control.runCommand("set hdrCalibration=paperwhite hdrScreenPaperWhite=180", reload, preset, &config);
+        CHECK(control.hdrCalibration == 2 && control.hdrScreenPaperWhite == 180.0f);
+        control.runCommand("menu on", reload, preset, &config);
+        control.update(&config);
+        CHECK(plainText(control.menuDisplay).find("HDR calibration: set hdrScreenPaperWhite") != std::string::npos);
+        // saving keeps the brightness, not the pattern
+        control.saveSettings(&config);
+        const std::string written = readFile(sandbox.dir / "vkPost.conf");
+        CHECK(written.find("hdrScreenPaperWhite = 180") != std::string::npos && written.find("hdrCalibration = paperwhite") == std::string::npos);
+        CHECK(config.findOverride("hdrCalibration") != nullptr);
+        // closing the menu ends it
+        control.runCommand("menu off", reload, preset, &config);
+        control.menuKey.binding = parseKeyBinding("");
+        control.menuOpen = true;
+        control.update(&config);
+        control.menuOpen = false;
+        config.removeOverride("hdrCalibration");
+        control.applyGeneralOptions(&config);
+        CHECK(control.hdrCalibration == 0);
+    }
+
+    // the mouse on the settings menu: a click selects, a click on the selected row changes it, a right click back, the
+    // wheel moves, a click on the save line saves
+    void testMenuMouse()
+    {
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf", "effects = cas\n");
+        Config         config;
+        RuntimeControl control;
+        control.remoteEnabled = false;
+        control.start(&config, {});
+        control.setSettings(builtinSettings(&config, "cas", "cas"));
+        bool reload = false, preset = false;
+        control.runCommand("menu on", reload, preset, &config);
+        control.setWindow(0, 1280, 720);
+        control.update(&config);
+        // where a line of the menu is on screen: the box at the margin (12 pixels at scale 1), its line tops
+        auto lineOf = [&](int row) {
+            for (size_t l = 0; l < control.menuLineRows.size(); l++)
+                if (control.menuLineRows[l] == row)
+                    return int(l);
+            return -1;
+        };
+        auto click = [&](int line, int left, int right, int wheel) {
+            const TextBox box = layoutText(control.visibleMessage(), 1, 96, true);
+            CHECK(line >= 0 && size_t(line) < box.lineTops.size());
+            if (line < 0 || size_t(line) >= box.lineTops.size())
+                return;
+            control.pointer.inside      = true;
+            control.pointer.x           = 12 + int(box.textLeft) + 8 * 4;
+            control.pointer.y           = 12 + int(box.lineTops[size_t(line)]) + 3;
+            control.pointer.leftClicks  = left;
+            control.pointer.rightClicks = right;
+            control.pointer.wheel       = wheel;
+            control.pointerInjected     = true;
+            control.update(&config);
+        };
+        // casDenoise is the second setting
+        click(lineOf(1), 1, 0, 0);
+        CHECK(control.menuSelection == 1 && !config.findOverride("casDenoise"));
+        click(lineOf(1), 1, 0, 0);
+        CHECK(config.findOverride("casDenoise") && *config.findOverride("casDenoise") == "0.05");
+        click(lineOf(1), 0, 1, 0);
+        CHECK(!config.findOverride("casDenoise")); // back to the value it had
+        click(lineOf(1), 0, 0, -1);
+        CHECK(control.menuSelection == 2);
+        click(lineOf(2), 1, 0, 0);
+        CHECK(config.findOverride("casAntiHalo") != nullptr);
+        // the line with the save key
+        click(lineOf(menuSaveLine), 1, 0, 0);
+        CHECK(readFile(sandbox.dir / "vkPost.conf").find("casAntiHalo = 0.05") != std::string::npos);
+        // outside of the box nothing happens
+        control.pointer.inside     = true;
+        control.pointer.x          = 1200;
+        control.pointer.y          = 700;
+        control.pointer.leftClicks = 1;
+        control.pointerInjected    = true;
+        const size_t before        = control.menuSelection;
+        control.update(&config);
+        CHECK(control.menuSelection == before);
+        MessageHit hit;
+        CHECK(!hitMessage(control.visibleMessage(), 1280, 720, 0, "top-left", 1200, 700, hit));
+        CHECK(hitMessage(control.visibleMessage(), 1280, 720, 0, "top-left", 30, 20, hit) && hit.line == 0);
+    }
+
+    // the menu and messages in other languages, with Latin-1's letters
+    void testTranslations()
+    {
+        setLanguage("de");
+        CHECK(language() == "de" && tr("effects on") == "Effekte an");
+        CHECK(tr("saved %1 settings to %2", {"3", "/x.conf"}) == "3 Einstellungen in /x.conf gespeichert");
+        CHECK(tr("not a known text %1", {"x"}) == "not a known text x");
+        const std::string menu = settingsMenuText({}, 0, tr("vkPost settings"), {}, "");
+        CHECK(menu.find("vkPost-Einstellungen") != std::string::npos && menu.find("Hoch/Runter") != std::string::npos);
+        setLanguage("xx");
+        CHECK(language() == "en" && tr("effects on") == "effects on");
+        const char* lcAll = std::getenv("LC_ALL");
+        const std::string savedLcAll = lcAll ? lcAll : "";
+        unsetenv("LC_ALL");
+        unsetenv("LC_MESSAGES");
+        setenv("LANG", "fr_FR.UTF-8", 1);
+        setLanguage("auto");
+        CHECK(language() == "fr" && tr("+ add") == "+ ajouter");
+        setenv("LANG", "C.UTF-8", 1);
+        setLanguage("auto");
+        CHECK(language() == "en");
+        if (lcAll)
+            setenv("LC_ALL", savedLcAll.c_str(), 1);
+        // every translation has the English text's placeholders, and only letters the font has
+        for (const auto& [english, translated] : allTranslations())
+        {
+            CHECK(translated.size() == languages().size() - 1);
+            for (const auto& text : translated)
+            {
+                for (int n = 1; n <= 9; n++)
+                {
+                    const std::string p = "%" + std::to_string(n);
+                    if ((english.find(p) != std::string::npos) != (text.find(p) != std::string::npos))
+                    {
+                        std::cerr << "placeholder " << p << " in \"" << text << "\" for \"" << english << "\"\n";
+                        CHECK(false);
+                    }
+                }
+                for (size_t i = 0; i < text.size(); i++)
+                {
+                    const unsigned char c = static_cast<unsigned char>(text[i]);
+                    if (c >= 0x80 && (c < 0xC2 || c > 0xC3)) // U+0080 to U+00FF are C2 xx and C3 xx
+                    {
+                        std::cerr << "not Latin-1: \"" << text << "\"\n";
+                        CHECK(false);
+                        break;
+                    }
+                    if (c >= 0xC2)
+                        i++;
+                }
+            }
+        }
+        // UTF-8 text: counted, cut and wrapped by characters, drawn with the Latin-1 glyphs
+        CHECK(textLength("Größe") == 5 && fitText("Größe", 7) == "Größe  " && fitText("Größenänderung", 6) == "Grö...");
+        const auto lines = wrapText("eins zwei drei vier", 9);
+        CHECK(lines.size() == 2 && lines[0] == "eins zwei" && lines[1] == "drei vier");
+        const TextBox accented = layoutText("é", 1), question = layoutText("?", 1);
+        CHECK(accented.width == question.width && accented.roles != question.roles);
+        setLanguage("en");
+    }
+
+    // ICC profiles: a matrix/shaper profile made here, its LUT, the calibration curves, the profile of a monitor
+    std::vector<uint8_t> makeIccProfile(const double columns[3][3], bool srgbCurve, double gamma, bool vcgtHalf, bool withMatrix = true)
+    {
+        auto be32 = [](std::vector<uint8_t>& out, uint32_t v) {
+            for (int s = 24; s >= 0; s -= 8)
+                out.push_back(uint8_t(v >> s));
+        };
+        auto fixed = [&](std::vector<uint8_t>& out, double v) { be32(out, uint32_t(int32_t(std::lround(v * 65536.0)))); };
+        std::vector<std::pair<std::string, std::vector<uint8_t>>> tags;
+        auto add = [&](const std::string& name, const std::string& type, std::vector<uint8_t> body) {
+            std::vector<uint8_t> tag(type.begin(), type.end());
+            tag.insert(tag.end(), 4, 0);
+            tag.insert(tag.end(), body.begin(), body.end());
+            while (tag.size() % 4)
+                tag.push_back(0);
+            tags.push_back({name, tag});
+        };
+        const char* names[3] = {"rXYZ", "gXYZ", "bXYZ"};
+        const char* trcs[3]  = {"rTRC", "gTRC", "bTRC"};
+        for (int c = 0; c < 3; c++)
+        {
+            if (withMatrix)
+            {
+                std::vector<uint8_t> xyz;
+                for (int r = 0; r < 3; r++)
+                    fixed(xyz, columns[r][c]);
+                add(names[c], "XYZ ", xyz);
+            }
+            std::vector<uint8_t> curve;
+            if (srgbCurve)
+            {
+                // parametric type 3, the sRGB curve
+                curve = {0, 3, 0, 0};
+                for (double p : {2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045})
+                    fixed(curve, p);
+                add(trcs[c], "para", curve);
+            }
+            else
+            {
+                be32(curve, 1);
+                curve.push_back(uint8_t(int(gamma * 256) >> 8));
+                curve.push_back(uint8_t(int(gamma * 256)));
+                add(trcs[c], "curv", curve);
+            }
+        }
+        if (vcgtHalf)
+        {
+            std::vector<uint8_t> vcgt;
+            be32(vcgt, 1); // formula: gamma, minimum, maximum
+            for (int c = 0; c < 3; c++)
+            {
+                fixed(vcgt, 1.0);
+                fixed(vcgt, 0.0);
+                fixed(vcgt, 0.5);
+            }
+            add("vcgt", "vcgt", vcgt);
+        }
+        std::vector<uint8_t> header(128, 0);
+        std::memcpy(&header[12], "mntr", 4);
+        std::memcpy(&header[16], "RGB ", 4);
+        std::memcpy(&header[20], "XYZ ", 4);
+        std::memcpy(&header[36], "acsp", 4);
+        header[8] = 2;
+        std::vector<uint8_t> table;
+        be32(table, uint32_t(tags.size()));
+        size_t offset = 128 + 4 + 12 * tags.size();
+        std::vector<uint8_t> data;
+        for (const auto& [name, tag] : tags)
+        {
+            table.insert(table.end(), name.begin(), name.end());
+            be32(table, uint32_t(offset));
+            be32(table, uint32_t(tag.size()));
+            offset += tag.size();
+            data.insert(data.end(), tag.begin(), tag.end());
+        }
+        std::vector<uint8_t> profile = header;
+        profile.insert(profile.end(), table.begin(), table.end());
+        profile.insert(profile.end(), data.begin(), data.end());
+        const uint32_t size = uint32_t(profile.size());
+        for (int i = 0; i < 4; i++)
+            profile[i] = uint8_t(size >> (24 - 8 * i));
+        return profile;
+    }
+
+    float fromHalf(uint16_t h)
+    {
+        const uint32_t e = (h >> 10) & 31, m = h & 1023;
+        const float    v = e == 0 ? std::ldexp(float(m), -24) : std::ldexp(float(m | 1024), int(e) - 25);
+        return (h >> 15) ? -v : v;
+    }
+
+    void testScreenProfiles()
+    {
+        // sRGB's primaries in D50 and its curve: the LUT changes nothing
+        const double srgb[3][3] = {{0.4360747, 0.3850649, 0.1430804}, {0.2225045, 0.7168786, 0.0606169}, {0.0139322, 0.0971045, 0.7141733}};
+        const IccProfile identity = parseIccProfile(makeIccProfile(srgb, true, 0, false));
+        const LutData    lut      = screenProfileLut(identity, true, 9);
+        CHECK(lut.size == 9 && lut.rgba.size() == 9 * 9 * 9 * 4 && !lut.png);
+        float worst = 0.0f;
+        for (int b = 0; b < 9; b++)
+            for (int g = 0; g < 9; g++)
+                for (int r = 0; r < 9; r++)
+                {
+                    const size_t i     = (size_t(b) * 81 + size_t(g) * 9 + size_t(r)) * 4;
+                    const float  in[3] = {r / 8.0f, g / 8.0f, b / 8.0f};
+                    for (int c = 0; c < 3; c++)
+                        worst = std::max(worst, std::fabs(fromHalf(lut.rgba[i + size_t(c)]) - in[c]));
+                }
+        CHECK(worst < 0.004f);
+        // the calibration curves (vcgt): half of everything, or left out with screenProfileCurves = off
+        const IccProfile halved = parseIccProfile(makeIccProfile(srgb, true, 0, true));
+        CHECK(!halved.calibration[0].empty());
+        const LutData dim = screenProfileLut(halved, true, 3);
+        CHECK(std::fabs(fromHalf(dim.rgba[(26) * 4]) - 0.5f) < 0.01f); // white
+        const LutData without = screenProfileLut(halved, false, 3);
+        CHECK(std::fabs(fromHalf(without.rgba[(26) * 4]) - 1.0f) < 0.01f);
+        // a gamma 2.2 screen: sRGB's middle gray needs a little less than 0.5... and a wider gamut makes red less red
+        const double wide[3][3] = {{0.6097559, 0.2052401, 0.1492240}, {0.3111242, 0.6256560, 0.0632197}, {0.0194811, 0.0608902, 0.7448387}};
+        const LutData wideLut = screenProfileLut(parseIccProfile(makeIccProfile(wide, false, 2.2, false)), false, 3);
+        const float   red[3]  = {fromHalf(wideLut.rgba[2 * 4]), fromHalf(wideLut.rgba[2 * 4 + 1]), fromHalf(wideLut.rgba[2 * 4 + 2])};
+        CHECK(red[0] < 0.95f && red[0] > 0.6f && red[1] < 0.3f);
+        // what can't be read says why
+        auto throwsWith = [](const std::vector<uint8_t>& data, const std::string& text) {
+            try
+            {
+                parseIccProfile(data);
+            }
+            catch (const std::exception& e)
+            {
+                return std::string(e.what()).find(text) != std::string::npos;
+            }
+            return false;
+        };
+        CHECK(throwsWith(makeIccProfile(srgb, true, 0, false, false), "LUT-based"));
+        CHECK(throwsWith(std::vector<uint8_t>(200, 0), "not an ICC profile"));
+
+        // which file: the monitor's own, else screenProfile; added at the end of the effects
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf", "effects = cas\nscreenProfile = /profiles/all.icc\nscreenProfile.DP-1 = /profiles/dp1.cube\n");
+        Config config;
+        CHECK(screenProfileFile(&config, "DP-1") == "/profiles/dp1.cube" && screenProfileFile(&config, "HDMI-A-1") == "/profiles/all.icc"
+              && screenProfileFile(&config, "") == "/profiles/all.icc");
+        CHECK(withScreenProfile(&config, {"cas"}, "") == std::vector<std::string>({"cas", "screenprofile"}));
+        CHECK(withScreenProfile(&config, {"screenprofile", "cas"}, "") == std::vector<std::string>({"screenprofile", "cas"}));
+        config.setOverride("screenProfile", "off");
+        CHECK(withScreenProfile(&config, {"cas"}, "") == std::vector<std::string>({"cas"}) && screenProfileFile(&config, "DP-1") == "/profiles/dp1.cube");
+        // a .cube is read like the lut effect's, an ICC profile from its file
+        sandbox.write("p.cube", "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n");
+        const LutData cube = loadScreenProfile(&config, (sandbox.dir / "p.cube").string());
+        CHECK(cube.size == 2 && cube.dither && cube.tetrahedral);
+        const auto bytes = makeIccProfile(srgb, true, 0, false);
+        sandbox.write("p.icc", std::string(bytes.begin(), bytes.end()));
+        CHECK(loadScreenProfile(&config, (sandbox.dir / "p.icc").string()).size == 33);
+        CHECK(builtinEffectName(&config, "screenprofile") == "screenprofile");
+    }
+
 } // namespace
 
 int main()
@@ -2297,6 +2675,10 @@ int main()
     testDepthTracker();
     testReshadeWindowsIncludes();
     testReshadePreprocessorEdges();
+    testHdrCalibration();
+    testMenuMouse();
+    testTranslations();
+    testScreenProfiles();
 
     std::cout << checks - failures << "/" << checks << " checks passed" << std::endl;
     return failures == 0 ? 0 : 1;

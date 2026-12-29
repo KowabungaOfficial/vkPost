@@ -12,14 +12,16 @@ pkgdesc='A Vulkan and OpenGL Post Processing Layer For Linux. Next Gen vkBasalt.
 arch=('x86_64')
 url='https://github.com/KowabungaOfficial/vkPost'
 license=('Zlib')
-depends=('glibc' 'gcc-libs' 'libx11')
+depends=('glibc' 'libgcc' 'libstdc++' 'libx11')
 makedepends=('glslang' 'meson' 'ninja' 'spirv-headers' 'vulkan-headers' 'wayland' 'libxkbcommon')
 optdepends=('reshade-shaders-git: collection of shaders to use with vkPost'
             'lib32-vkpost: 32-bit games'
             'wayland: key bindings in native Wayland games'
             'libxkbcommon: key bindings in native Wayland games'
             'curl: downloading shaders with vkpost shaders install'
-            'librashader: RetroArch shader presets (.slangp)')
+            'librashader: RetroArch shader presets (.slangp)'
+            'libavif: HDR screenshots as AVIF'
+            'libxcb: the mouse in the settings menu, monitor names and the clipboard (X11)')
 # GitHub's source archive of the release's tag ("Source code (tar.gz)" on the release page)
 source=("vkPost-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
 # updated with updpkgsums when releasing, the release workflow does it automatically
@@ -52,5 +54,6 @@ package() {
   DESTDIR="${pkgdir}" ninja -C build install
   mv "${pkgdir}/usr/share/vulkan/implicit_layer.d/vkPost.json" "${pkgdir}/usr/share/vulkan/implicit_layer.d/vkPost.x86_64.json"
   install -Dm 644 config/vkPost.conf "${pkgdir}/etc/vkPost.conf"
+  install -Dm 644 presets/*.conf -t "${pkgdir}/usr/share/vkPost/presets"
   install -Dm 644 LICENSE -t "${pkgdir}/usr/share/licenses/${pkgname}"
 }

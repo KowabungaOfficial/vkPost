@@ -23,6 +23,8 @@ namespace vkPost
         bool        screenshot         = false;          // copy the final image (without the message) for a screenshot
         bool        screenshotOriginal = false;          // also copy the image without effects
         VkImage     screenshotSource   = VK_NULL_HANDLE; // Auto HDR: the screenshot's image, SDR in the game's format
+        int         calibration        = 0;              // the HDR calibration's pattern instead of the picture (1, 2)
+        float       calibrationNits    = 0.0f;           // see calibrationPattern()
     };
 
     // Per-swapchain resources for the on-screen messages, the before/after split view and screenshots.
@@ -38,6 +40,8 @@ namespace vkPost
         {
             return bytesPerPixel != 0;
         }
+        // whether the HDR calibration's pattern can be shown: an HDR10 or scRGB swapchain
+        bool supportsCalibration() const;
         // whether screenshots can be taken: a supported format and swapchain images that can be copied from
         bool supportsScreenshots() const
         {
@@ -98,7 +102,11 @@ namespace vkPost
         std::vector<std::vector<TextRegion>> textRegions;
 
         HostBuffer dividerBuffer; // a vertical line for the split view
-        uint32_t   dividerWidth = 0;
+
+        // the HDR calibration's pattern, per image like the text
+        std::vector<HostBuffer>  calibrationBuffers;
+        std::vector<std::string> calibrationKeys;
+        uint32_t                 dividerWidth = 0;
 
         HostBuffer screenshotBuffer;
         HostBuffer originalBuffer;

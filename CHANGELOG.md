@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### New
+- The HDR calibration: in the settings menu under "vkPost", `hdrCalibration = peak` replaces the game with a test pattern (a square at `hdrScreenPeak` with smaller squares at the brightest signal in it, which disappear once `hdrScreenPeak` is what the screen shows) and `paperwhite` with a white page and gray bars at `hdrScreenPaperWhite`. Auto HDR (`autoHdrPeakBrightness`, `autoHdrPaperWhite`, its HDR metadata) and `hdrtonemap` (`hdrPeakBrightness`) use the screen's values unless they have their own; the menu says when they do. The pattern is never saved and goes away with the menu, frame generation and the frames in between pause while it is shown. HDR10 and scRGB swapchains (an HDR game, or Auto HDR)
+- The screen's color profile for every game (`screenProfile`): an ICC profile of the matrix/shaper kind (v2 and v4, parametric and table curves, the `vcgt` calibration curves unless `screenProfileCurves = off`) or a 3D LUT (.cube), applied after the effects as a 3D LUT from sRGB into the screen's primaries and tone curve. Per monitor with `screenProfile.<monitor>` (X11 and XWayland, RandR's names), and again when the window moves to another monitor. SDR pictures in Vulkan and OpenGL games; `screenprofile` is also a built-in effect for a place of its own in the chain
+- HDR screenshots as AVIF (`..._hdr.avif`, 12-bit 4:4:4 PQ in BT.2020 with the content light level), a fraction of an HDR PNG's size, with libavif 1.x when it is installed (loaded at run time; else, or with `screenshotHdrFormat = png`, the HDR PNG as before)
+- Screenshots into the clipboard (`screenshotClipboard = on`): the PNG with the effects, on X11 (also XWayland, with the INCR protocol for large images) and in native Wayland windows (wl_data_device)
+- The mouse in the settings menu: a click selects a row, a click on the selected row changes it like Right, a right click like Left, the wheel moves the selection, a click on the save line saves. X11 and XWayland (XInput 2 raw events for the wheel and short clicks, from vkPost's own X connection: libxcb, loaded at run time) and native Wayland (wl_pointer). Vulkan and OpenGL games
+- The settings menu and the on-screen messages in Spanish, Portuguese, French, German and Italian, from LANG or `language = de`; the menu's font has Latin-1's letters now
+- Presets to share: `vkpost presets export [NAME] [FILE]` writes a preset of the config as one file, with the options its effects use and the shader collections it needs, and without what belongs to the person and the computer (keys, folders, the screen); `vkpost presets import FILE|NAME [--as NAME] [--install-shaders]` adds one to the config as a `[section]` (replacing one of the name), says what it needs and downloads it; `vkpost presets list`
+- Tested presets that come with vkPost, in `/usr/share/vkPost/presets`: sharpen, clean-aa, vivid, cinematic, old-games, colorblind-protanopia, colorblind-deuteranopia, colorblind-tritanopia, autohdr, performance and retro-crt (CRT-Royale)
+
+### Fixed
+- The AUR package and the Arch packages depend on `libgcc` and `libstdc++`, which replaced Arch's `gcc-libs` (December 2026); the CI workflow can publish a release to the AUR again with a new pkgrel (`aur_pkgrel`), for 1.2.0's package
+
+### Changed
+- `hdrPeakBrightness`, `autoHdrPeakBrightness` and `autoHdrPaperWhite` are commented out in the shipped vkPost.conf, so that the HDR calibration's values are used
+- stb_image_resize2 2.53 (#64): smaller NEON code and swizzles rewritten; the same pixels as 2.52 for 8-bit sRGB, 8-bit linear and float images of every channel layout, checked byte for byte in SSE2, AVX and AVX2 builds
+
+### Tests
+- Unit tests for the HDR calibration's patterns and options (never from the config file, not saved, gone with the menu), the mouse on the menu (clicks, right clicks, the wheel, the save line, outside of the box), the translations (every one with the English text's placeholders and only Latin-1's letters, the language from LANG, UTF-8 lengths and wrapping) and screen profiles (ICC profiles made in the test: sRGB's changes nothing, the calibration curves, a wide gamut, LUT-based and broken files, the profile of a monitor), and AVIF screenshots read back (the AVIF brand)
+- The runtime tests show the HDR calibration's patterns on the fake HDR10 screen with `vkpost set` and measure them, click in the menu with xdotool and turn the wheel, copy a screenshot into the X11 clipboard (xclip) and the Wayland one (wl-paste, under sway), use a .cube, an ICC profile with and without its calibration curves, a monitor's own profile and a broken one with vkcube, run every preset that comes with vkPost, and import, export and import again with `vkpost presets`
+- The OpenGL tests use a screen profile alone, after other effects, and a missing one
+
 ## 1.2.0
 
 ### New

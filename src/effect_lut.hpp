@@ -12,6 +12,7 @@
 
 #include "effect_simple.hpp"
 #include "config.hpp"
+#include "effect_params.hpp"
 
 namespace vkPost
 {
@@ -23,7 +24,8 @@ namespace vkPost
                   VkExtent2D           imageExtent,
                   std::vector<VkImage> inputImages,
                   std::vector<VkImage> outputImages,
-                  Config*              pConfig);
+                  Config*              pConfig,
+                  const LutData*       data = nullptr); // else lutFile's
         ~LutEffect();
         void applyEffect(uint32_t imageIndex, VkCommandBuffer commandBuffer) override;
 

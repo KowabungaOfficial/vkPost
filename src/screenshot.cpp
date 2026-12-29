@@ -16,8 +16,16 @@
 #include <mutex>
 #include <thread>
 
+#include "avif_writer.hpp"
 #include "logger.hpp"
 #include "pixels.hpp"
+#include "translations.hpp"
+#if VKPOST_XCB
+#include "x11_client.hpp"
+#endif
+#if VKPOST_WAYLAND
+#include "keyboard_input_wayland.hpp"
+#endif
 
 #include "stb_image_write.h"
 
@@ -68,14 +76,36 @@ namespace vkPost
 
         struct Job
         {
-            std::vector<uint8_t> pixels;
-            uint32_t             width;
-            uint32_t             height;
-            VkFormat             format;
-            VkColorSpaceKHR      colorSpace;
-            std::string          path;
-            bool                 hdrFile; // an HDR frame is also saved as an HDR PNG (..._hdr.png)
+            std::vector<uint8_t>      pixels;
+            uint32_t                  width;
+            uint32_t                  height;
+            VkFormat                  format;
+            VkColorSpaceKHR           colorSpace;
+            std::string               path;
+            ScreenshotWriter::Options options;
         };
+
+        // the PNG into the clipboard: of the native Wayland game's connection, else of the X server; why not in error
+        bool copyToClipboard(const std::string& path, std::string& error)
+        {
+            std::ifstream        file(path, std::ios::binary);
+            std::vector<uint8_t> png((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+            if (png.empty())
+            {
+                error = "can't read " + path;
+                return false;
+            }
+#if VKPOST_WAYLAND
+            if (hasWaylandDisplay())
+                return copyPngWayland(std::move(png), error);
+#endif
+#if VKPOST_XCB
+            return x11::copyPng(std::move(png), error);
+#else
+            error = "this build has no clipboard support";
+            return false;
+#endif
+        }
 
         class Writer
         {
@@ -107,10 +137,10 @@ namespace vkPost
                 wake.notify_all();
             }
 
-            std::vector<std::string> takeResults()
+            std::vector<ScreenshotWriter::Result> takeResults()
             {
-                std::lock_guard<std::mutex> lock(mutex);
-                std::vector<std::string>    out(results.begin(), results.end());
+                std::lock_guard<std::mutex>           lock(mutex);
+                std::vector<ScreenshotWriter::Result> out(results.begin(), results.end());
                 results.clear();
                 return out;
             }
@@ -122,14 +152,15 @@ namespace vkPost
             }
 
         private:
-            std::mutex              mutex;
-            std::condition_variable wake;
-            std::condition_variable idle;
-            std::deque<Job>         jobs;
-            std::deque<std::string> results;
-            std::thread             thread;
-            bool                    stopping = false;
-            bool                    busy     = false;
+            std::mutex                           mutex;
+            std::condition_variable              wake;
+            std::condition_variable              idle;
+            std::deque<Job>                      jobs;
+            std::deque<ScreenshotWriter::Result> results;
+            std::thread                          thread;
+            bool                                 stopping     = false;
+            bool                                 busy         = false;
+            bool                                 avifToldOnce = false;
 
             void run()
             {
@@ -148,26 +179,35 @@ namespace vkPost
                     busy = true;
                     lock.unlock();
 
-                    std::string          message;
-                    std::vector<uint8_t> rgb;
-                    // the HDR PNG first, from the raw pixels
+                    ScreenshotWriter::Result result;
+                    std::vector<uint8_t>     rgb;
+                    // the HDR file first, from the raw pixels: AVIF, or PNG without libavif
                     std::string hdrName, hdrError;
-                    if (job.hdrFile)
+                    if (job.options.hdrFile)
                     {
                         std::vector<uint16_t> hdr;
                         float                 maxContentLight = 0.0f, maxFrameAverageLight = 0.0f;
                         if (convertToHdr10Rgb16(
                                 job.pixels.data(), job.width, job.height, job.format, job.colorSpace, hdr, maxContentLight, maxFrameAverageLight))
                         {
-                            const std::string hdrPath = job.path.substr(0, job.path.size() - 4) + "_hdr.png";
-                            hdrError                  = writeHdr10Png(hdrPath, hdr, job.width, job.height, maxContentLight, maxFrameAverageLight);
+                            const std::string base = job.path.substr(0, job.path.size() - 4) + "_hdr";
+                            std::string       why;
+                            const bool        avif = job.options.hdrAvif && avifAvailable(&why);
+                            if (job.options.hdrAvif && !avif && !avifToldOnce)
+                            {
+                                avifToldOnce = true;
+                                Logger::info("HDR screenshots as PNG: " + why);
+                            }
+                            const std::string hdrPath = base + (avif ? ".avif" : ".png");
+                            hdrError = avif ? writeHdr10Avif(hdrPath, hdr, job.width, job.height, maxContentLight, maxFrameAverageLight)
+                                            : writeHdr10Png(hdrPath, hdr, job.width, job.height, maxContentLight, maxFrameAverageLight);
                             if (hdrError.empty())
                                 hdrName = std::filesystem::path(hdrPath).filename().string();
                         }
                     }
                     if (!convertToRgb8(job.pixels.data(), job.width, job.height, job.format, job.colorSpace, rgb))
                     {
-                        message = "screenshot failed: unsupported format " + std::to_string(job.format);
+                        result = {"screenshot failed: unsupported format " + std::to_string(job.format), true};
                     }
                     else
                     {
@@ -176,22 +216,36 @@ namespace vkPost
                         if (error.empty())
                         {
                             // file name first, the directory can be long and is cut off on screen
-                            auto path = std::filesystem::path(job.path);
-                            message   = "screenshot saved: " + path.filename().string() + (hdrName.empty() ? "" : " and " + hdrName) + "\nin "
-                                      + path.parent_path().string();
+                            auto path      = std::filesystem::path(job.path);
+                            result.message = tr("screenshot saved: %1", {path.filename().string() + (hdrName.empty() ? "" : " + " + hdrName)}) + "\n"
+                                             + path.parent_path().string();
                             if (!hdrError.empty())
-                                message += "\nthe HDR PNG failed: " + hdrError;
+                            {
+                                result.message += "\nthe HDR file failed: " + hdrError;
+                                result.error = true;
+                            }
+                            if (job.options.clipboard)
+                            {
+                                std::string why;
+                                if (copyToClipboard(job.path, why))
+                                    result.message += "\n" + tr("screenshot copied to the clipboard");
+                                else
+                                {
+                                    result.message += "\nclipboard: " + why;
+                                    result.error = true;
+                                }
+                            }
                         }
                         else
                         {
-                            message = "screenshot failed: " + error;
+                            result = {"screenshot failed: " + error, true};
                         }
                     }
                     // logged by whoever takes the result
 
                     lock.lock();
                     busy = false;
-                    results.push_back(message);
+                    results.push_back(result);
                     if (results.size() > 8)
                         results.pop_front();
                     idle.notify_all();
@@ -386,13 +440,18 @@ namespace vkPost
 
     namespace ScreenshotWriter
     {
-        void queue(
-            std::vector<uint8_t> pixels, uint32_t width, uint32_t height, VkFormat format, VkColorSpaceKHR colorSpace, std::string path, bool hdrFile)
+        void queue(std::vector<uint8_t> pixels,
+                   uint32_t             width,
+                   uint32_t             height,
+                   VkFormat             format,
+                   VkColorSpaceKHR      colorSpace,
+                   std::string          path,
+                   Options              options)
         {
-            writer().queue(Job{std::move(pixels), width, height, format, colorSpace, std::move(path), hdrFile});
+            writer().queue(Job{std::move(pixels), width, height, format, colorSpace, std::move(path), options});
         }
 
-        std::vector<std::string> takeResults()
+        std::vector<Result> takeResults()
         {
             return writer().takeResults();
         }

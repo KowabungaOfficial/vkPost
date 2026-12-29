@@ -1,4 +1,4 @@
-/* stb_image_resize2 - v2.52 - public domain image resizing
+/* stb_image_resize2 - v2.53 - public domain image resizing
 
    by Jeff Roberts (v2) and Jorge L Rodriguez
    http://github.com/nothings/stb
@@ -341,6 +341,9 @@
       Nathan Reed: warning fixes for 1.0
 
    REVISIONS
+      2.53 (2026-12-26) smaller and faster NEON code with Visual C++ (direct
+                          NEON swizzles), smaller x64 code with the newest
+                          Visual C++ (it was unrolling small loops).
       2.52 (2026-12-23) fixed a harmless thread data race warning in thread
                           sanitizer, fixed a doc define error (thanks James 
                           Dolan, Mercury233 and ElectLive).
@@ -1408,7 +1411,14 @@ static stbir__inline stbir_uint8 stbir__linear_to_srgb_uchar(float in)
 // restrict pointers for the output pointers, other loop and unroll control
 #if defined( _MSC_VER ) && !defined(__clang__)
   #define STBIR_STREAMOUT_PTR( star ) star __restrict
-  #define STBIR_NO_UNROLL( ptr ) __assume(ptr) // this oddly keeps msvc from unrolling a loop
+  #if ( defined( _M_IX86 ) || defined( _M_X64 ) ) && !defined( _M_ARM64EC )
+    // two things that oddly keep msvc from unrolling a loop: __assume (compilers through 19.51), and a nop
+    //   instruction in the loop (19.52, where __assume alone does nothing)
+    #include <intrin.h>
+    #define STBIR_NO_UNROLL( ptr ) ( __assume(ptr), __nop() )
+  #else
+    #define STBIR_NO_UNROLL( ptr ) __assume(ptr) // this oddly keeps msvc from unrolling a loop
+  #endif
   #if _MSC_VER >= 1900
     #define STBIR_NO_UNROLL_LOOP_START __pragma(loop( no_vector )) 
   #else
@@ -2025,6 +2035,11 @@ static stbir__inline stbir_uint8 stbir__linear_to_srgb_uchar(float in)
   #define stbir__simdf_0123ABCDto3ABx( out, reg0, reg1 ) (out) = vextq_f32( reg0, reg1, 3 )
   #define stbir__simdf_0123ABCDto23Ax( out, reg0, reg1 ) (out) = vextq_f32( reg0, reg1, 2 )
 
+  #define stbir__simdf_0123to1230( out, reg ) (out) = vextq_f32( reg, reg, 1 )
+  #define stbir__simdf_0123to2301( out, reg ) (out) = vextq_f32( reg, reg, 2 )
+  #define stbir__simdf_0123to3012( out, reg ) (out) = vextq_f32( reg, reg, 3 )
+  #define stbir__simdf_0123to1032( out, reg ) (out) = vrev64q_f32( reg )
+
   #define stbir__simdf_a1a1( out, alp, ones ) (out) = vzipq_f32(vuzpq_f32(alp, alp).val[1], ones).val[0]
   #define stbir__simdf_1a1a( out, alp, ones ) (out) = vzipq_f32(ones, vuzpq_f32(alp, alp).val[0]).val[0]
 
@@ -2034,17 +2049,40 @@ static stbir__inline stbir_uint8 stbir__linear_to_srgb_uchar(float in)
     #define stbir__simdf_1aaa( out, alp, ones ) (out) = vcopyq_laneq_f32(vdupq_n_f32(vgetq_lane_f32(alp, 0)), 0, ones, 0)
 
     #if defined( _MSC_VER ) && !defined(__clang__)
-      #define stbir_make16(a,b,c,d) vcombine_u8( \
-        vcreate_u8( (4*a+0) | ((4*a+1)<<8) | ((4*a+2)<<16) | ((4*a+3)<<24) | \
-          ((stbir_uint64)(4*b+0)<<32) | ((stbir_uint64)(4*b+1)<<40) | ((stbir_uint64)(4*b+2)<<48) | ((stbir_uint64)(4*b+3)<<56)), \
-        vcreate_u8( (4*c+0) | ((4*c+1)<<8) | ((4*c+2)<<16) | ((4*c+3)<<24) | \
-          ((stbir_uint64)(4*d+0)<<32) | ((stbir_uint64)(4*d+1)<<40) | ((stbir_uint64)(4*d+2)<<48) | ((stbir_uint64)(4*d+3)<<56) ) )
+      // the byte indexes of two float lanes, as half of a table lookup's index register
+      #define stbir__lane_bytes(a,b) ( (4*a+0) | ((4*a+1)<<8) | ((4*a+2)<<16) | ((4*a+3)<<24) | \
+          ((stbir_uint64)(4*b+0)<<32) | ((stbir_uint64)(4*b+1)<<40) | ((stbir_uint64)(4*b+2)<<48) | ((stbir_uint64)(4*b+3)<<56) )
+      #define stbir_make16(a,b,c,d) vcombine_u8( vcreate_u8( stbir__lane_bytes(a,b) ), vcreate_u8( stbir__lane_bytes(c,d) ) )
 
       static stbir__inline uint8x16x2_t stbir_make16x2(float32x4_t rega,float32x4_t regb)
       {
         uint8x16x2_t r = { vreinterpretq_u8_f32(rega), vreinterpretq_u8_f32(regb) };
         return r;
       }
+
+      // The two-register swizzles keep their indexes in static data here: this compiler assembles a vector constant
+      //   in code from two 64-bit halves, where a constant in memory is one load.
+      static const uint8x16_t stbir__index_210B = { { stbir__lane_bytes(2,1), stbir__lane_bytes(0,5) } };
+      static const uint8x16_t stbir__index_A3CD = { { stbir__lane_bytes(4,3), stbir__lane_bytes(6,7) } };
+      static const uint8x16_t stbir__index_01A3 = { { stbir__lane_bytes(0,1), stbir__lane_bytes(4,3) } };
+      static const uint8x16_t stbir__index_2DCB = { { stbir__lane_bytes(2,7), stbir__lane_bytes(6,5) } };
+      #define stbir__simdf_0123ABCDto210B( out, reg0, reg1 ) (out) = vreinterpretq_f32_u8( vqtbl2q_u8( stbir_make16x2( reg0, reg1 ), stbir__index_210B ) )
+      #define stbir__simdf_0123ABCDtoA3CD( out, reg0, reg1 ) (out) = vreinterpretq_f32_u8( vqtbl2q_u8( stbir_make16x2( reg0, reg1 ), stbir__index_A3CD ) )
+      #define stbir__simdf_0123ABCDto01A3( out, reg0, reg1 ) (out) = vreinterpretq_f32_u8( vqtbl2q_u8( stbir_make16x2( reg0, reg1 ), stbir__index_01A3 ) )
+      #define stbir__simdf_0123ABCDto2DCB( out, reg0, reg1 ) (out) = vreinterpretq_f32_u8( vqtbl2q_u8( stbir_make16x2( reg0, reg1 ), stbir__index_2DCB ) )
+
+      // The swizzles that have no single instruction of their own are one table lookup, with the index loaded once
+      //   outside the loop: that beat two instructions inside it.
+      static const uint8x16_t stbir__index_0001 = { { stbir__lane_bytes(0,0), stbir__lane_bytes(0,1) } };
+      static const uint8x16_t stbir__index_1122 = { { stbir__lane_bytes(1,1), stbir__lane_bytes(2,2) } };
+      static const uint8x16_t stbir__index_2333 = { { stbir__lane_bytes(2,3), stbir__lane_bytes(3,3) } };
+      static const uint8x16_t stbir__index_2103 = { { stbir__lane_bytes(2,1), stbir__lane_bytes(0,3) } };
+      static const uint8x16_t stbir__index_3210 = { { stbir__lane_bytes(3,2), stbir__lane_bytes(1,0) } };
+      #define stbir__simdf_0123to0001( out, reg ) (out) = vreinterpretq_f32_u8( vqtbl1q_u8( vreinterpretq_u8_f32( reg ), stbir__index_0001 ) )
+      #define stbir__simdf_0123to1122( out, reg ) (out) = vreinterpretq_f32_u8( vqtbl1q_u8( vreinterpretq_u8_f32( reg ), stbir__index_1122 ) )
+      #define stbir__simdf_0123to2333( out, reg ) (out) = vreinterpretq_f32_u8( vqtbl1q_u8( vreinterpretq_u8_f32( reg ), stbir__index_2333 ) )
+      #define stbir__simdf_0123to2103( out, reg ) (out) = vreinterpretq_f32_u8( vqtbl1q_u8( vreinterpretq_u8_f32( reg ), stbir__index_2103 ) )
+      #define stbir__simdf_0123to3210( out, reg ) (out) = vreinterpretq_f32_u8( vqtbl1q_u8( vreinterpretq_u8_f32( reg ), stbir__index_3210 ) )
     #else
       #define stbir_make16(a,b,c,d) (uint8x16_t){4*a+0,4*a+1,4*a+2,4*a+3,4*b+0,4*b+1,4*b+2,4*b+3,4*c+0,4*c+1,4*c+2,4*c+3,4*d+0,4*d+1,4*d+2,4*d+3}
       #define stbir_make16x2(a,b) (uint8x16x2_t){{vreinterpretq_u8_f32(a),vreinterpretq_u8_f32(b)}}
@@ -2052,6 +2090,39 @@ static stbir__inline stbir_uint8 stbir__linear_to_srgb_uchar(float in)
 
     #define stbir__simdf_swiz( reg, one, two, three, four ) vreinterpretq_f32_u8( vqtbl1q_u8( vreinterpretq_u8_f32(reg), stbir_make16(one, two, three, four) ) )
     #define stbir__simdf_swiz2( rega, regb, one, two, three, four ) vreinterpretq_f32_u8( vqtbl2q_u8( stbir_make16x2(rega,regb), stbir_make16(one, two, three, four) ) )
+
+    // The fixed swizzles, each as the one or two instructions it is. A table lookup needs its index loaded as a
+    //   constant, and not every compiler turns a lookup with a constant index back into these. (The two-instruction
+    //   ones may be defined above, as lookups.)
+    #define stbir__simdf_0123to0000( out, reg ) (out) = vdupq_laneq_f32( reg, 0 )
+    #define stbir__simdf_0123to1111( out, reg ) (out) = vdupq_laneq_f32( reg, 1 )
+    #define stbir__simdf_0123to2222( out, reg ) (out) = vdupq_laneq_f32( reg, 2 )
+    #define stbir__simdf_0123to3333( out, reg ) (out) = vdupq_laneq_f32( reg, 3 )
+    #define stbir__simdf_0123to0011( out, reg ) (out) = vzip1q_f32( reg, reg )
+    #define stbir__simdf_0123to2233( out, reg ) (out) = vzip2q_f32( reg, reg )
+    #define stbir__simdf_0123to0022( out, reg ) (out) = vtrn1q_f32( reg, reg )
+    #define stbir__simdf_0123to1133( out, reg ) (out) = vtrn2q_f32( reg, reg )
+    #ifndef stbir__simdf_0123to0001
+    #define stbir__simdf_0123to1122( out, reg ) (out) = vzip1q_f32( vextq_f32( reg, reg, 1 ), vextq_f32( reg, reg, 1 ) )
+    #define stbir__simdf_0123to2333( out, reg ) (out) = vextq_f32( reg, vdupq_laneq_f32( reg, 3 ), 2 )
+    #define stbir__simdf_0123to0001( out, reg ) (out) = vcopyq_laneq_f32( vdupq_laneq_f32( reg, 0 ), 3, reg, 1 )
+    #define stbir__simdf_0123to2103( out, reg ) (out) = vcopyq_laneq_f32( vcopyq_laneq_f32( reg, 0, reg, 2 ), 2, reg, 0 )
+    #define stbir__simdf_0123to3210( out, reg ) (out) = vextq_f32( vrev64q_f32( reg ), vrev64q_f32( reg ), 2 )
+    #endif
+
+    // a coefficient in one lane of a register (see the general definitions): here the multiply is by element,
+    //   so the coefficient register is used as it is
+    #define stbir__simdf_lane_coeff( out, coeffs, lane ) (out) = (coeffs)
+    #define stbir__simdf_lane_coeffs4( c0, c1, c2, c3, ptr ) (c0) = (c1) = (c2) = (c3) = vld1q_f32( (float const*)(ptr) )
+    #define stbir__simdf_mult_lane( out, reg, coeff, lane ) (out) = vmulq_laneq_f32( reg, coeff, lane )
+    #define stbir__simdf_mult_lane_mem( out, coeff, lane, ptr ) (out) = vmulq_laneq_f32( vld1q_f32( (float const*)(ptr) ), coeff, lane )
+    #ifdef STBIR_USE_FMA
+    #define stbir__simdf_madd_lane( out, add, reg, coeff, lane ) (out) = vfmaq_laneq_f32( add, reg, coeff, lane )
+    #define stbir__simdf_madd_lane_mem( out, add, coeff, lane, ptr ) (out) = vfmaq_laneq_f32( add, vld1q_f32( (float const*)(ptr) ), coeff, lane )
+    #else
+    #define stbir__simdf_madd_lane( out, add, reg, coeff, lane ) (out) = vaddq_f32( add, vmulq_laneq_f32( reg, coeff, lane ) )
+    #define stbir__simdf_madd_lane_mem( out, add, coeff, lane, ptr ) (out) = vaddq_f32( add, vmulq_laneq_f32( vld1q_f32( (float const*)(ptr) ), coeff, lane ) )
+    #endif
 
     // an arbitrary byte permute
     #define STBIR_SIMD_BYTE_SHUFFLE
@@ -2088,6 +2159,34 @@ static stbir__inline stbir_uint8 stbir__linear_to_srgb_uchar(float in)
     #define stbir__simdf_swiz( reg, one, two, three, four ) vreinterpretq_f32_u8( vcombine_u8( \
         vtbl2_u8( stbir_make8x2( reg ), stbir_make8( one, two ) ), \
         vtbl2_u8( stbir_make8x2( reg ), stbir_make8( three, four ) ) ) )
+
+    // The fixed swizzles, each as the one or two instructions it is (the general one above is two table lookups).
+    #define stbir__simdf_0123to0000( out, reg ) (out) = vdupq_lane_f32( vget_low_f32( reg ), 0 )
+    #define stbir__simdf_0123to1111( out, reg ) (out) = vdupq_lane_f32( vget_low_f32( reg ), 1 )
+    #define stbir__simdf_0123to2222( out, reg ) (out) = vdupq_lane_f32( vget_high_f32( reg ), 0 )
+    #define stbir__simdf_0123to3333( out, reg ) (out) = vdupq_lane_f32( vget_high_f32( reg ), 1 )
+    #define stbir__simdf_0123to0011( out, reg ) (out) = vzipq_f32( reg, reg ).val[0]
+    #define stbir__simdf_0123to2233( out, reg ) (out) = vzipq_f32( reg, reg ).val[1]
+    #define stbir__simdf_0123to0022( out, reg ) (out) = vtrnq_f32( reg, reg ).val[0]
+    #define stbir__simdf_0123to1133( out, reg ) (out) = vtrnq_f32( reg, reg ).val[1]
+    #define stbir__simdf_0123to1122( out, reg ) (out) = vzipq_f32( vextq_f32( reg, reg, 1 ), vextq_f32( reg, reg, 1 ) ).val[0]
+    #define stbir__simdf_0123to2333( out, reg ) (out) = vextq_f32( reg, vdupq_lane_f32( vget_high_f32( reg ), 1 ), 2 )
+    #define stbir__simdf_0123to0001( out, reg ) (out) = vsetq_lane_f32( vgetq_lane_f32( reg, 1 ), vdupq_lane_f32( vget_low_f32( reg ), 0 ), 3 )
+    #define stbir__simdf_0123to2103( out, reg ) (out) = vsetq_lane_f32( vgetq_lane_f32( reg, 0 ), vsetq_lane_f32( vgetq_lane_f32( reg, 2 ), reg, 0 ), 2 )
+    #define stbir__simdf_0123to3210( out, reg ) (out) = vextq_f32( vrev64q_f32( reg ), vrev64q_f32( reg ), 2 )
+
+    // a coefficient in one lane of a register (see the general definitions): here the multiply is by element,
+    //   so the coefficient register is used as it is. The fused multiply-add has no by-element form on 32-bit
+    //   ARM, so with STBIR_USE_FMA the general definitions replicate the lane.
+    #ifndef STBIR_USE_FMA
+    #define stbir__simdf_half_with_lane( reg, lane ) ( ( (lane) < 2 ) ? vget_low_f32( reg ) : vget_high_f32( reg ) )
+    #define stbir__simdf_lane_coeff( out, coeffs, lane ) (out) = (coeffs)
+    #define stbir__simdf_lane_coeffs4( c0, c1, c2, c3, ptr ) (c0) = (c1) = (c2) = (c3) = vld1q_f32( (float const*)(ptr) )
+    #define stbir__simdf_mult_lane( out, reg, coeff, lane ) (out) = vmulq_lane_f32( reg, stbir__simdf_half_with_lane( coeff, lane ), (lane) & 1 )
+    #define stbir__simdf_mult_lane_mem( out, coeff, lane, ptr ) (out) = vmulq_lane_f32( vld1q_f32( (float const*)(ptr) ), stbir__simdf_half_with_lane( coeff, lane ), (lane) & 1 )
+    #define stbir__simdf_madd_lane( out, add, reg, coeff, lane ) (out) = vaddq_f32( add, vmulq_lane_f32( reg, stbir__simdf_half_with_lane( coeff, lane ), (lane) & 1 ) )
+    #define stbir__simdf_madd_lane_mem( out, add, coeff, lane, ptr ) (out) = vaddq_f32( add, vmulq_lane_f32( vld1q_f32( (float const*)(ptr) ), stbir__simdf_half_with_lane( coeff, lane ), (lane) & 1 ) )
+    #endif
 
     #define stbir__simdi_16madd( out, reg0, reg1 ) \
     { \
@@ -2732,6 +2831,7 @@ static stbir__inline stbir_uint8 stbir__linear_to_srgb_uchar(float in)
 
 #ifdef STBIR_SIMD
 
+#ifndef STBIR_NEON  // NEON defines the fixed swizzles itself
 #define stbir__simdf_0123to3333( out, reg ) (out) = stbir__simdf_swiz( reg, 3,3,3,3 )
 #define stbir__simdf_0123to2222( out, reg ) (out) = stbir__simdf_swiz( reg, 2,2,2,2 )
 #define stbir__simdf_0123to1111( out, reg ) (out) = stbir__simdf_swiz( reg, 1,1,1,1 )
@@ -2749,6 +2849,32 @@ static stbir__inline stbir_uint8 stbir__linear_to_srgb_uchar(float in)
 #define stbir__simdf_0123to1133( out, reg ) (out) = stbir__simdf_swiz( reg, 1,1,3,3 )
 #define stbir__simdf_0123to0022( out, reg ) (out) = stbir__simdf_swiz( reg, 0,0,2,2 )
 #define stbir__simdf_0123to1032( out, reg ) (out) = stbir__simdf_swiz( reg, 1,0,3,2 )
+#endif
+
+// A coefficient that sits in one lane of a register, for the gathers that give every channel of a pixel the same
+//   coefficient: stbir__simdf_lane_coeff( c, coeffs, lane ) makes c ready, and the _lane multiplies take c and the
+//   same lane number. Where the hardware multiplies by an element, the platform defines these itself: c is then
+//   the coefficient register as it is, and no instruction is spent on replicating the lane. Otherwise c is the
+//   lane replicated, and the multiplies are the ordinary ones. The _mem forms take the other factor from memory.
+//   stbir__simdf_lane_coeffs4( c0, c1, c2, c3, ptr ) makes four at once from four coefficients in memory, for lanes
+//   0 to 3 in that order (with a multiply by element, all four are the one register that was loaded).
+#ifndef stbir__simdf_lane_coeff
+#define stbir__simdf_lane_coeff( out, coeffs, lane ) stbir__simdf_0123to##lane##lane##lane##lane( out, coeffs )
+#define stbir__simdf_lane_coeffs4( c0, c1, c2, c3, ptr ) stbir__simdf_load1frep4( c0, (ptr)[0] ); stbir__simdf_load1frep4( c1, (ptr)[1] ); stbir__simdf_load1frep4( c2, (ptr)[2] ); stbir__simdf_load1frep4( c3, (ptr)[3] )
+#define stbir__simdf_mult_lane( out, reg, coeff, lane ) stbir__simdf_mult( out, reg, coeff )
+#define stbir__simdf_mult_lane_mem( out, coeff, lane, ptr ) stbir__simdf_mult_mem( out, coeff, ptr )
+#define stbir__simdf_madd_lane( out, add, reg, coeff, lane ) stbir__simdf_madd( out, add, reg, coeff )
+#define stbir__simdf_madd_lane_mem( out, add, coeff, lane, ptr ) stbir__simdf_madd_mem( out, add, coeff, ptr )
+#endif
+
+// The two-register swizzles of the three channel flip (lanes 0123 of the first register, ABCD of the second),
+//   where there is a two-register swizzle at all.
+#if defined( stbir__simdf_swiz2 ) && !defined( stbir__simdf_0123ABCDto210B )
+#define stbir__simdf_0123ABCDto210B( out, reg0, reg1 ) (out) = stbir__simdf_swiz2( reg0, reg1, 2, 1, 0, 5 )
+#define stbir__simdf_0123ABCDtoA3CD( out, reg0, reg1 ) (out) = stbir__simdf_swiz2( reg0, reg1, 4, 3, 6, 7 )
+#define stbir__simdf_0123ABCDto01A3( out, reg0, reg1 ) (out) = stbir__simdf_swiz2( reg0, reg1, 0, 1, 4, 3 )
+#define stbir__simdf_0123ABCDto2DCB( out, reg0, reg1 ) (out) = stbir__simdf_swiz2( reg0, reg1, 2, 7, 6, 5 )
+#endif
 
 typedef union stbir__simdi_u32
 {
@@ -5186,10 +5312,10 @@ static void stbir__simple_flip_3ch( float * decode_buffer, ptrdiff_t width_times
         stbir__simdf_load( b, decode+4 );
         stbir__simdf_load( c, decode+8 );
 
-        na = stbir__simdf_swiz2( a, b, 2, 1, 0, 5 );   
-        b  = stbir__simdf_swiz2( a, b, 4, 3, 6, 7 );   
-        nb = stbir__simdf_swiz2( b, c, 0, 1, 4, 3 );   
-        c  = stbir__simdf_swiz2( b, c, 2, 7, 6, 5 );   
+        stbir__simdf_0123ABCDto210B( na, a, b );
+        stbir__simdf_0123ABCDtoA3CD( b, a, b );
+        stbir__simdf_0123ABCDto01A3( nb, b, c );
+        stbir__simdf_0123ABCDto2DCB( c, b, c );
 
         stbir__simdf_store( decode, na );
         stbir__simdf_store( decode+4, nb ); 
@@ -5744,9 +5870,9 @@ static void stbir__decode_scanline(stbir__info const * stbir_info, int n, float 
     stbir__simdf_load( cs, hc );             \
     stbir__simdf_0123to0011( c, cs );        \
     stbir__simdf_mult_mem( tot, c, decode ); \
-    stbir__simdf_0123to2222( c, cs );        \
+    stbir__simdf_lane_coeff( c, cs, 2 );     \
     stbir__simdf_load2z( d, decode+4 );      \
-    stbir__simdf_madd( tot, tot, d, c );
+    stbir__simdf_madd_lane( tot, tot, d, c, 2 );
 
 #define stbir__store_output_tiny()                \
     stbir__simdf_0123to2301( c, tot );            \
@@ -5882,9 +6008,9 @@ static void stbir__decode_scanline(stbir__info const * stbir_info, int n, float 
     stbir__simdf_load( cs, hc + (ofs) );                    \
     stbir__simdf_0123to0011( c, cs );                       \
     stbir__simdf_madd_mem( tot0, tot0, c, decode+(ofs)*2 ); \
-    stbir__simdf_0123to2222( c, cs );                       \
+    stbir__simdf_lane_coeff( c, cs, 2 );                    \
     stbir__simdf_load2z( d, decode + (ofs) * 2 + 4 );       \
-    stbir__simdf_madd( tot1, tot1, d, c ); }
+    stbir__simdf_madd_lane( tot1, tot1, d, c, 2 ); }
 
 #define stbir__store_output()                     \
     stbir__simdf_add( tot0, tot0, tot1 );         \
@@ -6011,30 +6137,30 @@ static void stbir__decode_scanline(stbir__info const * stbir_info, int n, float 
     stbir__simdf_load( d, decode );   \
     stbir__simdf_mult( tot, d, c );
 
-#define stbir__2_coeff_only()         \
-    stbir__simdf tot,c,cs,d;          \
-    STBIR_SIMD_NO_UNROLL(decode);     \
-    stbir__simdf_load2( cs, hc );     \
-    stbir__simdf_0123to0000( c, cs ); \
-    stbir__simdf_load( d, decode );   \
-    stbir__simdf_mult( tot, d, c );   \
-    stbir__simdf_0123to1111( c, cs ); \
-    stbir__simdf_load( d, decode+3 ); \
-    stbir__simdf_madd( tot, tot, d, c );
+#define stbir__2_coeff_only()               \
+    stbir__simdf tot,c,cs,d;                \
+    STBIR_SIMD_NO_UNROLL(decode);           \
+    stbir__simdf_load2( cs, hc );           \
+    stbir__simdf_lane_coeff( c, cs, 0 );    \
+    stbir__simdf_load( d, decode );         \
+    stbir__simdf_mult_lane( tot, d, c, 0 ); \
+    stbir__simdf_lane_coeff( c, cs, 1 );    \
+    stbir__simdf_load( d, decode+3 );       \
+    stbir__simdf_madd_lane( tot, tot, d, c, 1 );
 
-#define stbir__3_coeff_only()            \
-    stbir__simdf tot,c,d,cs;             \
-    STBIR_SIMD_NO_UNROLL(decode);        \
-    stbir__simdf_load( cs, hc );         \
-    stbir__simdf_0123to0000( c, cs );    \
-    stbir__simdf_load( d, decode );      \
-    stbir__simdf_mult( tot, d, c );      \
-    stbir__simdf_0123to1111( c, cs );    \
-    stbir__simdf_load( d, decode+3 );    \
-    stbir__simdf_madd( tot, tot, d, c ); \
-    stbir__simdf_0123to2222( c, cs );    \
-    stbir__simdf_load( d, decode+6 );    \
-    stbir__simdf_madd( tot, tot, d, c );
+#define stbir__3_coeff_only()                    \
+    stbir__simdf tot,c,d,cs;                     \
+    STBIR_SIMD_NO_UNROLL(decode);                \
+    stbir__simdf_load( cs, hc );                 \
+    stbir__simdf_lane_coeff( c, cs, 0 );         \
+    stbir__simdf_load( d, decode );              \
+    stbir__simdf_mult_lane( tot, d, c, 0 );      \
+    stbir__simdf_lane_coeff( c, cs, 1 );         \
+    stbir__simdf_load( d, decode+3 );            \
+    stbir__simdf_madd_lane( tot, tot, d, c, 1 ); \
+    stbir__simdf_lane_coeff( c, cs, 2 );         \
+    stbir__simdf_load( d, decode+6 );            \
+    stbir__simdf_madd_lane( tot, tot, d, c, 2 );
 
 #define stbir__store_output_tiny()                \
     stbir__simdf_store2( output, tot );           \
@@ -6195,9 +6321,9 @@ static void stbir__decode_scanline(stbir__info const * stbir_info, int n, float 
     stbir__simdf_madd_mem( tot0, tot0, c, decode+(ofs)*3 );   \
     stbir__simdf_0123to1122( c, cs );                         \
     stbir__simdf_madd_mem( tot1, tot1, c, decode+(ofs)*3+4 ); \
-    stbir__simdf_0123to2222( c, cs );                         \
+    stbir__simdf_lane_coeff( c, cs, 2 );                      \
     stbir__simdf_load1z( d, decode+(ofs)*3+8 );               \
-    stbir__simdf_madd( tot2, tot2, c, d );  }
+    stbir__simdf_madd_lane( tot2, tot2, d, c, 2 );  }
 
 // polyphase period 1 for 3 channels (when have exact downsamples 2:1, 3:1, etc - common for mipmaps)
 #define stbir__period1_setup_4()  stbir__simdf P0a, P0b, P0c, cs; stbir__simdf_load( cs, hc ); stbir__simdf_0123to0001( P0a, cs ); stbir__simdf_0123to1122( P0b, cs ); stbir__simdf_0123to2333( P0c, cs );
@@ -6406,32 +6532,32 @@ static void stbir__decode_scanline(stbir__info const * stbir_info, int n, float 
 
 #ifdef STBIR_SIMD
 
-#define stbir__1_coeff_only()             \
-    stbir__simdf tot,c;                   \
-    STBIR_SIMD_NO_UNROLL(decode);         \
-    stbir__simdf_load1( c, hc );          \
-    stbir__simdf_0123to0000( c, c );      \
-    stbir__simdf_mult_mem( tot, c, decode );
+#define stbir__1_coeff_only()           \
+    stbir__simdf tot,c;                 \
+    STBIR_SIMD_NO_UNROLL(decode);       \
+    stbir__simdf_load1( c, hc );        \
+    stbir__simdf_lane_coeff( c, c, 0 ); \
+    stbir__simdf_mult_lane_mem( tot, c, 0, decode );
 
-#define stbir__2_coeff_only()                       \
-    stbir__simdf tot,c,cs;                          \
-    STBIR_SIMD_NO_UNROLL(decode);                   \
-    stbir__simdf_load2( cs, hc );                   \
-    stbir__simdf_0123to0000( c, cs );               \
-    stbir__simdf_mult_mem( tot, c, decode );        \
-    stbir__simdf_0123to1111( c, cs );               \
-    stbir__simdf_madd_mem( tot, tot, c, decode+4 );
+#define stbir__2_coeff_only()                        \
+    stbir__simdf tot,c,cs;                           \
+    STBIR_SIMD_NO_UNROLL(decode);                    \
+    stbir__simdf_load2( cs, hc );                    \
+    stbir__simdf_lane_coeff( c, cs, 0 );             \
+    stbir__simdf_mult_lane_mem( tot, c, 0, decode ); \
+    stbir__simdf_lane_coeff( c, cs, 1 );             \
+    stbir__simdf_madd_lane_mem( tot, tot, c, 1, decode+4 );
 
-#define stbir__3_coeff_only()                       \
-    stbir__simdf tot,c,cs;                          \
-    STBIR_SIMD_NO_UNROLL(decode);                   \
-    stbir__simdf_load( cs, hc );                    \
-    stbir__simdf_0123to0000( c, cs );               \
-    stbir__simdf_mult_mem( tot, c, decode );        \
-    stbir__simdf_0123to1111( c, cs );               \
-    stbir__simdf_madd_mem( tot, tot, c, decode+4 ); \
-    stbir__simdf_0123to2222( c, cs );               \
-    stbir__simdf_madd_mem( tot, tot, c, decode+8 );
+#define stbir__3_coeff_only()                               \
+    stbir__simdf tot,c,cs;                                  \
+    STBIR_SIMD_NO_UNROLL(decode);                           \
+    stbir__simdf_load( cs, hc );                            \
+    stbir__simdf_lane_coeff( c, cs, 0 );                    \
+    stbir__simdf_mult_lane_mem( tot, c, 0, decode );        \
+    stbir__simdf_lane_coeff( c, cs, 1 );                    \
+    stbir__simdf_madd_lane_mem( tot, tot, c, 1, decode+4 ); \
+    stbir__simdf_lane_coeff( c, cs, 2 );                    \
+    stbir__simdf_madd_lane_mem( tot, tot, c, 2, decode+8 );
 
 #define stbir__store_output_tiny()                \
     stbir__simdf_store( output, tot );            \
@@ -6523,96 +6649,96 @@ static void stbir__decode_scanline(stbir__info const * stbir_info, int n, float 
 
 #else
 
-#define stbir__4_coeff_start()                        \
-    stbir__simdf tot0,tot1,c,cs;                      \
-    STBIR_SIMD_NO_UNROLL(decode);                     \
-    stbir__simdf_load( cs, hc );                      \
-    stbir__simdf_0123to0000( c, cs );                 \
-    stbir__simdf_mult_mem( tot0, c, decode );         \
-    stbir__simdf_0123to1111( c, cs );                 \
-    stbir__simdf_mult_mem( tot1, c, decode+4 );       \
-    stbir__simdf_0123to2222( c, cs );                 \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+8 ); \
-    stbir__simdf_0123to3333( c, cs );                 \
-    stbir__simdf_madd_mem( tot1, tot1, c, decode+12 );
-
-#define stbir__4_coeff_continue_from_4( ofs )                  \
-    STBIR_SIMD_NO_UNROLL(decode);                              \
-    stbir__simdf_load( cs, hc + (ofs) );                       \
-    stbir__simdf_0123to0000( c, cs );                          \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+(ofs)*4 );    \
-    stbir__simdf_0123to1111( c, cs );                          \
-    stbir__simdf_madd_mem( tot1, tot1, c, decode+(ofs)*4+4 );  \
-    stbir__simdf_0123to2222( c, cs );                          \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+(ofs)*4+8 );  \
-    stbir__simdf_0123to3333( c, cs );                          \
-    stbir__simdf_madd_mem( tot1, tot1, c, decode+(ofs)*4+12 );
-
-#define stbir__1_coeff_remnant( ofs )                       \
-    STBIR_SIMD_NO_UNROLL(decode);                           \
-    stbir__simdf_load1( c, hc + (ofs) );                    \
-    stbir__simdf_0123to0000( c, c );                        \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+(ofs)*4 );
-
-#define stbir__2_coeff_remnant( ofs )                         \
+#define stbir__4_coeff_start()                                \
+    stbir__simdf tot0,tot1,c,cs;                              \
     STBIR_SIMD_NO_UNROLL(decode);                             \
-    stbir__simdf_load2( cs, hc + (ofs) );                     \
-    stbir__simdf_0123to0000( c, cs );                         \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+(ofs)*4 );   \
-    stbir__simdf_0123to1111( c, cs );                         \
-    stbir__simdf_madd_mem( tot1, tot1, c, decode+(ofs)*4+4 );
+    stbir__simdf_load( cs, hc );                              \
+    stbir__simdf_lane_coeff( c, cs, 0 );                      \
+    stbir__simdf_mult_lane_mem( tot0, c, 0, decode );         \
+    stbir__simdf_lane_coeff( c, cs, 1 );                      \
+    stbir__simdf_mult_lane_mem( tot1, c, 1, decode+4 );       \
+    stbir__simdf_lane_coeff( c, cs, 2 );                      \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 2, decode+8 ); \
+    stbir__simdf_lane_coeff( c, cs, 3 );                      \
+    stbir__simdf_madd_lane_mem( tot1, tot1, c, 3, decode+12 );
 
-#define stbir__3_coeff_remnant( ofs )                          \
-    STBIR_SIMD_NO_UNROLL(decode);                              \
-    stbir__simdf_load( cs, hc + (ofs) );                       \
-    stbir__simdf_0123to0000( c, cs );                          \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+(ofs)*4 );    \
-    stbir__simdf_0123to1111( c, cs );                          \
-    stbir__simdf_madd_mem( tot1, tot1, c, decode+(ofs)*4+4 );  \
-    stbir__simdf_0123to2222( c, cs );                          \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+(ofs)*4+8 );
+#define stbir__4_coeff_continue_from_4( ofs )                         \
+    STBIR_SIMD_NO_UNROLL(decode);                                     \
+    stbir__simdf_load( cs, hc + (ofs) );                              \
+    stbir__simdf_lane_coeff( c, cs, 0 );                              \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 0, decode+(ofs)*4 );   \
+    stbir__simdf_lane_coeff( c, cs, 1 );                              \
+    stbir__simdf_madd_lane_mem( tot1, tot1, c, 1, decode+(ofs)*4+4 ); \
+    stbir__simdf_lane_coeff( c, cs, 2 );                              \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 2, decode+(ofs)*4+8 ); \
+    stbir__simdf_lane_coeff( c, cs, 3 );                              \
+    stbir__simdf_madd_lane_mem( tot1, tot1, c, 3, decode+(ofs)*4+12 );
+
+#define stbir__1_coeff_remnant( ofs )    \
+    STBIR_SIMD_NO_UNROLL(decode);        \
+    stbir__simdf_load1( c, hc + (ofs) ); \
+    stbir__simdf_lane_coeff( c, c, 0 );  \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 0, decode+(ofs)*4 );
+
+#define stbir__2_coeff_remnant( ofs )                               \
+    STBIR_SIMD_NO_UNROLL(decode);                                   \
+    stbir__simdf_load2( cs, hc + (ofs) );                           \
+    stbir__simdf_lane_coeff( c, cs, 0 );                            \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 0, decode+(ofs)*4 ); \
+    stbir__simdf_lane_coeff( c, cs, 1 );                            \
+    stbir__simdf_madd_lane_mem( tot1, tot1, c, 1, decode+(ofs)*4+4 );
+
+#define stbir__3_coeff_remnant( ofs )                                 \
+    STBIR_SIMD_NO_UNROLL(decode);                                     \
+    stbir__simdf_load( cs, hc + (ofs) );                              \
+    stbir__simdf_lane_coeff( c, cs, 0 );                              \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 0, decode+(ofs)*4 );   \
+    stbir__simdf_lane_coeff( c, cs, 1 );                              \
+    stbir__simdf_madd_lane_mem( tot1, tot1, c, 1, decode+(ofs)*4+4 ); \
+    stbir__simdf_lane_coeff( c, cs, 2 );                              \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 2, decode+(ofs)*4+8 );
 
 // polyphase period 1 for 4 channels (when have exact downsamples 2:1, 3:1, etc - common for mipmaps)
-#define stbir__period1_setup_4()  stbir__simdf P0, P1, P2, P3; stbir__simdf_load1frep4( P0, hc[0] ); stbir__simdf_load1frep4( P1, hc[1] ); stbir__simdf_load1frep4( P2, hc[2] ); stbir__simdf_load1frep4( P3, hc[3] );
+#define stbir__period1_setup_4()  stbir__simdf P0, P1, P2, P3; stbir__simdf_lane_coeffs4( P0, P1, P2, P3, hc );
 #define stbir__period1_setup_5()  stbir__simdf PR; stbir__period1_setup_4() stbir__simdf_load1frep4( PR, hc[4] );
-#define stbir__period1_setup_8()  stbir__simdf P4, P5, P6, P7; stbir__period1_setup_4() stbir__simdf_load1frep4( P4, hc[4] ); stbir__simdf_load1frep4( P5, hc[5] ); stbir__simdf_load1frep4( P6, hc[6] ); stbir__simdf_load1frep4( P7, hc[7] );
+#define stbir__period1_setup_8()  stbir__simdf P4, P5, P6, P7; stbir__period1_setup_4() stbir__simdf_lane_coeffs4( P4, P5, P6, P7, hc + 4 );
 #define stbir__period1_setup_9()  stbir__simdf PR; stbir__period1_setup_8() stbir__simdf_load1frep4( PR, hc[8] );
 #define stbir__period1_setup_11() stbir__simdf P8, P9, P10; stbir__period1_setup_8() stbir__simdf_load1frep4( P8, hc[8] ); stbir__simdf_load1frep4( P9, hc[9] ); stbir__simdf_load1frep4( P10, hc[10] );
-#define stbir__period1_setup_12() stbir__simdf P8, P9, P10, P11; stbir__period1_setup_8() stbir__simdf_load1frep4( P8, hc[8] ); stbir__simdf_load1frep4( P9, hc[9] ); stbir__simdf_load1frep4( P10, hc[10] ); stbir__simdf_load1frep4( P11, hc[11] );
+#define stbir__period1_setup_12() stbir__simdf P8, P9, P10, P11; stbir__period1_setup_8() stbir__simdf_lane_coeffs4( P8, P9, P10, P11, hc + 8 );
 #define stbir__period1_setup_13() stbir__simdf PR; stbir__period1_setup_12() stbir__simdf_load1frep4( PR, hc[12] );
-#define stbir__period1_setup_16() stbir__simdf P12, P13, P14, P15; stbir__period1_setup_12() stbir__simdf_load1frep4( P12, hc[12] ); stbir__simdf_load1frep4( P13, hc[13] ); stbir__simdf_load1frep4( P14, hc[14] ); stbir__simdf_load1frep4( P15, hc[15] );
+#define stbir__period1_setup_16() stbir__simdf P12, P13, P14, P15; stbir__period1_setup_12() stbir__simdf_lane_coeffs4( P12, P13, P14, P15, hc + 12 );
 #define stbir__period1_setup_17() stbir__simdf PR; stbir__period1_setup_16() stbir__simdf_load1frep4( PR, hc[16] );
 
-#define stbir__period1_4_coeff_start()                   \
-    stbir__simdf tot0, tot1;                             \
-    STBIR_SIMD_NO_UNROLL(decode);                        \
-    stbir__simdf_mult_mem( tot0, P0, decode );           \
-    stbir__simdf_mult_mem( tot1, P1, decode + 4 );       \
-    stbir__simdf_madd_mem( tot0, tot0, P2, decode + 8 ); \
-    stbir__simdf_madd_mem( tot1, tot1, P3, decode + 12 );
+#define stbir__period1_4_coeff_start()                           \
+    stbir__simdf tot0, tot1;                                     \
+    STBIR_SIMD_NO_UNROLL(decode);                                \
+    stbir__simdf_mult_lane_mem( tot0, P0, 0, decode );           \
+    stbir__simdf_mult_lane_mem( tot1, P1, 1, decode + 4 );       \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P2, 2, decode + 8 ); \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P3, 3, decode + 12 );
 
-#define stbir__period1_4_coeff_continue()                  \
-    stbir__simdf_madd_mem( tot0, tot0, P4, decode + 16 ); \
-    stbir__simdf_madd_mem( tot1, tot1, P5, decode + 20 ); \
-    stbir__simdf_madd_mem( tot0, tot0, P6, decode + 24 ); \
-    stbir__simdf_madd_mem( tot1, tot1, P7, decode + 28 );
-#define stbir__period1_4_coeff_continue2()                 \
-    stbir__simdf_madd_mem( tot0, tot0, P8, decode + 32 ); \
-    stbir__simdf_madd_mem( tot1, tot1, P9, decode + 36 ); \
-    stbir__simdf_madd_mem( tot0, tot0, P10, decode + 40 ); \
-    stbir__simdf_madd_mem( tot1, tot1, P11, decode + 44 );
-#define stbir__period1_4_coeff_continue3()                 \
-    stbir__simdf_madd_mem( tot0, tot0, P12, decode + 48 ); \
-    stbir__simdf_madd_mem( tot1, tot1, P13, decode + 52 ); \
-    stbir__simdf_madd_mem( tot0, tot0, P14, decode + 56 ); \
-    stbir__simdf_madd_mem( tot1, tot1, P15, decode + 60 );
+#define stbir__period1_4_coeff_continue()                         \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P4, 0, decode + 16 ); \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P5, 1, decode + 20 ); \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P6, 2, decode + 24 ); \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P7, 3, decode + 28 );
+#define stbir__period1_4_coeff_continue2()                         \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P8, 0, decode + 32 );  \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P9, 1, decode + 36 );  \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P10, 2, decode + 40 ); \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P11, 3, decode + 44 );
+#define stbir__period1_4_coeff_continue3()                         \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P12, 0, decode + 48 ); \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P13, 1, decode + 52 ); \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P14, 2, decode + 56 ); \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P15, 3, decode + 60 );
 
 #define stbir__period1_1_coeff_remnant( ofs )              \
     stbir__simdf_madd_mem( tot0, tot0, PR, decode + (ofs) * 4 );
-#define stbir__period1_3_coeff_remnant( ofs )                       \
-    stbir__simdf_madd_mem( tot0, tot0, P8, decode + (ofs) * 4 );      \
-    stbir__simdf_madd_mem( tot1, tot1, P9, decode + (ofs) * 4 + 4 );  \
-    stbir__simdf_madd_mem( tot0, tot0, P10, decode + (ofs) * 4 + 8 );
+#define stbir__period1_3_coeff_remnant( ofs )                                \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P8, 0, decode + (ofs) * 4 );     \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P9, 1, decode + (ofs) * 4 + 4 ); \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P10, 2, decode + (ofs) * 4 + 8 );
 
 #define stbir__period1_store_output()                  \
     stbir__simdf_add( tot0, tot0, tot1 );              \
@@ -6786,38 +6912,38 @@ static void stbir__decode_scanline(stbir__info const * stbir_info, int n, float 
 
 #ifdef STBIR_SIMD
 
-#define stbir__1_coeff_only()                   \
-    stbir__simdf tot0,tot1,c;                   \
-    STBIR_SIMD_NO_UNROLL(decode);               \
-    stbir__simdf_load1( c, hc );                \
-    stbir__simdf_0123to0000( c, c );            \
-    stbir__simdf_mult_mem( tot0, c, decode );   \
-    stbir__simdf_mult_mem( tot1, c, decode+3 );
-
-#define stbir__2_coeff_only()                         \
-    stbir__simdf tot0,tot1,c,cs;                      \
+#define stbir__1_coeff_only()                         \
+    stbir__simdf tot0,tot1,c;                         \
     STBIR_SIMD_NO_UNROLL(decode);                     \
-    stbir__simdf_load2( cs, hc );                     \
-    stbir__simdf_0123to0000( c, cs );                 \
-    stbir__simdf_mult_mem( tot0, c, decode );         \
-    stbir__simdf_mult_mem( tot1, c, decode+3 );       \
-    stbir__simdf_0123to1111( c, cs );                 \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+7 ); \
-    stbir__simdf_madd_mem( tot1, tot1, c,decode+10 );
+    stbir__simdf_load1( c, hc );                      \
+    stbir__simdf_lane_coeff( c, c, 0 );               \
+    stbir__simdf_mult_lane_mem( tot0, c, 0, decode ); \
+    stbir__simdf_mult_lane_mem( tot1, c, 0, decode+3 );
 
-#define stbir__3_coeff_only()                           \
-    stbir__simdf tot0,tot1,c,cs;                        \
-    STBIR_SIMD_NO_UNROLL(decode);                       \
-    stbir__simdf_load( cs, hc );                        \
-    stbir__simdf_0123to0000( c, cs );                   \
-    stbir__simdf_mult_mem( tot0, c, decode );           \
-    stbir__simdf_mult_mem( tot1, c, decode+3 );         \
-    stbir__simdf_0123to1111( c, cs );                   \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+7 );   \
-    stbir__simdf_madd_mem( tot1, tot1, c, decode+10 );  \
-    stbir__simdf_0123to2222( c, cs );                   \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+14 );  \
-    stbir__simdf_madd_mem( tot1, tot1, c, decode+17 );
+#define stbir__2_coeff_only()                                 \
+    stbir__simdf tot0,tot1,c,cs;                              \
+    STBIR_SIMD_NO_UNROLL(decode);                             \
+    stbir__simdf_load2( cs, hc );                             \
+    stbir__simdf_lane_coeff( c, cs, 0 );                      \
+    stbir__simdf_mult_lane_mem( tot0, c, 0, decode );         \
+    stbir__simdf_mult_lane_mem( tot1, c, 0, decode+3 );       \
+    stbir__simdf_lane_coeff( c, cs, 1 );                      \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 1, decode+7 ); \
+    stbir__simdf_madd_lane_mem( tot1, tot1, c, 1, decode+10 );
+
+#define stbir__3_coeff_only()                                  \
+    stbir__simdf tot0,tot1,c,cs;                               \
+    STBIR_SIMD_NO_UNROLL(decode);                              \
+    stbir__simdf_load( cs, hc );                               \
+    stbir__simdf_lane_coeff( c, cs, 0 );                       \
+    stbir__simdf_mult_lane_mem( tot0, c, 0, decode );          \
+    stbir__simdf_mult_lane_mem( tot1, c, 0, decode+3 );        \
+    stbir__simdf_lane_coeff( c, cs, 1 );                       \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 1, decode+7 );  \
+    stbir__simdf_madd_lane_mem( tot1, tot1, c, 1, decode+10 ); \
+    stbir__simdf_lane_coeff( c, cs, 2 );                       \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 2, decode+14 ); \
+    stbir__simdf_madd_lane_mem( tot1, tot1, c, 2, decode+17 );
 
 #define stbir__store_output_tiny()                \
     stbir__simdf_store( output+3, tot1 );         \
@@ -6944,130 +7070,130 @@ static void stbir__decode_scanline(stbir__info const * stbir_info, int n, float 
 
 #else
 
-#define stbir__4_coeff_start()                    \
-    stbir__simdf tot0,tot1,tot2,tot3,c,cs;        \
-    STBIR_SIMD_NO_UNROLL(decode);                 \
-    stbir__simdf_load( cs, hc );                  \
-    stbir__simdf_0123to0000( c, cs );             \
-    stbir__simdf_mult_mem( tot0, c, decode );     \
-    stbir__simdf_mult_mem( tot1, c, decode+3 );   \
-    stbir__simdf_0123to1111( c, cs );             \
-    stbir__simdf_mult_mem( tot2, c, decode+7 );   \
-    stbir__simdf_mult_mem( tot3, c, decode+10 );  \
-    stbir__simdf_0123to2222( c, cs );             \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+14 );  \
-    stbir__simdf_madd_mem( tot1, tot1, c, decode+17 );  \
-    stbir__simdf_0123to3333( c, cs );                   \
-    stbir__simdf_madd_mem( tot2, tot2, c, decode+21 );  \
-    stbir__simdf_madd_mem( tot3, tot3, c, decode+24 );
+#define stbir__4_coeff_start()                                 \
+    stbir__simdf tot0,tot1,tot2,tot3,c,cs;                     \
+    STBIR_SIMD_NO_UNROLL(decode);                              \
+    stbir__simdf_load( cs, hc );                               \
+    stbir__simdf_lane_coeff( c, cs, 0 );                       \
+    stbir__simdf_mult_lane_mem( tot0, c, 0, decode );          \
+    stbir__simdf_mult_lane_mem( tot1, c, 0, decode+3 );        \
+    stbir__simdf_lane_coeff( c, cs, 1 );                       \
+    stbir__simdf_mult_lane_mem( tot2, c, 1, decode+7 );        \
+    stbir__simdf_mult_lane_mem( tot3, c, 1, decode+10 );       \
+    stbir__simdf_lane_coeff( c, cs, 2 );                       \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 2, decode+14 ); \
+    stbir__simdf_madd_lane_mem( tot1, tot1, c, 2, decode+17 ); \
+    stbir__simdf_lane_coeff( c, cs, 3 );                       \
+    stbir__simdf_madd_lane_mem( tot2, tot2, c, 3, decode+21 ); \
+    stbir__simdf_madd_lane_mem( tot3, tot3, c, 3, decode+24 );
 
-#define stbir__4_coeff_continue_from_4( ofs )                   \
-    STBIR_SIMD_NO_UNROLL(decode);                               \
-    stbir__simdf_load( cs, hc + (ofs) );                        \
-    stbir__simdf_0123to0000( c, cs );                           \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+(ofs)*7 );     \
-    stbir__simdf_madd_mem( tot1, tot1, c, decode+(ofs)*7+3 );   \
-    stbir__simdf_0123to1111( c, cs );                           \
-    stbir__simdf_madd_mem( tot2, tot2, c, decode+(ofs)*7+7 );   \
-    stbir__simdf_madd_mem( tot3, tot3, c, decode+(ofs)*7+10 );  \
-    stbir__simdf_0123to2222( c, cs );                           \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+(ofs)*7+14 );  \
-    stbir__simdf_madd_mem( tot1, tot1, c, decode+(ofs)*7+17 );  \
-    stbir__simdf_0123to3333( c, cs );                           \
-    stbir__simdf_madd_mem( tot2, tot2, c, decode+(ofs)*7+21 );  \
-    stbir__simdf_madd_mem( tot3, tot3, c, decode+(ofs)*7+24 );
+#define stbir__4_coeff_continue_from_4( ofs )                          \
+    STBIR_SIMD_NO_UNROLL(decode);                                      \
+    stbir__simdf_load( cs, hc + (ofs) );                               \
+    stbir__simdf_lane_coeff( c, cs, 0 );                               \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 0, decode+(ofs)*7 );    \
+    stbir__simdf_madd_lane_mem( tot1, tot1, c, 0, decode+(ofs)*7+3 );  \
+    stbir__simdf_lane_coeff( c, cs, 1 );                               \
+    stbir__simdf_madd_lane_mem( tot2, tot2, c, 1, decode+(ofs)*7+7 );  \
+    stbir__simdf_madd_lane_mem( tot3, tot3, c, 1, decode+(ofs)*7+10 ); \
+    stbir__simdf_lane_coeff( c, cs, 2 );                               \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 2, decode+(ofs)*7+14 ); \
+    stbir__simdf_madd_lane_mem( tot1, tot1, c, 2, decode+(ofs)*7+17 ); \
+    stbir__simdf_lane_coeff( c, cs, 3 );                               \
+    stbir__simdf_madd_lane_mem( tot2, tot2, c, 3, decode+(ofs)*7+21 ); \
+    stbir__simdf_madd_lane_mem( tot3, tot3, c, 3, decode+(ofs)*7+24 );
 
-#define stbir__1_coeff_remnant( ofs )                           \
-    STBIR_SIMD_NO_UNROLL(decode);                               \
-    stbir__simdf_load1( c, hc + (ofs) );                        \
-    stbir__simdf_0123to0000( c, c );                            \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+(ofs)*7 );     \
-    stbir__simdf_madd_mem( tot1, tot1, c, decode+(ofs)*7+3 );   \
+#define stbir__1_coeff_remnant( ofs )                                 \
+    STBIR_SIMD_NO_UNROLL(decode);                                     \
+    stbir__simdf_load1( c, hc + (ofs) );                              \
+    stbir__simdf_lane_coeff( c, c, 0 );                               \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 0, decode+(ofs)*7 );   \
+    stbir__simdf_madd_lane_mem( tot1, tot1, c, 0, decode+(ofs)*7+3 ); \
 
-#define stbir__2_coeff_remnant( ofs )                           \
-    STBIR_SIMD_NO_UNROLL(decode);                               \
-    stbir__simdf_load2( cs, hc + (ofs) );                       \
-    stbir__simdf_0123to0000( c, cs );                           \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+(ofs)*7 );     \
-    stbir__simdf_madd_mem( tot1, tot1, c, decode+(ofs)*7+3 );   \
-    stbir__simdf_0123to1111( c, cs );                           \
-    stbir__simdf_madd_mem( tot2, tot2, c, decode+(ofs)*7+7 );   \
-    stbir__simdf_madd_mem( tot3, tot3, c, decode+(ofs)*7+10 );
+#define stbir__2_coeff_remnant( ofs )                                 \
+    STBIR_SIMD_NO_UNROLL(decode);                                     \
+    stbir__simdf_load2( cs, hc + (ofs) );                             \
+    stbir__simdf_lane_coeff( c, cs, 0 );                              \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 0, decode+(ofs)*7 );   \
+    stbir__simdf_madd_lane_mem( tot1, tot1, c, 0, decode+(ofs)*7+3 ); \
+    stbir__simdf_lane_coeff( c, cs, 1 );                              \
+    stbir__simdf_madd_lane_mem( tot2, tot2, c, 1, decode+(ofs)*7+7 ); \
+    stbir__simdf_madd_lane_mem( tot3, tot3, c, 1, decode+(ofs)*7+10 );
 
-#define stbir__3_coeff_remnant( ofs )                           \
-    STBIR_SIMD_NO_UNROLL(decode);                               \
-    stbir__simdf_load( cs, hc + (ofs) );                        \
-    stbir__simdf_0123to0000( c, cs );                           \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+(ofs)*7 );     \
-    stbir__simdf_madd_mem( tot1, tot1, c, decode+(ofs)*7+3 );   \
-    stbir__simdf_0123to1111( c, cs );                           \
-    stbir__simdf_madd_mem( tot2, tot2, c, decode+(ofs)*7+7 );   \
-    stbir__simdf_madd_mem( tot3, tot3, c, decode+(ofs)*7+10 );  \
-    stbir__simdf_0123to2222( c, cs );                           \
-    stbir__simdf_madd_mem( tot0, tot0, c, decode+(ofs)*7+14 );  \
-    stbir__simdf_madd_mem( tot1, tot1, c, decode+(ofs)*7+17 );
+#define stbir__3_coeff_remnant( ofs )                                  \
+    STBIR_SIMD_NO_UNROLL(decode);                                      \
+    stbir__simdf_load( cs, hc + (ofs) );                               \
+    stbir__simdf_lane_coeff( c, cs, 0 );                               \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 0, decode+(ofs)*7 );    \
+    stbir__simdf_madd_lane_mem( tot1, tot1, c, 0, decode+(ofs)*7+3 );  \
+    stbir__simdf_lane_coeff( c, cs, 1 );                               \
+    stbir__simdf_madd_lane_mem( tot2, tot2, c, 1, decode+(ofs)*7+7 );  \
+    stbir__simdf_madd_lane_mem( tot3, tot3, c, 1, decode+(ofs)*7+10 ); \
+    stbir__simdf_lane_coeff( c, cs, 2 );                               \
+    stbir__simdf_madd_lane_mem( tot0, tot0, c, 2, decode+(ofs)*7+14 ); \
+    stbir__simdf_madd_lane_mem( tot1, tot1, c, 2, decode+(ofs)*7+17 );
 
 // polyphase period 1 for 7 channels (when have exact downsamples 2:1, 3:1, etc - common for mipmaps)
-#define stbir__period1_setup_4()  stbir__simdf P0, P1, P2, P3; stbir__simdf_load1frep4( P0, hc[0] ); stbir__simdf_load1frep4( P1, hc[1] ); stbir__simdf_load1frep4( P2, hc[2] ); stbir__simdf_load1frep4( P3, hc[3] );
+#define stbir__period1_setup_4()  stbir__simdf P0, P1, P2, P3; stbir__simdf_lane_coeffs4( P0, P1, P2, P3, hc );
 #define stbir__period1_setup_5()  stbir__simdf PR; stbir__period1_setup_4() stbir__simdf_load1frep4( PR, hc[4] );
-#define stbir__period1_setup_8()  stbir__simdf P4, P5, P6, P7; stbir__period1_setup_4() stbir__simdf_load1frep4( P4, hc[4] ); stbir__simdf_load1frep4( P5, hc[5] ); stbir__simdf_load1frep4( P6, hc[6] ); stbir__simdf_load1frep4( P7, hc[7] );
+#define stbir__period1_setup_8()  stbir__simdf P4, P5, P6, P7; stbir__period1_setup_4() stbir__simdf_lane_coeffs4( P4, P5, P6, P7, hc + 4 );
 #define stbir__period1_setup_9()  stbir__simdf PR; stbir__period1_setup_8() stbir__simdf_load1frep4( PR, hc[8] );
 #define stbir__period1_setup_11() stbir__simdf P8, P9, P10; stbir__period1_setup_8() stbir__simdf_load1frep4( P8, hc[8] ); stbir__simdf_load1frep4( P9, hc[9] ); stbir__simdf_load1frep4( P10, hc[10] );
-#define stbir__period1_setup_12() stbir__simdf P8, P9, P10, P11; stbir__period1_setup_8() stbir__simdf_load1frep4( P8, hc[8] ); stbir__simdf_load1frep4( P9, hc[9] ); stbir__simdf_load1frep4( P10, hc[10] ); stbir__simdf_load1frep4( P11, hc[11] );
+#define stbir__period1_setup_12() stbir__simdf P8, P9, P10, P11; stbir__period1_setup_8() stbir__simdf_lane_coeffs4( P8, P9, P10, P11, hc + 8 );
 #define stbir__period1_setup_13() stbir__simdf PR; stbir__period1_setup_12() stbir__simdf_load1frep4( PR, hc[12] );
-#define stbir__period1_setup_16() stbir__simdf P12, P13, P14, P15; stbir__period1_setup_12() stbir__simdf_load1frep4( P12, hc[12] ); stbir__simdf_load1frep4( P13, hc[13] ); stbir__simdf_load1frep4( P14, hc[14] ); stbir__simdf_load1frep4( P15, hc[15] );
+#define stbir__period1_setup_16() stbir__simdf P12, P13, P14, P15; stbir__period1_setup_12() stbir__simdf_lane_coeffs4( P12, P13, P14, P15, hc + 12 );
 #define stbir__period1_setup_17() stbir__simdf PR; stbir__period1_setup_16() stbir__simdf_load1frep4( PR, hc[16] );
 
-#define stbir__period1_4_coeff_start()                      \
-    stbir__simdf tot0, tot1, tot2, tot3;                    \
-    STBIR_SIMD_NO_UNROLL(decode);                           \
-    stbir__simdf_mult_mem( tot0, P0, decode );              \
-    stbir__simdf_mult_mem( tot1, P0, decode + 3 );          \
-    stbir__simdf_mult_mem( tot2, P1, decode + 7 );          \
-    stbir__simdf_mult_mem( tot3, P1, decode + 10 );         \
-    stbir__simdf_madd_mem( tot0, tot0, P2, decode + 14 );   \
-    stbir__simdf_madd_mem( tot1, tot1, P2, decode + 17 );   \
-    stbir__simdf_madd_mem( tot2, tot2, P3, decode + 21 );   \
-    stbir__simdf_madd_mem( tot3, tot3, P3, decode + 24 );
+#define stbir__period1_4_coeff_start()                            \
+    stbir__simdf tot0, tot1, tot2, tot3;                          \
+    STBIR_SIMD_NO_UNROLL(decode);                                 \
+    stbir__simdf_mult_lane_mem( tot0, P0, 0, decode );            \
+    stbir__simdf_mult_lane_mem( tot1, P0, 0, decode + 3 );        \
+    stbir__simdf_mult_lane_mem( tot2, P1, 1, decode + 7 );        \
+    stbir__simdf_mult_lane_mem( tot3, P1, 1, decode + 10 );       \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P2, 2, decode + 14 ); \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P2, 2, decode + 17 ); \
+    stbir__simdf_madd_lane_mem( tot2, tot2, P3, 3, decode + 21 ); \
+    stbir__simdf_madd_lane_mem( tot3, tot3, P3, 3, decode + 24 );
 
-#define stbir__period1_4_coeff_continue()                   \
-    stbir__simdf_madd_mem( tot0, tot0, P4, decode + 28 );   \
-    stbir__simdf_madd_mem( tot1, tot1, P4, decode + 31 );   \
-    stbir__simdf_madd_mem( tot2, tot2, P5, decode + 35 );   \
-    stbir__simdf_madd_mem( tot3, tot3, P5, decode + 38 );   \
-    stbir__simdf_madd_mem( tot0, tot0, P6, decode + 42 );   \
-    stbir__simdf_madd_mem( tot1, tot1, P6, decode + 45 );   \
-    stbir__simdf_madd_mem( tot2, tot2, P7, decode + 49 );   \
-    stbir__simdf_madd_mem( tot3, tot3, P7, decode + 52 );
-#define stbir__period1_4_coeff_continue2()                  \
-    stbir__simdf_madd_mem( tot0, tot0, P8, decode + 56 );   \
-    stbir__simdf_madd_mem( tot1, tot1, P8, decode + 59 );   \
-    stbir__simdf_madd_mem( tot2, tot2, P9, decode + 63 );   \
-    stbir__simdf_madd_mem( tot3, tot3, P9, decode + 66 );   \
-    stbir__simdf_madd_mem( tot0, tot0, P10, decode + 70 );  \
-    stbir__simdf_madd_mem( tot1, tot1, P10, decode + 73 );  \
-    stbir__simdf_madd_mem( tot2, tot2, P11, decode + 77 );  \
-    stbir__simdf_madd_mem( tot3, tot3, P11, decode + 80 );
-#define stbir__period1_4_coeff_continue3()                  \
-    stbir__simdf_madd_mem( tot0, tot0, P12, decode + 84 );  \
-    stbir__simdf_madd_mem( tot1, tot1, P12, decode + 87 );  \
-    stbir__simdf_madd_mem( tot2, tot2, P13, decode + 91 );  \
-    stbir__simdf_madd_mem( tot3, tot3, P13, decode + 94 );  \
-    stbir__simdf_madd_mem( tot0, tot0, P14, decode + 98 );  \
-    stbir__simdf_madd_mem( tot1, tot1, P14, decode + 101 ); \
-    stbir__simdf_madd_mem( tot2, tot2, P15, decode + 105 ); \
-    stbir__simdf_madd_mem( tot3, tot3, P15, decode + 108 );
+#define stbir__period1_4_coeff_continue()                         \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P4, 0, decode + 28 ); \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P4, 0, decode + 31 ); \
+    stbir__simdf_madd_lane_mem( tot2, tot2, P5, 1, decode + 35 ); \
+    stbir__simdf_madd_lane_mem( tot3, tot3, P5, 1, decode + 38 ); \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P6, 2, decode + 42 ); \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P6, 2, decode + 45 ); \
+    stbir__simdf_madd_lane_mem( tot2, tot2, P7, 3, decode + 49 ); \
+    stbir__simdf_madd_lane_mem( tot3, tot3, P7, 3, decode + 52 );
+#define stbir__period1_4_coeff_continue2()                         \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P8, 0, decode + 56 );  \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P8, 0, decode + 59 );  \
+    stbir__simdf_madd_lane_mem( tot2, tot2, P9, 1, decode + 63 );  \
+    stbir__simdf_madd_lane_mem( tot3, tot3, P9, 1, decode + 66 );  \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P10, 2, decode + 70 ); \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P10, 2, decode + 73 ); \
+    stbir__simdf_madd_lane_mem( tot2, tot2, P11, 3, decode + 77 ); \
+    stbir__simdf_madd_lane_mem( tot3, tot3, P11, 3, decode + 80 );
+#define stbir__period1_4_coeff_continue3()                          \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P12, 0, decode + 84 );  \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P12, 0, decode + 87 );  \
+    stbir__simdf_madd_lane_mem( tot2, tot2, P13, 1, decode + 91 );  \
+    stbir__simdf_madd_lane_mem( tot3, tot3, P13, 1, decode + 94 );  \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P14, 2, decode + 98 );  \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P14, 2, decode + 101 ); \
+    stbir__simdf_madd_lane_mem( tot2, tot2, P15, 3, decode + 105 ); \
+    stbir__simdf_madd_lane_mem( tot3, tot3, P15, 3, decode + 108 );
 
 #define stbir__period1_1_coeff_remnant( ofs )                       \
     stbir__simdf_madd_mem( tot0, tot0, PR, decode + (ofs) * 7 );    \
     stbir__simdf_madd_mem( tot1, tot1, PR, decode + (ofs) * 7 + 3 );
-#define stbir__period1_3_coeff_remnant( ofs )                          \
-    stbir__simdf_madd_mem( tot0, tot0, P8, decode + (ofs) * 7 );       \
-    stbir__simdf_madd_mem( tot1, tot1, P8, decode + (ofs) * 7 + 3 );   \
-    stbir__simdf_madd_mem( tot2, tot2, P9, decode + (ofs) * 7 + 7 );   \
-    stbir__simdf_madd_mem( tot3, tot3, P9, decode + (ofs) * 7 + 10 );  \
-    stbir__simdf_madd_mem( tot0, tot0, P10, decode + (ofs) * 7 + 14 ); \
-    stbir__simdf_madd_mem( tot1, tot1, P10, decode + (ofs) * 7 + 17 );
+#define stbir__period1_3_coeff_remnant( ofs )                                  \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P8, 0, decode + (ofs) * 7 );       \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P8, 0, decode + (ofs) * 7 + 3 );   \
+    stbir__simdf_madd_lane_mem( tot2, tot2, P9, 1, decode + (ofs) * 7 + 7 );   \
+    stbir__simdf_madd_lane_mem( tot3, tot3, P9, 1, decode + (ofs) * 7 + 10 );  \
+    stbir__simdf_madd_lane_mem( tot0, tot0, P10, 2, decode + (ofs) * 7 + 14 ); \
+    stbir__simdf_madd_lane_mem( tot1, tot1, P10, 2, decode + (ofs) * 7 + 17 );
 
 #define stbir__period1_store_output()                 \
     stbir__simdf_add( tot0, tot0, tot2 );             \

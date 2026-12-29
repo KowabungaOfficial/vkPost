@@ -1,1 +1,2 @@
 config/vkPost.conf etc/
+presets/*.conf usr/share/vkPost/presets/

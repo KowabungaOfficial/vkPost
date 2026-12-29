@@ -9,6 +9,31 @@
 #include "vulkan/vulkan_wayland.h"
 #include "vulkan/vk_layer.h"
 
+// The X11 surfaces without the headers of Xlib and xcb (Xlib's names clash with vkPost's): the structures and
+// functions of vulkan_xlib.h and vulkan_xcb.h, with void* for the connection
+#ifndef VULKAN_XLIB_H_
+struct VkXlibSurfaceCreateInfoKHR
+{
+    VkStructureType sType;
+    const void*     pNext;
+    VkFlags         flags;
+    void*           dpy;
+    unsigned long   window;
+};
+typedef VkResult(VKAPI_PTR* PFN_vkCreateXlibSurfaceKHR)(VkInstance, const VkXlibSurfaceCreateInfoKHR*, const VkAllocationCallbacks*, VkSurfaceKHR*);
+#endif
+#ifndef VULKAN_XCB_H_
+struct VkXcbSurfaceCreateInfoKHR
+{
+    VkStructureType sType;
+    const void*     pNext;
+    VkFlags         flags;
+    void*           connection;
+    uint32_t        window;
+};
+typedef VkResult(VKAPI_PTR* PFN_vkCreateXcbSurfaceKHR)(VkInstance, const VkXcbSurfaceCreateInfoKHR*, const VkAllocationCallbacks*, VkSurfaceKHR*);
+#endif
+
 #include <string>
 
 #include "logger.hpp"

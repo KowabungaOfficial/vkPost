@@ -19,17 +19,27 @@ namespace vkPost
     // Results are picked up with takeResults(), e.g. to show them on screen.
     namespace ScreenshotWriter
     {
-        // hdrFile: an HDR frame (HDR10 or scRGB) is also saved as an HDR PNG, <name>_hdr.png
+        struct Options
+        {
+            bool hdrFile   = false; // an HDR frame (HDR10 or scRGB) is also saved as an HDR file, <name>_hdr.avif or .png
+            bool hdrAvif   = true;  // the HDR file as AVIF (if libavif is there, else PNG)
+            bool clipboard = false; // the PNG into the clipboard
+        };
         void queue(std::vector<uint8_t> pixels,
                    uint32_t             width,
                    uint32_t             height,
                    VkFormat             format,
                    VkColorSpaceKHR      colorSpace,
                    std::string          path,
-                   bool                 hdrFile = false);
+                   Options              options = {});
 
-        // messages about finished screenshots since the last call
-        std::vector<std::string> takeResults();
+        struct Result
+        {
+            std::string message; // for the screen and the log, in the language of the menu
+            bool        error = false;
+        };
+        // the finished screenshots since the last call
+        std::vector<Result> takeResults();
 
         // waits until every queued screenshot is written
         void flush();
