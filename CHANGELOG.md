@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### New
+- `vkpost --version`
+- The README and the website have one command to copy for each system (Arch, Fedora, openSUSE, Debian and Ubuntu, the Steam Deck and other distributions, Flatpak, Nix, Gentoo) that always installs the newest release; no version to look up, no file to download by hand. The website has a Copy button next to each
+
+### Fixed
+- The `vkpost` launcher ran a mistyped option or command as a game and ended with a confusing error of the shell: it says now that it doesn't know it (`vkpost: unknown option --versoin`). `vkpost --help` writes to the standard output and ends with 0
+- `install.sh` and the install commands failed for the half hour after a release was published, while its files were still being built: they take the newest release that has its files
+- The website's comparisons of sharpening, debanding and upscaling hardly showed a difference: a new scene with the same fine detail on both sides of the divider, sharpening with `casSharpness = 2.0` and `casAntiHalo = 0.5`, and debanding with a threshold above the size of the picture's bands
+- The Gentoo commands on the website left out the keyword and the USE flags; the overlay goes to `/var/db/repos/vkpost` now, Portage's own place for them, instead of the home folder
+
+### Tests
+- `tests/test-install-commands.sh` runs the README's install commands, as they are there, in containers of Arch, Fedora, openSUSE, Debian 12 and 13, Ubuntu 22.04 and 24.04 and Gentoo, with the Steam Deck installer and Flatpak, and all but Gentoo's a second time, as an update; `.github/workflows/install-commands.yml` does it for every change of them and every week, with Nix as well
+- `tests/check-readme-links.sh` also checks that the install commands find the files of the release that is being made, have no version typed in, and are the same in the README and on the website
+- A runtime test of the launcher's own options and its messages, in sh, dash and bash
+
 ## 1.3.0
 
 ### New

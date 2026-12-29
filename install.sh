@@ -207,7 +207,14 @@ if [ -n "$VERSION" ] || [ ! -f "$SOURCE/lib/libvkpost.so" ]; then
     TMP="$(mktemp -d)"
     trap 'rm -rf "$TMP"' EXIT
     if [ -z "$VERSION" ]; then
-        VERSION="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)"
+        # the newest release that has the file for this computer: one that was just published has none yet, while its
+        # files are being built
+        RELEASES="$(curl -fsSL "https://api.github.com/repos/$REPO/releases")" || RELEASES=""
+        case "$ARCH" in
+            aarch64) FILE='Linux-ARM64' ;;
+            *) FILE='SteamDeck-Linux' ;;
+        esac
+        VERSION="$(sed -n "s|.*/releases/download/\\([^/\"]*\\)/vkPost-[^/\"]*-$FILE\\.tar\\.gz\".*|\\1|p" <<<"$RELEASES" | sed -n 1p)"
         [ -n "$VERSION" ] || { echo "could not find the latest vkPost release" >&2; exit 1; }
     fi
     if [ "$ARCH" = aarch64 ]; then

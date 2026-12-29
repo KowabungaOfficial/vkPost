@@ -124,6 +124,7 @@
     <ol class="steps">
       <li>
         <h3>Get vkPost for your system</h3>
+        <p>Copy the command and paste it into a terminal. It installs the newest release.</p>
         <div class="tabs" role="tablist" aria-label="Your system">
           <button role="tab" id="tab-arch" aria-controls="panel-arch" aria-selected="true">Arch</button>
           <button role="tab" id="tab-fedora" aria-controls="panel-fedora" aria-selected="false" tabindex="-1">Fedora, openSUSE</button>
@@ -134,21 +135,26 @@
           <button role="tab" id="tab-gentoo" aria-controls="panel-gentoo" aria-selected="false" tabindex="-1">Gentoo</button>
         </div>
         <div class="panel" role="tabpanel" id="panel-arch" aria-labelledby="tab-arch">
-          <p>From the AUR, the 64-bit and the 32-bit layer:</p>
+          <p>From the AUR, the 64-bit and the 32-bit package:</p>
           <pre><code>yay -S vkpost lib32-vkpost</code></pre>
+          <p>Or the prebuilt packages, without the AUR:</p>
+          <pre><code>cd "$(mktemp -d)" &amp;&amp;
+curl -fL --remote-name-all $(curl -fsL https://api.github.com/repos/KowabungaOfficial/vkPost/releases | grep -om2 'https://[^"]*Arch[^"]*\.pkg\.tar\.zst') &amp;&amp;
+sudo pacman -U *.pkg.tar.zst</code></pre>
           <p>The config is <code>/etc/vkPost.conf</code>, or your own copy in <code>~/.config/vkPost/vkPost.conf</code>.</p>
         </div>
         <div class="panel" role="tabpanel" id="panel-fedora" aria-labelledby="tab-fedora" hidden>
-          <p>Download the 64-bit and 32-bit <code>.rpm</code> from the <a href="https://github.com/KowabungaOfficial/vkPost/releases/latest">latest release</a>, then:</p>
-          <pre><code>sudo dnf install ./vkPost-*-Fedora-openSUSE-*.rpm
-# openSUSE Tumbleweed:
-sudo zypper install --allow-unsigned-rpm ./vkPost-*-Fedora-openSUSE-*.rpm</code></pre>
+          <p>Fedora:</p>
+          <pre><code>sudo dnf install $(curl -fsL https://api.github.com/repos/KowabungaOfficial/vkPost/releases | grep -om2 'https://[^"]*Fedora-openSUSE[^"]*\.rpm')</code></pre>
+          <p>openSUSE Tumbleweed:</p>
+          <pre><code>sudo zypper install --allow-unsigned-rpm $(curl -fsL https://api.github.com/repos/KowabungaOfficial/vkPost/releases | grep -om2 'https://[^"]*Fedora-openSUSE[^"]*\.rpm')</code></pre>
+          <p>Bazzite, Silverblue and Kinoite: use the command under "Steam Deck, other".</p>
         </div>
         <div class="panel" role="tabpanel" id="panel-debian" aria-labelledby="tab-debian" hidden>
-          <p>Download the 64-bit and 32-bit <code>.deb</code> from the <a href="https://github.com/KowabungaOfficial/vkPost/releases/latest">latest release</a>, then:</p>
-          <pre><code>sudo dpkg --add-architecture i386
-sudo apt update
-sudo apt install ./vkPost-*-Debian-Ubuntu-64bit.deb ./vkPost-*-Debian-Ubuntu-32bit.deb</code></pre>
+          <p>Also for Linux Mint, Pop!_OS and others based on them:</p>
+          <pre><code>sudo dpkg --add-architecture i386 &amp;&amp; sudo apt update; cd "$(mktemp -d)" &amp;&amp;
+wget $(wget -qO- https://api.github.com/repos/KowabungaOfficial/vkPost/releases | grep -om2 'https://[^"]*Debian-Ubuntu[^"]*\.deb') &amp;&amp;
+sudo apt install ./*.deb</code></pre>
         </div>
         <div class="panel" role="tabpanel" id="panel-deck" aria-labelledby="tab-deck" hidden>
           <p>Into your home folder, no root needed, kept through SteamOS updates. On the Steam Deck, in Desktop Mode, in Konsole:</p>
@@ -156,22 +162,25 @@ sudo apt install ./vkPost-*-Debian-Ubuntu-64bit.deb ./vkPost-*-Debian-Ubuntu-32b
           <p>The installer shows the launcher's full path, like <code>/home/deck/.local/bin/vkpost</code>.</p>
         </div>
         <div class="panel" role="tabpanel" id="panel-flatpak" aria-labelledby="tab-flatpak" hidden>
-          <p>For Flatpak Steam and other Flatpak apps: download <code>vkPost-&lt;version&gt;-Flatpak.flatpak</code> from the <a href="https://github.com/KowabungaOfficial/vkPost/releases/latest">latest release</a>, then:</p>
-          <pre><code>flatpak install --user vkPost-*-Flatpak.flatpak</code></pre>
+          <p>For Flatpak Steam and other Flatpak apps:</p>
+          <pre><code>cd "$(mktemp -d)" &amp;&amp;
+curl -fLO $(curl -fsL https://api.github.com/repos/KowabungaOfficial/vkPost/releases | grep -om1 'https://[^"]*Flatpak\.flatpak') &amp;&amp;
+flatpak install --user --reinstall ./*.flatpak</code></pre>
           <p>In Flatpak apps it's turned on with <code>ENABLE_VKPOST=1 %command%</code>.</p>
         </div>
         <div class="panel" role="tabpanel" id="panel-nix" aria-labelledby="tab-nix" hidden>
-          <p>The repository is a Nix flake, with the 64 and the 32-bit layer in one package. To try it:</p>
-          <pre><code>nix shell github:KowabungaOfficial/vkPost</code></pre>
+          <p>The repository is a Nix flake, with the 64 and the 32-bit layer in one package. This installs the newest code:</p>
+          <pre><code>nix --extra-experimental-features 'nix-command flakes' profile install --refresh github:KowabungaOfficial/vkPost</code></pre>
           <p>On NixOS, add it to <code>environment.systemPackages</code> and <code>programs.steam.extraPackages</code>, as the <a href="https://github.com/KowabungaOfficial/vkPost#nixos-and-nix">guide</a> shows.</p>
         </div>
         <div class="panel" role="tabpanel" id="panel-gentoo" aria-labelledby="tab-gentoo" hidden>
           <p>An overlay in the repository has the ebuild, for 64 and 32-bit games:</p>
-          <pre><code>git clone https://github.com/KowabungaOfficial/vkPost.git ~/vkPost
-sudo mkdir -p /etc/portage/repos.conf
-printf '[vkpost]\nlocation = %s/vkPost/packaging/gentoo\n' "$HOME" | sudo tee /etc/portage/repos.conf/vkpost.conf
-sudo emerge --ask media-libs/vkpost</code></pre>
-          <p>The keywords and USE flags are in the <a href="https://github.com/KowabungaOfficial/vkPost#gentoo">guide</a>.</p>
+          <pre><code>sudo git clone --depth 1 https://github.com/KowabungaOfficial/vkPost.git /var/db/repos/vkpost
+sudo mkdir -p /etc/portage/repos.conf /etc/portage/package.accept_keywords /etc/portage/package.use
+printf '[vkpost]\nlocation = /var/db/repos/vkpost/packaging/gentoo\n' | sudo tee /etc/portage/repos.conf/vkpost.conf
+echo "media-libs/vkpost ~amd64" | sudo tee /etc/portage/package.accept_keywords/vkpost
+echo "media-libs/vkpost abi_x86_32 wayland" | sudo tee /etc/portage/package.use/vkpost
+sudo emerge --ask --autounmask-continue media-libs/vkpost</code></pre>
         </div>
       </li>
       <li>
