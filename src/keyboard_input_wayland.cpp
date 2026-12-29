@@ -23,6 +23,11 @@
 #define wl_display_get_fd (*vkpost_wl_display_get_fd)
 #define wl_display_read_events (*vkpost_wl_display_read_events)
 #define wl_display_cancel_read (*vkpost_wl_display_cancel_read)
+#define wl_display_connect (*vkpost_wl_display_connect)
+#define wl_display_disconnect (*vkpost_wl_display_disconnect)
+#define wl_display_roundtrip (*vkpost_wl_display_roundtrip)
+#define wl_display_prepare_read (*vkpost_wl_display_prepare_read)
+#define wl_display_dispatch_pending (*vkpost_wl_display_dispatch_pending)
 #define wl_registry_interface (*vkpost_wl_registry_interface)
 #define wl_seat_interface (*vkpost_wl_seat_interface)
 #define wl_keyboard_interface (*vkpost_wl_keyboard_interface)
@@ -50,6 +55,7 @@
 #include <algorithm>
 #include <csignal>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -137,6 +143,11 @@ namespace vkPost
             ok &= VKPOST_LOAD(wl, wl_display_get_fd);
             ok &= VKPOST_LOAD(wl, wl_display_read_events);
             ok &= VKPOST_LOAD(wl, wl_display_cancel_read);
+            ok &= VKPOST_LOAD(wl, wl_display_connect);
+            ok &= VKPOST_LOAD(wl, wl_display_disconnect);
+            ok &= VKPOST_LOAD(wl, wl_display_roundtrip);
+            ok &= VKPOST_LOAD(wl, wl_display_prepare_read);
+            ok &= VKPOST_LOAD(wl, wl_display_dispatch_pending);
             ok &= VKPOST_LOAD(wl, wl_registry_interface);
             ok &= VKPOST_LOAD(wl, wl_seat_interface);
             ok &= VKPOST_LOAD(wl, wl_keyboard_interface);
@@ -160,6 +171,10 @@ namespace vkPost
         }
 #undef VKPOST_LOAD
 
+        // Everything here is made on the game's connection, which the game knows nothing about. Only objects whose events
+        // the game never gets to see belong here: the compositor names every wl_output of a connection in the
+        // wl_surface.enter of the game's own surfaces, and games look up their data of that wl_output without a check
+        // (GE-Proton's Wayland driver crashed on it). What needs other objects makes a connection of its own (Screens).
         struct WaylandKeyboard
         {
             wl_display*        display  = nullptr;
@@ -183,19 +198,34 @@ namespace vkPost
             double      wheelValue = 0.0; // from axis, for compositors without discrete steps
             bool        discrete   = false;
 
-            // the clipboard: the serial of the latest input event (set_selection needs one), the offer of vkPost's PNG
-            wl_data_device_manager*               dataManager = nullptr;
+            // the clipboard: the serial of the latest input event (set_selection needs one), the offer of vkPost's PNG.
+            // Bound with the first screenshot that goes into the clipboard, few games ever need it
+            uint32_t                              dataManagerName = 0; // the global's, 0: the compositor has none
+            wl_data_device_manager*               dataManager     = nullptr;
             wl_data_device*                       dataDevice  = nullptr;
             wl_data_source*                       source      = nullptr;
             std::shared_ptr<std::vector<uint8_t>> png;
             uint32_t                              serial = 0;
+        };
 
-            // the screens and the refresh rates of their current modes (mHz), for adaptive frame generation
-            std::vector<std::pair<wl_output*, int32_t>> outputs;
+        // the screens and the refresh rates of their current modes, for adaptive frame generation: on a connection of
+        // vkPost's own (see WaylandKeyboard), made when the refresh rate is asked for
+        struct Screens
+        {
+            struct Screen
+            {
+                wl_output* output;
+                uint32_t   name; // the global's
+                int32_t    refresh; // mHz
+            };
+            wl_display*         display  = nullptr;
+            wl_registry*        registry = nullptr;
+            std::vector<Screen> screens;
         };
 
         std::mutex      waylandMutex;
         WaylandKeyboard wayland;
+        Screens         screens;
 
         void keyboardKeymap(void*, wl_keyboard*, uint32_t format, int32_t fd, uint32_t size)
         {
@@ -428,9 +458,9 @@ namespace vkPost
         {
             if (!(flags & WL_OUTPUT_MODE_CURRENT))
                 return;
-            for (auto& entry : wayland.outputs)
-                if (entry.first == output)
-                    entry.second = refresh;
+            for (Screens::Screen& screen : screens.screens)
+                if (screen.output == output)
+                    screen.refresh = refresh;
         }
 
         void outputDone(void*, wl_output*)
@@ -500,26 +530,100 @@ namespace vkPost
                 wayland.seat         = static_cast<wl_seat*>(wl_registry_bind(registry, name, &wl_seat_interface, bindVersion));
                 wl_seat_add_listener(wayland.seat, &seatListener, nullptr);
             }
-            else if (std::string(interface) == wl_output_interface.name && wayland.outputs.size() < 16)
+            else if (!wayland.dataManagerName && std::string(interface) == wl_data_device_manager_interface.name)
             {
-                auto* output = static_cast<wl_output*>(wl_registry_bind(registry, name, &wl_output_interface, version < 2 ? version : 2));
-                wayland.outputs.push_back({output, 0});
-                wl_output_add_listener(output, &outputListener, nullptr);
-            }
-            else if (!wayland.dataManager && std::string(interface) == wl_data_device_manager_interface.name)
-            {
-                wayland.dataManager = static_cast<wl_data_device_manager*>(wl_registry_bind(registry, name, &wl_data_device_manager_interface, 1));
+                wayland.dataManagerName = name;
             }
         }
 
-        void registryGlobalRemove(void*, wl_registry*, uint32_t)
+        void registryGlobalRemove(void*, wl_registry*, uint32_t name)
         {
+            if (name == wayland.dataManagerName)
+                wayland.dataManagerName = 0;
         }
 
         const wl_registry_listener registryListener = {
             registryGlobal,
             registryGlobalRemove,
         };
+
+        // the registry of the connection for the screens
+        void screenAdded(void*, wl_registry* registry, uint32_t name, const char* interface, uint32_t version)
+        {
+            if (std::string(interface) != wl_output_interface.name || screens.screens.size() >= 16)
+                return;
+            auto* output = static_cast<wl_output*>(wl_registry_bind(registry, name, &wl_output_interface, version < 2 ? version : 2));
+            screens.screens.push_back({output, name, 0});
+            wl_output_add_listener(output, &outputListener, nullptr);
+        }
+
+        void screenRemoved(void*, wl_registry*, uint32_t name)
+        {
+            for (size_t i = 0; i < screens.screens.size(); i++)
+            {
+                if (screens.screens[i].name != name)
+                    continue;
+                wl_output_destroy(screens.screens[i].output);
+                screens.screens.erase(screens.screens.begin() + ptrdiff_t(i));
+                return;
+            }
+        }
+
+        const wl_registry_listener screensRegistryListener = {
+            screenAdded,
+            screenRemoved,
+        };
+
+        void closeScreens()
+        {
+            if (!screens.display)
+                return;
+            for (Screens::Screen& screen : screens.screens)
+                wl_output_destroy(screen.output);
+            if (screens.registry)
+                wl_registry_destroy(screens.registry);
+            wl_display_disconnect(screens.display);
+            screens = Screens();
+        }
+
+        // connects the first time (two round trips), later only reads what changed, without waiting. False without a
+        // connection
+        bool updateScreens()
+        {
+            if (!screens.display)
+            {
+                // a WAYLAND_SOCKET is one connection that the game was given, it isn't vkPost's to take
+                if (getenv("WAYLAND_SOCKET") || !(screens.display = wl_display_connect(nullptr)))
+                    return false;
+                screens.registry = wl_display_get_registry(screens.display);
+                wl_registry_add_listener(screens.registry, &screensRegistryListener, nullptr);
+                // first round trip: the globals, second: the screens' modes
+                if (wl_display_roundtrip(screens.display) < 0 || wl_display_roundtrip(screens.display) < 0)
+                {
+                    closeScreens();
+                    return false;
+                }
+                return true;
+            }
+
+            bool ok = true;
+            while (ok && wl_display_prepare_read(screens.display) != 0)
+                ok = wl_display_dispatch_pending(screens.display) >= 0;
+            if (ok)
+            {
+                wl_display_flush(screens.display);
+                pollfd fd = {wl_display_get_fd(screens.display), POLLIN, 0};
+                if (poll(&fd, 1, 0) > 0)
+                    ok = wl_display_read_events(screens.display) >= 0;
+                else
+                    wl_display_cancel_read(screens.display);
+                ok = ok && wl_display_dispatch_pending(screens.display) >= 0;
+            }
+            // the compositor is gone or ended the connection: the next call connects again
+            if (!ok)
+                closeScreens();
+            return ok;
+        }
 
         // reads events from the socket without blocking, coordinated with the game's own reading of the same connection
         void readEvents()
@@ -568,11 +672,6 @@ namespace vkPost
 
         // first round trip: globals (the seat), second: the seat capabilities (the keyboard) and the keymap
         wl_display_roundtrip_queue(display, wayland.queue);
-        if (wayland.seat && wayland.dataManager)
-        {
-            wayland.dataDevice = wl_data_device_manager_get_data_device(wayland.dataManager, wayland.seat);
-            wl_data_device_add_listener(wayland.dataDevice, &dataDeviceListener, nullptr);
-        }
         wl_display_roundtrip_queue(display, wayland.queue);
 
         Logger::info(wayland.keyboard ? "using Wayland key input" : "no Wayland keyboard found");
@@ -595,8 +694,6 @@ namespace vkPost
             wl_data_device_destroy(wayland.dataDevice);
         if (wayland.dataManager)
             wl_data_device_manager_destroy(wayland.dataManager);
-        for (auto& entry : wayland.outputs)
-            wl_output_destroy(entry.first);
         if (wayland.seat)
             wl_seat_destroy(wayland.seat);
         if (wayland.registry)
@@ -608,6 +705,7 @@ namespace vkPost
         xkb_keymap_unref(wayland.keymap);
         xkb_context_unref(wayland.context);
         wayland = WaylandKeyboard();
+        closeScreens();
         Logger::debug("released Wayland display");
     }
 
@@ -626,9 +724,12 @@ namespace vkPost
     double waylandRefreshRate()
     {
         std::lock_guard<std::mutex> lock(waylandMutex);
-        int32_t                     fastest = 0;
-        for (const auto& entry : wayland.outputs)
-            fastest = std::max(fastest, entry.second);
+        // an X11 game has its screen's refresh rate from the X server
+        if (!wayland.display || !updateScreens())
+            return 0.0;
+        int32_t fastest = 0;
+        for (const Screens::Screen& screen : screens.screens)
+            fastest = std::max(fastest, screen.refresh);
         return fastest / 1000.0;
     }
 
@@ -663,7 +764,7 @@ namespace vkPost
     bool copyPngWayland(std::vector<uint8_t> png, std::string& error)
     {
         std::lock_guard<std::mutex> lock(waylandMutex);
-        if (!wayland.display || !wayland.dataDevice)
+        if (!wayland.display || !wayland.seat || !wayland.dataManagerName)
         {
             error = wayland.display ? "the compositor has no clipboard (wl_data_device_manager)" : "no Wayland connection";
             return false;
@@ -672,6 +773,13 @@ namespace vkPost
         {
             error = "the game's window hasn't had the keyboard or the mouse yet";
             return false;
+        }
+        if (!wayland.dataDevice)
+        {
+            wayland.dataManager = static_cast<wl_data_device_manager*>(
+                wl_registry_bind(wayland.registry, wayland.dataManagerName, &wl_data_device_manager_interface, 1));
+            wayland.dataDevice = wl_data_device_manager_get_data_device(wayland.dataManager, wayland.seat);
+            wl_data_device_add_listener(wayland.dataDevice, &dataDeviceListener, nullptr);
         }
         wayland.png = std::make_shared<std::vector<uint8_t>>(std::move(png));
         if (wayland.source)
