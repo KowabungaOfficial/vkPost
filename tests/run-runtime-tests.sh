@@ -911,6 +911,84 @@ FX
         echo "SKIP  menu-mouse-clipboard (needs the vkpost launcher, xdotool and xclip)"
     fi
 
+    echo "== the game doesn't get the settings menu's keys and clicks"
+    if [ -f "$BUILD_DIR/src/vkpost" ] && command -v xdotool >/dev/null && command -v xev >/dev/null; then
+        # what a window gets, seen with xev: got <name>, since the last call
+        menu_events=0
+        menu_got() {
+            sleep 0.5
+            got="$(tail -n "+$((menu_events + 1))" "$WORK/menu-events.log" |
+                awk '/^(KeyPress|KeyRelease|ButtonPress|ButtonRelease) /{ type = $1 } /keysym/{ sub(/\)?,$/, "", $7); print type, $7 } / button [0-9]/{ for (i = 1; i < NF; i++) if ($i == "button") print type, $(i + 1) }' |
+                tr -d ',)' | paste -sd, -)"
+            menu_events="$(wc -l <"$WORK/menu-events.log")"
+        }
+        # expect_menu <expected> <what>
+        expect_menu() { menu_got; [ "$got" = "$1" ] || problems+="$2: the game got \"$got\" instead of \"$1\"; "; }
+        CLICK="ButtonPress 1,ButtonRelease 1"
+        DOWN="KeyPress Down,KeyRelease Down"
+        for variant in "vulkan|vkcube --width 640 --height 480|" "vulkan-off|vkcube --width 640 --height 480|menuBlocksGame = off" \
+            "opengl|env LD_PRELOAD=${SANITIZER_PRELOAD:+$SANITIZER_PRELOAD:}$BUILD_DIR/src/libvkpost-gl.so $BUILD_DIR/tests/vkpost-gl-test-app --frames 1000000000|fpsLimit = 60"; do
+            IFS='|' read -r label command extra <<<"$variant"
+            [ "$label" = opengl ] && [ ! -x "$BUILD_DIR/tests/vkpost-gl-test-app" ] && continue
+            log="$WORK/menu-$label.log"
+            printf 'effects = cas\n%s\n' "$extra" >"$WORK/menu.conf"
+            export XDG_CACHE_HOME="$WORK/cache-menu-$label"
+            # shellcheck disable=SC2086 # a command and its arguments
+            VKPOST_LOG_LEVEL=info VKPOST_CONFIG_FILE="$WORK/menu.conf" timeout 120 $command >"$log" 2>&1 &
+            APP_PID=$!
+            sleep 4
+            problems=""
+            window="$(xwininfo -root -children 2>/dev/null | awk '$1 ~ /^0x/ { print $1; exit }')"
+            eval "$(xdotool getwindowgeometry --shell "$window")"
+            xdotool windowfocus "$window" mousemove $((X + 200)) $((Y + 200))
+            xev -id "$window" >"$WORK/menu-events.log" 2>&1 &
+            XEV_PID=$!
+            sleep 0.5
+            menu_got
+            xdotool key Down click 1
+            expect_menu "$DOWN,$CLICK" "without the menu"
+            sh "$BUILD_DIR/src/vkpost" menu on >/dev/null 2>&1 || problems+="menu on failed; "
+            menu_got
+            xdotool keydown Down sleep 0.1 keyup Down click 1
+            if [ "$label" = vulkan-off ]; then
+                expect_menu "$DOWN,$CLICK" "with menuBlocksGame = off"
+            else
+                expect_menu "" "with the menu"
+                xdotool key j
+                expect_menu "KeyPress j,KeyRelease j" "another key with the menu"
+                # let go of while a key of the menu is down: it must not stay down for the game
+                xdotool keydown j sleep 0.2 keydown Up sleep 0.2 keyup j sleep 0.2 keyup Up
+                expect_menu "KeyPress j,KeyRelease j" "another key together with one of the menu's"
+                printf 'effects = cas\n%s\nmenuBlocksGame = off\n' "$extra" >"$WORK/menu.conf" # reloads
+                sleep 1.5
+                menu_got
+                xdotool key Down
+                expect_menu "$DOWN" "after menuBlocksGame = off with the menu open"
+                printf 'effects = cas\n%s\n' "$extra" >"$WORK/menu.conf"
+                sleep 1.5
+                menu_got
+                xdotool key Down
+                expect_menu "" "after menuBlocksGame = on with the menu open"
+            fi
+            sh "$BUILD_DIR/src/vkpost" menu off >/dev/null 2>&1
+            menu_got
+            xdotool key Down click 1
+            expect_menu "$DOWN,$CLICK" "after the menu"
+            kill "$XEV_PID" "$APP_PID" 2>/dev/null
+            wait "$XEV_PID" "$APP_PID" 2>/dev/null
+            unset XDG_CACHE_HOME
+            if [ -n "$problems" ]; then
+                echo "FAIL  menu-input-$label: $problems"
+                FAILED=$((FAILED + 1))
+                FAILED_NAMES+=("menu-input-$label")
+            else
+                check_log "menu-input-$label" 0 "$log"
+            fi
+        done
+    else
+        echo "SKIP  menu-input (needs the vkpost launcher, xdotool and xev)"
+    fi
+
     echo "== ReShade presets and techniques"
     # fills with one color per technique; the last technique that runs decides the color. Defines.fx shows its
     # preprocessor definitions, Uniform.fx (above) its uniforms

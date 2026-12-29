@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: How to install and set up vkPost
+    url: https://github.com/KowabungaOfficial/vkPost#readme
+    about: The README has the install commands, every option, and what to do when a game has no effects

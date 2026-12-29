@@ -45,6 +45,14 @@ namespace vkPost
 
         // reads the events since the last call; once per frame
         void update();
+        // Whether the controllers are only for vkPost (the menu is open). Taken from the game, and given back, when no
+        // button is down and the sticks are in the middle: the game would otherwise think that they still are.
+        void exclusive(bool on)
+        {
+            wantExclusive = on;
+        }
+        // gives them back at once, also after a crash (no locks, no memory)
+        static void dropExclusive();
         // all buttons of the binding held on one controller
         bool isPressed(const GamepadBinding& binding) const;
 
@@ -61,9 +69,11 @@ namespace vkPost
             std::vector<uint16_t> held;                       // the buttons that are down
             int                   triggerMax[2] = {255, 255}; // ABS_Z, ABS_RZ ranges, for the analog triggers
             int                   hat[2]        = {0, 0};     // ABS_HAT0X, ABS_HAT0Y
+            bool                  exclusive     = false;
         };
 
-        bool                     active = false;
+        bool                     active        = false;
+        bool                     wantExclusive = false;
         std::vector<Device>      devices;
         std::vector<std::string> notGamepads; // devices that were looked at and aren't controllers
         uint64_t                 lastScanNs = 0;
@@ -72,5 +82,6 @@ namespace vkPost
         void close(Device& device);
         void setButton(Device& device, uint16_t code, bool down);
         void resync(Device& device);
+        void updateExclusive(Device& device);
     };
 } // namespace vkPost

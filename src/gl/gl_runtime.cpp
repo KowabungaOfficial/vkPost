@@ -26,6 +26,7 @@
 #include "guarded.hpp"
 #include "logger.hpp"
 #include "pixels.hpp"
+#include "run_record.hpp"
 #include "runtime_control.hpp"
 #include "screenshot.hpp"
 #if VKPOST_WAYLAND
@@ -355,6 +356,20 @@ void main()
         }
 
         // the effects of the config; one that fails to load is left out (and reported), the game keeps running
+        // for `vkpost doctor` and the settings app: what this game runs with
+        void recordRun(ContextState& state)
+        {
+            RunRecord& record = runRecord();
+            record.start(config.get(), "opengl");
+            record.set("gpu", state.device.renderer);
+            record.set("driver", state.device.version);
+            record.set("window", std::to_string(state.width) + "x" + std::to_string(state.height));
+            std::vector<std::string> names;
+            for (const auto& effect : state.effects)
+                names.push_back(effect.name);
+            record.setChain(config.get(), names, state.errors);
+        }
+
         void buildChain(ContextState& state, uint32_t width, uint32_t height, GLenum format)
         {
             destroyChain(state);
@@ -383,6 +398,7 @@ void main()
             }
             state.built = true;
             control.setSettings(collectSettings(state));
+            recordRun(state);
         }
 
         // Builds the effects of these names again (their settings changed), keeps the others
@@ -426,6 +442,7 @@ void main()
             // the ones that failed now are left out
             state.effects.erase(std::remove_if(state.effects.begin(), state.effects.end(), [](const auto& e) { return !e.effect; }), state.effects.end());
             control.setSettings(collectSettings(state));
+            recordRun(state);
         }
 
         std::vector<std::string> allErrors()
@@ -1159,6 +1176,9 @@ void main()
             else if (!slot->usable)
             {
                 Logger::err("vkPost can't apply effects in this OpenGL context: " + slot->unusableReason);
+                runRecord().start(config.get(), "opengl");
+                runRecord().setAll("error", {"this OpenGL context: " + slot->unusableReason});
+                runRecord().write();
             }
         }
         if (!slot->usable || bypassed)
@@ -1270,6 +1290,7 @@ namespace vkPost
     {
         if (gl::bypassed.exchange(true))
             return;
+        RuntimeControl::dropInput();
         Logger::err(std::string("vkPost failed in ") + where + ": " + why);
         const std::string log = writeCrashLog(where, why);
         Logger::err("vkPost turned itself off, the game goes on without effects" + (log.empty() ? std::string() : ". The crash log is " + log));

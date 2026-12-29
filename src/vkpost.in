@@ -27,6 +27,7 @@
 #   vkpost menu [on | off]                   the settings menu in the game
 #   vkpost shaders list | install [NAME...] | update | remove NAME...
 #   vkpost presets list | export [NAME] [FILE] | import FILE|NAME [--as NAME] [--install-shaders]
+#   vkpost doctor [GAME] [--report]          does vkPost work here, why doesn't a game have it
 #   vkpost --version | --help
 #
 # The control commands go to every game with vkPost, or with --app NAME to the one of that name (as `vkpost status`
@@ -71,6 +72,10 @@ usage: vkpost [--zink] game [arguments...]
        vkpost presets import FILE | NAME [--as NAME] [--install-shaders]
                                            a preset file (or one that comes with vkPost, by name) into your
                                            config as a preset; --install-shaders downloads the shaders it needs
+
+       vkpost doctor [GAME]                checks the installation, the driver and the config, and says why a game
+                                           (its name, or a part of its name on Steam) doesn't have vkPost
+       vkpost doctor [GAME] --report       the same as text to paste into a bug report
 
        vkpost --version | --help
 EOF
@@ -1280,6 +1285,562 @@ desktop_command()
     esac
 }
 
+# ---- vkpost doctor: does vkPost work here, and why does a game not have it -------------------------------------------
+
+doctor_problems=0
+doctor_warnings=0
+
+doctor_line()
+{
+    # <mark> <text>: a line of the doctor's; further lines of the text are indented
+    printf '%s\n' "$2" | {
+        IFS= read -r first || true
+        printf '%s %s\n' "$1" "$first"
+        while IFS= read -r more; do printf '         %s\n' "$more"; done
+    }
+}
+doctor_ok() { doctor_line "  [ok]  " "$1"; }
+doctor_info() { doctor_line "  [info]" "$1"; }
+doctor_warn()
+{
+    doctor_warnings=$((doctor_warnings + 1))
+    doctor_line "  ${RED}[warn]$PLAIN" "$1"
+}
+doctor_bad()
+{
+    doctor_problems=$((doctor_problems + 1))
+    doctor_line "  ${RED}[bad]$PLAIN " "$1"
+}
+doctor_title() { printf '\n%s%s%s\n' "$RED" "$1" "$PLAIN"; }
+
+# elf_bits <file>: 64, 32 or nothing
+elf_bits()
+{
+    case "$(od -An -j4 -N1 -tu1 "$1" 2>/dev/null | tr -d ' ')" in 2) echo 64 ;; 1) echo 32 ;; esac
+}
+
+# library_version <file>: the vkPost version a library is of
+library_version()
+{
+    LC_ALL=C grep -a -o 'version=[0-9][0-9.]*' "$1" 2>/dev/null | head -n 1 | sed 's/version=//'
+}
+
+# the folders the Vulkan loader looks for implicit layers in, in its order
+layer_folders()
+{
+    old_ifs="$IFS"
+    IFS=:
+    set -f
+    for base in "${XDG_CONFIG_HOME:-$HOME/.config}" ${XDG_CONFIG_DIRS:-/etc/xdg} /etc "${XDG_DATA_HOME:-$HOME/.local/share}" \
+        ${XDG_DATA_DIRS:-/usr/local/share:/usr/share} /usr/local/share /usr/share; do
+        [ -d "$base/vulkan/implicit_layer.d" ] && printf '%s\n' "$base/vulkan/implicit_layer.d"
+    done | awk '!seen[$0]++'
+    set +f
+    IFS="$old_ifs"
+}
+
+# layer_library <manifest>: the library a layer's manifest names, as a path if it can be found
+layer_library()
+{
+    path=$(sed -n 's/.*"library_path"[ \t]*:[ \t]*"\([^"]*\)".*/\1/p' "$1" | head -n 1)
+    case "$path" in
+        /*) printf '%s\n' "$path" ;;
+        */*) printf '%s\n' "${1%/*}/$path" ;;
+        "") ;;
+        *)
+            for folder in /usr/lib64 /usr/lib /usr/lib32 /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu /usr/lib/i386-linux-gnu \
+                /usr/local/lib64 /usr/local/lib /lib64 /lib; do
+                [ -e "$folder/$path" ] && { printf '%s\n' "$folder/$path"; return 0; }
+            done
+            printf '%s\n' "$path"
+            ;;
+    esac
+}
+
+# the package manager's command for vkPost's 32-bit package
+install_32bit()
+{
+    if command -v pacman >/dev/null 2>&1; then
+        echo "yay -S lib32-vkpost"
+    else
+        echo "see https://github.com/KowabungaOfficial/vkPost#-how-to-install (both packages)"
+    fi
+}
+
+# time_ago <seconds since 1970>
+time_ago()
+{
+    now=$(date +%s)
+    ago=$((now - ${1:-0}))
+    if [ "$ago" -lt 120 ]; then echo "just now"
+    elif [ "$ago" -lt 7200 ]; then echo "$((ago / 60)) minutes ago"
+    elif [ "$ago" -lt 172800 ]; then echo "$((ago / 3600)) hours ago"
+    else echo "$((ago / 86400)) days ago"; fi
+}
+
+# the records of the games that ran with vkPost (src/run_record.hpp), the newest first
+run_records()
+{
+    for root in "${XDG_CACHE_HOME:-$HOME/.cache}/vkPost/games" "$HOME"/.var/app/*/cache/vkPost/games; do
+        [ -d "$root" ] || continue
+        for record in "$root"/*; do
+            [ -f "$record" ] && printf '%s\t%s\n' "$(sed -n 's/^time=//p' "$record" | head -n 1)" "$record"
+        done
+    done | sort -rn | cut -f 2-
+}
+
+record_value() { sed -n "s/^$2=//p" "$1" 2>/dev/null; }
+
+# record_crash <record>: the crash log of vkPost in that game (src/crash_guard.hpp), if there is one
+record_crash()
+{
+    crash="${1%/games/*}/crash/${1##*/}.log"
+    if [ -f "$crash" ]; then printf '%s\n' "$crash"; fi
+}
+
+# crash_summary <crash log>: when and what, from its first lines
+crash_summary()
+{
+    sed -n '1s/^vkPost crash log of .*, \([0-9: -]*\)$/\1/p; 3,5p' "$1" | awk 'NF' | tr '\n' ' ' | sed 's/ *$//'
+}
+
+# doctor_record <record>: what a game's last run was like
+doctor_record()
+{
+    record="$1"
+    name=$(record_value "$record" app)
+    api=$(record_value "$record" api)
+    case "$api" in vulkan) api=Vulkan ;; opengl) api=OpenGL ;; esac
+    through=$(record_value "$record" through)
+    when=$(time_ago "$(record_value "$record" time)")
+    text="$name: vkPost $(record_value "$record" version) loaded into it $when ($(record_value "$record" bits)-bit, $api${through:+, $through})"
+    if [ "$(record_value "$record" bypassed)" = on ]; then
+        doctor_warn "$text
+but it's left alone: bypass or bypassApps in the config names it"
+        return 0
+    fi
+    window=$(record_value "$record" window)
+    effects=$(record_value "$record" effects | sed 's/,/, /g')
+    errors=$(record_value "$record" error)
+    if [ -n "$window" ]; then text="$text
+window $window, on $(record_value "$record" gpu) ($(record_value "$record" driver))"; fi
+    if [ -n "$effects" ]; then text="$text
+effects: $effects"; fi
+    if [ -n "$errors" ]; then
+        doctor_bad "$text
+$(printf '%s\n' "$errors" | sed 's/^/failed: /')"
+    elif [ -z "$window" ]; then
+        doctor_warn "$text
+but it opened no window vkPost could work on: a launcher, or it ended before its first picture"
+    elif [ "$effects" = none ]; then
+        doctor_warn "$text
+the config has no effects (effects = none)"
+    else
+        doctor_ok "$text"
+    fi
+    crash=$(record_crash "$record")
+    if [ -n "$crash" ]; then
+        doctor_warn "vkPost failed in $name and turned itself off: $(crash_summary "$crash")
+the crash log: $crash"
+    fi
+}
+
+# the folders Steam keeps its settings and games in (also Flatpak Steam's)
+steam_roots()
+{
+    for root in "$HOME/.local/share/Steam" "$HOME/.steam/steam" "$HOME/.steam/debian-installation" \
+        "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam" "$HOME/.var/app/com.valvesoftware.Steam/data/Steam"; do
+        [ -d "$root/steamapps" ] && (cd "$root" 2>/dev/null && pwd -P)
+    done | awk '!seen[$0]++'
+}
+
+# steam_games: "number<tab>name" of every installed Steam game
+steam_games()
+{
+    steam_roots | while IFS= read -r root; do
+        {
+            printf '%s\n' "$root"
+            sed -n 's/^[ \t]*"path"[ \t]*"\(.*\)"[ \t\r]*$/\1/p' "$root/steamapps/libraryfolders.vdf" 2>/dev/null
+        } | awk '!seen[$0]++' | while IFS= read -r library; do
+            for manifest in "$library"/steamapps/appmanifest_*.acf; do
+                [ -f "$manifest" ] || continue
+                printf '%s\t%s\n' "$(sed -n 's/^[ \t]*"appid"[ \t]*"\([0-9]*\)".*/\1/p' "$manifest" | head -n 1)" \
+                    "$(sed -n 's/^[ \t]*"name"[ \t]*"\(.*\)"[ \t\r]*$/\1/p' "$manifest" | head -n 1)"
+            done
+        done
+    done | sort -u
+}
+
+# steam_launch_options <number>: "set<tab>options" as Steam saved them last (nothing if Steam has no settings of it)
+steam_launch_options()
+{
+    steam_roots | while IFS= read -r root; do
+        for config in "$root"/userdata/*/config/localconfig.vdf; do
+            [ -f "$config" ] || continue
+            awk -v id="$1" '
+                /^[ \t]*\{/ { depth++; path[depth] = tolower(key); next }
+                /^[ \t]*\}/ { depth--; next }
+                {
+                    line = $0
+                    sub(/^[ \t]*"/, "", line)
+                    key = line
+                    sub(/".*$/, "", key)
+                    rest = substr(line, length(key) + 2)
+                    if (path[depth] == id && path[depth - 1] == "apps" && tolower(key) == "launchoptions") {
+                        sub(/^[ \t]*"/, "", rest)
+                        sub(/"[ \t\r]*$/, "", rest)
+                        gsub(/\\"/, "\"", rest)
+                        gsub(/\\\\/, "\\", rest)
+                        print "set\t" rest
+                    }
+                }' "$config"
+        done
+    done | head -n 1
+}
+
+# doctor_game <name>: a game's last run, and when vkPost never got into it, its launch options
+doctor_game()
+{
+    want=$(lower "$1")
+    want=${want%.exe}
+    # Steam's name of a game leads to its number, which the record has too
+    games=$(steam_games)
+    steam=$(printf '%s\n' "$games" | want="$want" awk -F '\t' 'BEGIN { want = ENVIRON["want"] } tolower($2) == want || $1 == want' | head -n 1)
+    [ -n "$steam" ] || steam=$(printf '%s\n' "$games" | want="$want" awk -F '\t' 'BEGIN { want = ENVIRON["want"] } index(tolower($2), want)' | head -n 1)
+    number=$(printf '%s' "$steam" | cut -f 1)
+    found=""
+    old_ifs="$IFS"
+    IFS="$newline"
+    for record in $(run_records); do
+        name=$(lower "$(record_value "$record" app)")
+        if [ "$name" = "$want" ] || { [ -n "$number" ] && [ "$(record_value "$record" steam)" = "$number" ]; }; then
+            found="$record"
+            break
+        fi
+    done
+    IFS="$old_ifs"
+    if [ -n "$found" ]; then
+        doctor_record "$found"
+        [ -n "$number" ] || number=$(record_value "$found" steam)
+        steam=${steam:-$(printf '%s\n' "$games" | awk -F '\t' -v id="$number" '$1 == id' | head -n 1)}
+    else
+        doctor_warn "vkPost never loaded into a game called $1$(if [ -n "$steam" ]; then printf ' (%s on Steam)' "$(printf '%s' "$steam" | cut -f 2)"; fi)"
+    fi
+    if [ -n "$number" ] && [ -n "$steam" ]; then
+        title=$(printf '%s' "$steam" | cut -f 2)
+        options=$(steam_launch_options "$number")
+        options="${options#set	}"
+        case "$options" in
+            *vkpost*%command%* | *ENABLE_VKPOST=1*%command%*) doctor_ok "Steam's launch options of $title: $options" ;;
+            *vkpost* | *ENABLE_VKPOST*)
+                doctor_bad "Steam's launch options of $title start no game: $options
+they need %command% after vkpost: vkpost %command%"
+                ;;
+            *)
+                case "$options" in
+                    "") better="vkpost %command%" ;;
+                    *%command%*) better=$(printf '%s' "$options" | sed 's/%command%/vkpost %command%/') ;;
+                    *) better="vkpost %command% $options" ;;
+                esac
+                doctor_bad "Steam's launch options of $title don't have vkpost in them${options:+: $options}
+set them to: $better
+(right click the game, Properties, General; Steam saves them to its file a while later)"
+                ;;
+        esac
+    elif [ -z "$found" ]; then
+        doctor_info "how a game gets vkPost: vkpost %command% in Steam's launch options, vkpost as the wrapper or command prefix
+in Lutris and Heroic, or ENABLE_VKPOST=1 in the environment (Vulkan and DirectX games)"
+        others=$(run_records | head -n 8 | while IFS= read -r record; do record_value "$record" app; done | tr '\n' ',' | sed 's/,$//; s/,/, /g')
+        [ -z "$others" ] || doctor_info "games vkPost did load into, by the names it knows them by: $others"
+    fi
+    if [ -z "$found" ]; then
+        doctor_info "with vkpost in place, start the game once and run this again. If it still doesn't show up: a 32-bit game needs the
+32-bit vkPost, an OpenGL game the vkpost command (ENABLE_VKPOST=1 alone isn't enough), and a Flatpak the extension"
+    fi
+}
+
+doctor_install()
+{
+    doctor_title "Installation"
+    doctor_ok "vkpost @version@ ($0)"
+    bits_found="" manifests=0
+    old_ifs="$IFS"
+    IFS="$newline"
+    for folder in $(layer_folders); do
+        for manifest in "$folder"/vkPost*.json "$folder"/VkLayer_vkPost*.json; do
+            [ -f "$manifest" ] || continue
+            manifests=$((manifests + 1))
+            library=$(layer_library "$manifest")
+            if [ ! -e "$library" ]; then
+                doctor_bad "$manifest names a library that isn't there: $library
+install vkPost again, or delete that file"
+                continue
+            fi
+            bits=$(elf_bits "$library")
+            version=$(library_version "$library")
+            case " $bits_found " in
+                *" $bits "*)
+                    doctor_warn "a second vkPost for $bits-bit games: $library${version:+ ($version)}
+the Vulkan loader takes the first one, remove the one you don't want (a package and install.sh's, usually)"
+                    ;;
+                *)
+                    missing=$(ldd "$library" 2>/dev/null | sed -n 's/^[ \t]*\([^ ]*\) => not found.*/\1/p' | tr '\n' ' ')
+                    if [ -n "$missing" ]; then
+                        doctor_bad "the $bits-bit Vulkan layer can't load, libraries are missing: $missing($library)"
+                    else
+                        doctor_ok "Vulkan layer for $bits-bit games${version:+, $version}: $library"
+                    fi
+                    if [ -n "$version" ] && [ "$version" != "@version@" ]; then
+                        doctor_warn "it's another version than this command (@version@): part of an update, or two installations"
+                    fi
+                    ;;
+            esac
+            bits_found="$bits_found $bits"
+        done
+    done
+    IFS="$old_ifs"
+    [ "$manifests" -gt 0 ] || doctor_bad "the Vulkan layer isn't installed: no vkPost*.json in the folders of the Vulkan loader
+($(layer_folders | tr '\n' ' '))"
+    case "$(uname -m) $bits_found " in
+        x86_64*" 32 "*) ;;
+        x86_64*) [ "$manifests" = 0 ] || doctor_warn "no 32-bit vkPost: older games that are 32-bit get no effects
+to install it: $(install_32bit)" ;;
+    esac
+    # the OpenGL library, in the library folder of each architecture
+    # shellcheck disable=SC2016 # $LIB is for the dynamic loader
+    gl_library="${VKPOST_GL_LIBRARY:-$(printf '%s' '@gl_library@')}"
+    if [ -n "$gl_library" ]; then
+        gl_found=""
+        for name in lib64 lib lib32 lib/x86_64-linux-gnu lib/i386-linux-gnu lib/aarch64-linux-gnu; do
+            file=$(printf '%s' "$gl_library" | sed "s|\$LIB|$name|")
+            [ -e "$file" ] || continue
+            bits=$(elf_bits "$file")
+            case " $gl_found " in *" $bits "*) ;; *) gl_found="$gl_found $bits" ;; esac
+        done
+        if [ -n "$gl_found" ]; then
+            doctor_ok "OpenGL library for$(printf '%s' "$gl_found" | sed 's/ \([0-9]*\)/ \1-bit/g; s/bit /bit and /') games"
+        else
+            doctor_bad "the OpenGL library isn't installed: OpenGL games get no effects ($gl_library)"
+        fi
+    fi
+    command -v flock >/dev/null 2>&1 || doctor_info "flock isn't installed: vkpost status can't tell games that ended (util-linux has it)"
+}
+
+doctor_vulkan()
+{
+    doctor_title "Vulkan"
+    if [ -n "${DISABLE_VKPOST:-}" ]; then
+        doctor_bad "DISABLE_VKPOST is set in the environment, no game gets vkPost: unset it"
+    fi
+    case "${VK_LOADER_LAYERS_DISABLE:-}" in
+        "") ;;
+        *'~all~'* | *'~implicit~'* | *VKPOST* | '*')
+            doctor_bad "VK_LOADER_LAYERS_DISABLE=$VK_LOADER_LAYERS_DISABLE turns vkPost off, unset it" ;;
+    esac
+    if [ -n "${ENABLE_VKBASALT:-}" ] && [ "${ENABLE_VKBASALT}" != 0 ]; then
+        doctor_warn "ENABLE_VKBASALT is set too: with vkBasalt installed both put their effects over the game"
+    fi
+    if ! command -v vulkaninfo >/dev/null 2>&1; then
+        doctor_info "vulkaninfo isn't installed (the package vulkan-tools): the graphics driver can't be checked"
+        return 0
+    fi
+    limit=""
+    command -v timeout >/dev/null 2>&1 && limit="timeout 30"
+    # shellcheck disable=SC2086 # nothing or a command with its argument
+    summary=$(ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=none $limit vulkaninfo --summary 2>/dev/null) || true
+    if [ -z "$summary" ]; then
+        doctor_bad "Vulkan doesn't work here: vulkaninfo fails. Install the Vulkan driver of your graphics card
+(Mesa's vulkan-radeon or vulkan-intel, or NVIDIA's driver)"
+        return 0
+    fi
+    if printf '%s\n' "$summary" | grep -q VK_LAYER_VKPOST_post_processing; then
+        doctor_ok "the Vulkan loader finds vkPost and loads it with ENABLE_VKPOST=1"
+    else
+        doctor_bad "the Vulkan loader doesn't load vkPost with ENABLE_VKPOST=1
+VK_LOADER_DEBUG=layer ENABLE_VKPOST=1 vulkaninfo --summary says why"
+    fi
+    gpus=$(printf '%s\n' "$summary" | awk -F '= *' '
+        /deviceName/ { name = $2 }
+        /driverName/ { driver = $2 }
+        /driverInfo/ { print name " (" driver ($2 != "" ? " " $2 : "") ")" }')
+    if [ -n "$gpus" ]; then
+        real=$(printf '%s\n' "$gpus" | grep -v llvmpipe || true)
+        if [ -n "$real" ]; then
+            doctor_ok "graphics: $(printf '%s\n' "$real" | sed '2,$s/^/          /')"
+        else
+            doctor_warn "only the software driver was found ($gpus): games run on the CPU
+install the Vulkan driver of your graphics card"
+        fi
+    fi
+}
+
+doctor_config()
+{
+    doctor_title "Config"
+    config=$(desktop_config_file)
+    if [ -z "$config" ]; then
+        doctor_info "there is no vkPost.conf: vkPost uses its defaults (effects = cas)
+the settings menu in the game (End) and the settings app make one"
+        return 0
+    fi
+    doctor_ok "$config"
+    case "$config" in *vkBasalt*) doctor_info "it's vkBasalt's config, used because there is no vkPost.conf of your own" ;; esac
+    [ -z "${VKPOST_CONFIG:-}" ] || doctor_info "VKPOST_CONFIG in the environment wins over it: $VKPOST_CONFIG"
+    # the effects of the settings and of each preset: built-in, or a shader that's there
+    {
+        printf '\n'
+        preset_sections "$config"
+    } | while IFS= read -r section; do
+        # the effect first: read drops an empty first field
+        preset_options "$config" "$section" | awk -F '\t' '$1 == "effects" { print $2 }' | tr ':' '\n' |
+            section="$section" awk '{ print $0 "\t" ENVIRON["section"] }'
+    done >"$doctor_temporary"
+    options=$(preset_options "$config" "")
+    while IFS='	' read -r effect section; do
+        [ -n "$effect" ] || continue
+        case "$effect" in
+            none | off | cas | dls | fxaa | smaa | deband | lut | color | rcas | nis | taa | cmaa2 | grain | vignette | colorblind | hdrtonemap | \
+                autohdr | screenprofile | cineon) continue ;;
+        esac
+        own=$(preset_options "$config" "$section" | want="$effect" awk -F '\t' 'BEGIN { want = ENVIRON["want"] } $1 == want { print $2 }')
+        [ -n "$own" ] || own=$(printf '%s\n' "$options" | want="$effect" awk -F '\t' 'BEGIN { want = ENVIRON["want"] } $1 == want { print $2 }')
+        file="${own##*@}"
+        # shellcheck disable=SC2088 # as it is in the config, vkPost knows it
+        case "$file" in "~/"*) file="$HOME/${file#"~/"}" ;; esac
+        if [ -n "$own" ]; then
+            case "$file" in
+                /*) [ -e "$file" ] && continue ;;
+                *) continue ;; # found by its name in the shader folders when the game starts, or a built-in effect's name
+            esac
+            doctor_bad "the effect $effect${section:+ of the preset $section} needs a file that isn't there: $file"
+        elif [ -z "$(shader_collection "$effect.fx")" ]; then
+            doctor_warn "the effect $effect${section:+ of the preset $section} is no built-in one and no shader of the installed collections
+vkpost shaders install downloads them (it's fine if it's in your own reshadeIncludePath)"
+        fi
+    done <"$doctor_temporary"
+    apps="${config%/*}/apps"
+    if [ -d "$apps" ]; then
+        names=$(find "$apps" -maxdepth 1 -name '*.conf' 2>/dev/null | sed 's|.*/||; s|\.conf$||' | sort | tr '\n' ',' | sed 's/,$//; s/,/, /g')
+        [ -z "$names" ] || doctor_info "games with settings of their own: $names"
+    fi
+}
+
+doctor_flatpak()
+{
+    command -v flatpak >/dev/null 2>&1 || return 0
+    apps=$(flatpak list --app --columns=application 2>/dev/null |
+        grep -E '^(com\.valvesoftware\.Steam|net\.lutris\.Lutris|com\.heroicgameslauncher\.hgl|com\.usebottles\.bottles|io\.github\.Faugus)' || true)
+    [ -n "$apps" ] || return 0
+    doctor_title "Flatpak"
+    branches=$(flatpak list --runtime --all --columns=application,branch 2>/dev/null |
+        awk '$1 == "org.freedesktop.Platform.VulkanLayer.vkPost" { print $2 }' | sort -u | tr '\n' ' ')
+    if [ -n "$branches" ]; then
+        doctor_ok "vkPost's extension is installed for the freedesktop runtime $branches"
+    else
+        doctor_warn "$(printf '%s' "$apps" | tr '\n' ' ') can't use vkPost: Flatpak apps need its extension
+https://github.com/KowabungaOfficial/vkPost#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps"
+    fi
+}
+
+doctor_system()
+{
+    doctor_title "System"
+    os=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"')
+    doctor_info "${os:-unknown distribution}, Linux $(uname -r) $(uname -m)
+desktop ${XDG_CURRENT_DESKTOP:-unknown}, ${XDG_SESSION_TYPE:-unknown session}"
+}
+
+doctor_games()
+{
+    doctor_title "Games"
+    records=$(run_records | head -n "$1")
+    if [ -z "$records" ]; then
+        doctor_info "vkPost hasn't loaded into a game yet (or only versions before 1.4.0, which left no record)
+start one with vkpost %command% in Steam's launch options, or vkpost in front of its command"
+        return 0
+    fi
+    old_ifs="$IFS"
+    IFS="$newline"
+    for record in $records; do
+        IFS="$old_ifs"
+        doctor_record "$record"
+        IFS="$newline"
+    done
+    IFS="$old_ifs"
+}
+
+doctor_checks()
+{
+    if [ -n "$1" ]; then
+        doctor_title "$1"
+        doctor_game "$1"
+    fi
+    doctor_install
+    doctor_vulkan
+    doctor_config
+    doctor_flatpak
+    [ -n "$1" ] || doctor_games "$2"
+    [ "$3" = 0 ] || doctor_system
+    warnings=""
+    [ "$doctor_warnings" = 0 ] || warnings=", $doctor_warnings warning$([ "$doctor_warnings" = 1 ] || printf s)"
+    if [ "$doctor_problems" -gt 0 ]; then
+        printf '\n%s\n' "$doctor_problems problem$([ "$doctor_problems" = 1 ] || printf s) found$warnings"
+    elif [ "$doctor_warnings" -gt 0 ]; then
+        printf '\n%s\n' "no problems$warnings"
+    else
+        printf '\n%s\n' "everything looks right"
+    fi
+    [ "$doctor_problems" = 0 ]
+}
+
+doctor_command()
+{
+    game="" report=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --report) report=1 ;;
+            -*) usage ;;
+            *) [ -z "$game" ] || usage; game="$1" ;;
+        esac
+        shift
+    done
+    doctor_temporary=$(mktemp) || fail "can't make a temporary file"
+    trap 'rm -f "$doctor_temporary" "$doctor_temporary.report"' EXIT
+    if [ "$report" = 0 ]; then
+        status=0
+        doctor_checks "$game" 3 0 || status=1
+        if [ "$status" = 1 ] || [ "$doctor_warnings" -gt 0 ]; then
+            echo "for a bug report: vkpost doctor --report"
+        fi
+        return "$status"
+    fi
+    # for a bug report: everything, without colors, the home folder and the user's name taken out
+    RED="" PLAIN=""
+    doctor_checks "$game" 8 1 >"$doctor_temporary.report" || true
+    # the latest crash log, or the game's
+    crash=""
+    old_ifs="$IFS"
+    IFS="$newline"
+    for record in $(run_records); do
+        if [ -n "$game" ] && [ "$record" != "${found:-}" ]; then continue; fi
+        crash=$(record_crash "$record")
+        [ -z "$crash" ] || break
+    done
+    IFS="$old_ifs"
+    if [ -n "$crash" ]; then
+        printf '\n---- %s\n' "$crash" >>"$doctor_temporary.report"
+        head -c 20000 "$crash" >>"$doctor_temporary.report"
+    fi
+    user=$(id -un 2>/dev/null || true)
+    echo '```'
+    sed "s|$HOME|~|g${user:+; s|/$user/|/USER/|g; s|\\\\$user\\\\|\\\\USER\\\\|g}" "$doctor_temporary.report" | sed '1{/^$/d;}'
+    echo '```'
+    if [ -t 1 ]; then
+        echo "copy it into https://github.com/KowabungaOfficial/vkPost/issues/new?template=bug.yml" >&2
+        echo "(vkpost doctor --report | wl-copy, or | xclip -sel clip, puts it into the clipboard)" >&2
+    fi
+}
+
 # ---- running a game --------------------------------------------------------------------------------------------------
 
 case "${1:-}" in
@@ -1298,6 +1859,7 @@ case "${1:-}" in
     shaders) shift; shaders_command "$@"; exit $? ;;
     presets) shift; presets_command "$@"; exit $? ;;
     desktop) shift; desktop_command "$@"; exit $? ;;
+    doctor) shift; doctor_command "$@"; exit $? ;;
 esac
 
 zink=0

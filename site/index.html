@@ -98,7 +98,7 @@
       <div class="group">
         <h3>Control</h3>
         <dl>
-          <dt>Menu in the game</dt><dd>Add, move and tune effects while you play, with the keyboard, the mouse or a controller, in six languages.</dd>
+          <dt>Menu in the game</dt><dd>Add, move and tune effects while you play, with the keyboard, the mouse or a controller, in six languages. The game doesn't get the menu's keys and clicks.</dd>
           <dt>Before and after</dt><dd>A split view and a toggle key, screenshots to a folder or the clipboard.</dd>
           <dt>Presets</dt><dd>Switch presets in the game, share them as one file with <code>vkpost presets export</code>, per-game configs.</dd>
           <dt>From outside the game</dt><dd><code>vkpost set casSharpness=0.8</code> changes a running game; your vkBasalt.conf works as it is.</dd>
@@ -188,6 +188,8 @@ sudo emerge --ask --autounmask-continue media-libs/vkpost</code></pre>
         <p>In Steam, right click the game, Properties, Launch Options:</p>
         <pre><code>vkpost %command%</code></pre>
         <p>Anywhere else, start the game with <code>vkpost yourgame</code>. Lutris, Heroic and the rest are in the <a href="https://github.com/KowabungaOfficial/vkPost#-how-to-enable">guide</a>.</p>
+        <p>A game has no effects? This says why, and what to do about it:</p>
+        <pre><code>vkpost doctor "the game's name"</code></pre>
       </li>
     </ol>
   </section>

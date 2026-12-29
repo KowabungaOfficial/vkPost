@@ -1,0 +1,11 @@
+name: An idea
+description: Something vkPost should be able to do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should vkPost do?
+      description: What would you use it for? If another program can do it already, which one?
+    validations:
+      required: true

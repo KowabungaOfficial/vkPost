@@ -210,6 +210,12 @@ namespace vkPost
         uint32_t     windowHeight = 0;
         PointerState pointer;               // this frame's, while the menu is open
         bool         pointerPolled = false; // since the menu opened
+        bool         menuBlocksGame = true;  // the menu's keys, clicks and controller buttons don't reach the game
+        bool         inputHeld      = false; // they don't now
+        // the game gets its input again: the menu is closed, or no window is left
+        void releaseInput();
+        // the same after a crash, from any state: no locks, no memory
+        static void dropInput();
         // tests: the mouse of the next update(), instead of X11's or Wayland's
         bool         pointerInjected = false;
         // the window of this frame (a runtime calls it before update())
@@ -242,6 +248,8 @@ namespace vkPost
 
     private:
         void handleMenu(Config* config, uint64_t now);
+        // with the menu open, every frame: the game doesn't get its input
+        void holdInput();
         // the effects of the config ("effects", with changes not saved yet)
         std::vector<std::string> chainEffects(Config* config) const;
         // makes the menu's rows: the effects in use, the add row, the settings

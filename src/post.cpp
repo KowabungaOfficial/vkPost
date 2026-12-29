@@ -60,6 +60,7 @@
 #include "effect_rcas.hpp"
 #include "effect_upscale.hpp"
 #include "presentation.hpp"
+#include "run_record.hpp"
 #include "effect_vignette.hpp"
 #include "effect_simple.hpp"
 #include "effect_autohdr.hpp"
@@ -151,6 +152,7 @@ namespace vkPost
             Logger::debug(std::string(where) + ": " + why);
             return;
         }
+        RuntimeControl::dropInput();
         Logger::err(std::string("vkPost failed in ") + where + ": " + why);
         const std::string log = writeCrashLog(where, why);
         Logger::err("vkPost turned itself off, the game goes on without effects" + (log.empty() ? std::string() : ". The crash log is " + log));
@@ -172,7 +174,11 @@ namespace vkPost
         if (bypassEnabled)
         {
             Logger::info("vkPost is bypassed for " + pConfig->getAppName() + " (bypass/bypassApps in the config)");
+            runRecord().set("bypassed", "on");
         }
+        runRecord().start(pConfig.get(), "vulkan");
+        if (bypassEnabled)
+            runRecord().write();
 
         std::string preset = pConfig->getOption<std::string>("preset", "");
         if (!preset.empty() && !pConfig->setActivePreset(preset))
@@ -892,6 +898,7 @@ namespace vkPost
         recordEffectCommandBuffers(pLogicalSwapchain);
         control.setSettings(collectSettings(pLogicalSwapchain));
         crashStep("");
+        runRecord().setChain(pConfig.get(), pLogicalSwapchain->effectNames, pLogicalSwapchain->effectErrors);
     }
 
     // Builds the effects of these names again (their settings changed), keeps the others
@@ -922,6 +929,7 @@ namespace vkPost
         pLogicalDevice->uploadQueue = pLogicalDevice->queue;
         control.setSettings(collectSettings(pLogicalSwapchain));
         crashStep("");
+        runRecord().setChain(pConfig.get(), pLogicalSwapchain->effectNames, pLogicalSwapchain->effectErrors);
     }
 
     // Whether the effects of a swapchain of pLogicalDevice can be built while presentQueue is presented on: their uploads
@@ -1264,6 +1272,19 @@ namespace vkPost
 
         VkPhysicalDeviceProperties deviceProps;
         vki.GetPhysicalDeviceProperties(physicalDevice, &deviceProps);
+        // for the record of this run (`vkpost doctor`): the driver by its name, e.g. "radv Mesa 26.3.1"
+        std::string driver = "driver " + std::to_string(VK_API_VERSION_MAJOR(deviceProps.driverVersion)) + "."
+                             + std::to_string(VK_API_VERSION_MINOR(deviceProps.driverVersion)) + "." + std::to_string(VK_API_VERSION_PATCH(deviceProps.driverVersion));
+        const auto properties2 =
+            reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(gipa(instanceMap[GetKey(physicalDevice)], "vkGetPhysicalDeviceProperties2"));
+        if (properties2 && deviceProps.apiVersion >= VK_API_VERSION_1_2)
+        {
+            VkPhysicalDeviceDriverProperties driverProps = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+            VkPhysicalDeviceProperties2      props2      = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driverProps};
+            properties2(physicalDevice, &props2);
+            if (driverProps.driverName[0])
+                driver = std::string(driverProps.driverName) + (driverProps.driverInfo[0] ? std::string(" ") + driverProps.driverInfo : "");
+        }
 
         VkDeviceCreateInfo       modifiedCreateInfo = *pCreateInfo;
         std::vector<const char*> enabledExtensionNames;
@@ -1371,6 +1392,16 @@ namespace vkPost
             return VK_SUCCESS;
         }
 
+        // one that shows something: the record of this run says that vkPost is in it, also when no window comes
+        if (std::any_of(pCreateInfo->ppEnabledExtensionNames, pCreateInfo->ppEnabledExtensionNames + pCreateInfo->enabledExtensionCount, [](const char* e) {
+                return std::strcmp(e, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0;
+            }))
+        {
+            runRecord().set("gpu", deviceProps.deviceName);
+            runRecord().set("driver", driver);
+            runRecord().write();
+        }
+
         // the device is there: an error of vkPost from here on leaves it to the game
         return contained(
             [&]() -> VkResult {
@@ -1386,6 +1417,8 @@ namespace vkPost
                 pLogicalDevice->commandPool           = VK_NULL_HANDLE;
                 pLogicalDevice->supportsMutableFormat = supportsMutableFormat;
                 pLogicalDevice->hdrMetadata           = supportsHdrMetadata;
+                pLogicalDevice->gpuName               = deviceProps.deviceName;
+                pLogicalDevice->driverName            = driver;
 
                 fillDispatchTableDevice(*pDevice, gdpa, &pLogicalDevice->vkd);
                 initConfig();
@@ -1792,6 +1825,20 @@ namespace vkPost
 
         swapchainMap[*pSwapchain] = pLogicalSwapchain;
 
+        // the record of this run
+        RunRecord& record = runRecord();
+        record.set("gpu", pLogicalDevice->gpuName);
+        record.set("driver", pLogicalDevice->driverName);
+        const bool onZink = pLogicalDevice->instance != VK_NULL_HANDLE && zinkInstances.count(GetKey(pLogicalDevice->instance));
+        const bool onD3d  = pLogicalDevice->instance != VK_NULL_HANDLE && d3dInstances.count(GetKey(pLogicalDevice->instance));
+        record.set("through", onZink ? "Zink (OpenGL)" : onD3d ? "DXVK or VKD3D-Proton (DirectX)" : "");
+        record.set("window",
+                   std::to_string(pLogicalSwapchain->outputExtent.width) + "x" + std::to_string(pLogicalSwapchain->outputExtent.height) + " "
+                       + (waylandSurfaces.count(pCreateInfo->surface)       ? "Wayland"
+                          : x11Windows.count(pCreateInfo->surface)          ? "X11"
+                                                                            : "")
+                       + (pLogicalSwapchain->outputColorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR ? "" : " HDR"));
+        record.write();
 
         return result;
     }
@@ -2751,7 +2798,12 @@ namespace vkPost
             swapchainMap.erase(swapchain);
         }
         if (!crashHappened())
+        {
             control.limiter.forget(uint64_t(swapchain));
+            // no window left to show the menu in
+            if (swapchainMap.empty())
+                control.releaseInput();
+        }
         LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
 
         pLogicalDevice->vkd.DestroySwapchainKHR(device, swapchain, pAllocator);

@@ -38,6 +38,8 @@ namespace vkPost
         VkPipelineCache          pipelineCache = VK_NULL_HANDLE; // see pipeline_cache.hpp
         std::string              pipelineCachePath;
         size_t                   pipelineCacheSavedSize = 0;
+        std::string              gpuName; // for the record of this run (run_record.hpp)
+        std::string              driverName;
     };
 } // namespace vkPost
 

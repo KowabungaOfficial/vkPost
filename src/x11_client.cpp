@@ -5,9 +5,11 @@
 #include <xcb/xcb.h>
 
 #include <dlfcn.h>
+#include <sys/socket.h>
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -159,6 +161,26 @@ namespace vkPost::x11
             decltype(&xcb_get_selection_owner)         get_selection_owner         = nullptr;
             decltype(&xcb_get_selection_owner_reply)   get_selection_owner_reply   = nullptr;
             decltype(&xcb_send_event)                  send_event                  = nullptr;
+            decltype(&xcb_get_file_descriptor)         get_file_descriptor         = nullptr;
+            decltype(&xcb_get_input_focus)             get_input_focus             = nullptr;
+            decltype(&xcb_get_input_focus_reply)       get_input_focus_reply       = nullptr;
+            decltype(&xcb_query_tree)                  query_tree                  = nullptr;
+            decltype(&xcb_query_tree_reply)            query_tree_reply            = nullptr;
+            decltype(&xcb_get_keyboard_mapping)        get_keyboard_mapping        = nullptr;
+            decltype(&xcb_get_keyboard_mapping_reply)  get_keyboard_mapping_reply  = nullptr;
+            decltype(&xcb_grab_key)                    grab_key                    = nullptr;
+            decltype(&xcb_grab_key_checked)            grab_key_checked            = nullptr;
+            decltype(&xcb_ungrab_key)                  ungrab_key                  = nullptr;
+            decltype(&xcb_ungrab_keyboard)             ungrab_keyboard             = nullptr;
+            decltype(&xcb_map_window)                  map_window                  = nullptr;
+            decltype(&xcb_create_pixmap)               create_pixmap               = nullptr;
+            decltype(&xcb_free_pixmap)                 free_pixmap                 = nullptr;
+            decltype(&xcb_create_gc)                   create_gc                   = nullptr;
+            decltype(&xcb_change_gc)                   change_gc                   = nullptr;
+            decltype(&xcb_free_gc)                     free_gc                     = nullptr;
+            decltype(&xcb_poly_fill_rectangle)         poly_fill_rectangle         = nullptr;
+            decltype(&xcb_create_cursor)               create_cursor               = nullptr;
+            decltype(&xcb_free_cursor)                 free_cursor                 = nullptr;
 
             xcb_extension_t* randr_id                                                                                                     = nullptr;
             RandrGetMonitorsCookie (*randr_get_monitors)(xcb_connection_t*, xcb_window_t, uint8_t)                                        = nullptr;
@@ -230,6 +252,26 @@ namespace vkPost::x11
                 VKPOST_LOAD_XCB(get_selection_owner);
                 VKPOST_LOAD_XCB(get_selection_owner_reply);
                 VKPOST_LOAD_XCB(send_event);
+                VKPOST_LOAD_XCB(get_file_descriptor);
+                VKPOST_LOAD_XCB(get_input_focus);
+                VKPOST_LOAD_XCB(get_input_focus_reply);
+                VKPOST_LOAD_XCB(query_tree);
+                VKPOST_LOAD_XCB(query_tree_reply);
+                VKPOST_LOAD_XCB(get_keyboard_mapping);
+                VKPOST_LOAD_XCB(get_keyboard_mapping_reply);
+                VKPOST_LOAD_XCB(grab_key);
+                VKPOST_LOAD_XCB(grab_key_checked);
+                VKPOST_LOAD_XCB(ungrab_key);
+                VKPOST_LOAD_XCB(ungrab_keyboard);
+                VKPOST_LOAD_XCB(map_window);
+                VKPOST_LOAD_XCB(create_pixmap);
+                VKPOST_LOAD_XCB(free_pixmap);
+                VKPOST_LOAD_XCB(create_gc);
+                VKPOST_LOAD_XCB(change_gc);
+                VKPOST_LOAD_XCB(free_gc);
+                VKPOST_LOAD_XCB(poly_fill_rectangle);
+                VKPOST_LOAD_XCB(create_cursor);
+                VKPOST_LOAD_XCB(free_cursor);
 #undef VKPOST_LOAD_XCB
                 if (!ok)
                 {
@@ -297,6 +339,19 @@ namespace vkPost::x11
         bool    leftDown  = false; // without XInput 2: the buttons at the last poll
         bool    rightDown = false;
 
+        // what the game doesn't get while the menu is open (holdInput)
+        struct Held
+        {
+            xcb_window_t              game      = 0; // the game's window: given, or found
+            xcb_window_t              overlay   = 0; // an invisible window over it, which gets the mouse
+            xcb_window_t              keysOn    = 0; // the window with the keyboard focus its keys are taken from
+            xcb_window_t              lastFocus = 0;
+            std::vector<xcb_keycode_t> keys;
+            uint64_t                  checkedNs = 0;
+        };
+        Held             held;
+        std::atomic<int> heldSocket{-1}; // for dropInput()
+
         // with the lock
         const Library* mainConnection()
         {
@@ -343,6 +398,23 @@ namespace vkPost::x11
                 return;
             }
             xiOn = on;
+        }
+
+        // With the lock: while one of the menu's keys is down, the X server gives vkPost all keys. The others are the
+        // game's: it would think that a key it saw going down is held forever.
+        void passOn(const Library* x, xcb_generic_event_t* event)
+        {
+            const uint8_t type = event->response_type & 0x7f;
+            if ((type != XCB_KEY_PRESS && type != XCB_KEY_RELEASE) || !held.keysOn)
+                return;
+            auto* key = reinterpret_cast<xcb_key_press_event_t*>(event);
+            if (std::find(held.keys.begin(), held.keys.end(), key->detail) != held.keys.end())
+                return;
+            key->response_type = type;
+            key->event         = held.keysOn;
+            key->child         = 0;
+            x->send_event(main.c, 1, held.keysOn, type == XCB_KEY_PRESS ? XCB_EVENT_MASK_KEY_PRESS : XCB_EVENT_MASK_KEY_RELEASE,
+                          reinterpret_cast<const char*>(key));
         }
 
         // with the lock: the window's size and its position on the root window, false if it is gone
@@ -396,6 +468,7 @@ namespace vkPost::x11
                     wheel += button == 4 ? 1 : button == 5 ? -1 : 0;
                 }
             }
+            passOn(x, event);
             std::free(event);
         }
 
@@ -417,6 +490,8 @@ namespace vkPost::x11
         }
 
         // the game's window, or the deepest one under the mouse
+        if (window == 0)
+            window = held.game;
         if (window == 0)
         {
             for (int depth = 0; under != 0 && depth < 16; depth++)
@@ -459,8 +534,243 @@ namespace vkPost::x11
         const Library* x = library();
         selectRawButtons(x, false);
         while (xcb_generic_event_t* event = x->poll_for_event(main.c))
+        {
+            passOn(x, event);
             std::free(event);
+        }
         leftDown = rightDown = false;
+    }
+
+    namespace
+    {
+        // with the lock: the parent of a window, 0 for the root window and for one that is gone
+        xcb_window_t parentOf(const Library* x, xcb_window_t window)
+        {
+            xcb_query_tree_reply_t* tree = x->query_tree_reply(main.c, x->query_tree(main.c, window), nullptr);
+            if (!tree)
+                return 0;
+            const xcb_window_t parent = tree->parent;
+            std::free(tree);
+            return parent;
+        }
+
+        // with the lock: whether inner is outer or inside of it
+        bool isWithin(const Library* x, xcb_window_t inner, xcb_window_t outer)
+        {
+            for (int depth = 0; inner && depth < 32; depth++)
+            {
+                if (inner == outer)
+                    return true;
+                if (inner == main.root)
+                    return false;
+                inner = parentOf(x, inner);
+            }
+            return false;
+        }
+
+        // with the lock: the deepest window under the mouse
+        xcb_window_t windowUnderPointer(const Library* x)
+        {
+            xcb_window_t window = main.root;
+            for (int depth = 0; depth < 16; depth++)
+            {
+                xcb_query_pointer_reply_t* pointer = x->query_pointer_reply(main.c, x->query_pointer(main.c, window), nullptr);
+                const xcb_window_t         child   = pointer ? pointer->child : 0;
+                std::free(pointer);
+                if (!child)
+                    break;
+                window = child;
+            }
+            return window == main.root ? 0 : window;
+        }
+
+        // with the lock: the key codes of the symbols on this keyboard
+        std::vector<xcb_keycode_t> keyCodes(const Library* x, const std::vector<uint32_t>& keySyms)
+        {
+            std::vector<xcb_keycode_t> codes;
+            const xcb_setup_t*         setup = x->get_setup(main.c);
+            const uint8_t              count = uint8_t(setup->max_keycode - setup->min_keycode + 1);
+            xcb_get_keyboard_mapping_reply_t* map =
+                x->get_keyboard_mapping_reply(main.c, x->get_keyboard_mapping(main.c, setup->min_keycode, count), nullptr);
+            if (!map)
+                return codes;
+            // the symbols follow the reply, keysyms_per_keycode for each key: the first one is the key without Shift
+            const auto* syms = reinterpret_cast<const xcb_keysym_t*>(map + 1);
+            for (uint32_t i = 0; map->keysyms_per_keycode && i < count && (i + 1) * map->keysyms_per_keycode <= map->length; i++)
+                if (std::find(keySyms.begin(), keySyms.end(), syms[i * map->keysyms_per_keycode]) != keySyms.end())
+                    codes.push_back(xcb_keycode_t(setup->min_keycode + i));
+            std::free(map);
+            return codes;
+        }
+
+        // with the lock: an arrow, size pixels high
+        xcb_cursor_t arrowCursor(const Library* x, uint32_t size)
+        {
+            static const char* const arrow[] = {
+                "#",           "##",          "#.#",         "#..#",        "#...#",       "#....#",
+                "#.....#",     "#......#",    "#.......#",   "#........#",  "#.....#####", "#..#..#",
+                "#.# #..#",    "##  #..#",    "#    #..#",   "     #..#",   "      ##",
+            };
+            constexpr uint32_t rows = sizeof(arrow) / sizeof(arrow[0]);
+            const uint16_t     s    = uint16_t(std::clamp(size / rows, 1u, 7u));
+            const uint16_t     side = uint16_t(rows * s);
+            // the border and the filling: the mask, and the filling alone is the source
+            std::vector<xcb_rectangle_t> shape, filling;
+            for (uint32_t y = 0; y < rows; y++)
+                for (uint32_t i = 0; arrow[y][i]; i++)
+                {
+                    const xcb_rectangle_t cell = {int16_t(i * s), int16_t(y * s), s, s};
+                    if (arrow[y][i] != ' ')
+                        shape.push_back(cell);
+                    if (arrow[y][i] == '.')
+                        filling.push_back(cell);
+                }
+            const xcb_pixmap_t   source = x->generate_id(main.c), mask = x->generate_id(main.c);
+            const xcb_gcontext_t gc     = x->generate_id(main.c);
+            x->create_pixmap(main.c, 1, source, main.root, side, side);
+            x->create_pixmap(main.c, 1, mask, main.root, side, side);
+            const uint32_t zero = 0, one = 1;
+            x->create_gc(main.c, gc, source, XCB_GC_FOREGROUND, &zero);
+            const xcb_rectangle_t all = {0, 0, side, side};
+            x->poly_fill_rectangle(main.c, source, gc, 1, &all);
+            x->poly_fill_rectangle(main.c, mask, gc, 1, &all);
+            x->change_gc(main.c, gc, XCB_GC_FOREGROUND, &one);
+            x->poly_fill_rectangle(main.c, mask, gc, uint32_t(shape.size()), shape.data());
+            x->poly_fill_rectangle(main.c, source, gc, uint32_t(filling.size()), filling.data());
+            const xcb_cursor_t cursor = x->generate_id(main.c);
+            x->create_cursor(main.c, cursor, source, mask, 0xffff, 0xffff, 0xffff, 0x1000, 0x1000, 0x1000, 0, 0);
+            x->free_gc(main.c, gc);
+            x->free_pixmap(main.c, source);
+            x->free_pixmap(main.c, mask);
+            return cursor;
+        }
+
+        // with the lock
+        void releaseKeys(const Library* x)
+        {
+            for (xcb_keycode_t key : held.keys)
+                if (held.keysOn)
+                    x->ungrab_key(main.c, key, held.keysOn, XCB_MOD_MASK_ANY);
+            held.keysOn = 0;
+        }
+
+        // with the lock: the menu's keys pressed in this window go to vkPost
+        void takeKeys(const Library* x, xcb_window_t window)
+        {
+            releaseKeys(x);
+            held.keysOn = window;
+            for (xcb_keycode_t key : held.keys)
+            {
+                xcb_generic_error_t* error = x->request_check(
+                    main.c, x->grab_key_checked(main.c, 0, window, XCB_MOD_MASK_ANY, key, XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC));
+                if (!error)
+                    continue;
+                std::free(error);
+                // someone else has the key with another modifier (Super+Up): without one, with Shift and the lock keys
+                for (uint16_t modifiers = 0; modifiers < 8; modifiers++)
+                {
+                    const uint16_t mask = uint16_t((modifiers & 1 ? XCB_MOD_MASK_SHIFT : 0) | (modifiers & 2 ? XCB_MOD_MASK_LOCK : 0)
+                                                   | (modifiers & 4 ? XCB_MOD_MASK_2 : 0));
+                    x->grab_key(main.c, 0, window, mask, key, XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC);
+                }
+            }
+        }
+    } // namespace
+
+    void holdInput(uint32_t window, uint32_t width, uint32_t height, const std::vector<uint32_t>& keySyms)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const Library*              x = mainConnection();
+        if (!x)
+            return;
+        // the focus changes rarely: 20 times a second is enough, and every time the game has a new window
+        const uint64_t now =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (held.checkedNs && now - held.checkedNs < 50000000 && (window == 0 || window == held.game))
+            return;
+        const bool first = held.checkedNs == 0;
+        held.checkedNs   = now;
+
+        xcb_get_input_focus_reply_t* reply = x->get_input_focus_reply(main.c, x->get_input_focus(main.c), nullptr);
+        if (!reply)
+            return;
+        const xcb_window_t focus = reply->focus; // 0: none, 1: whatever is under the mouse
+        std::free(reply);
+
+        int32_t  winX, winY;
+        uint32_t winWidth = 0, winHeight = 0;
+        if (window == 0 && (held.game == 0 || !geometry(x, held.game, winX, winY, winWidth, winHeight)))
+        {
+            // the one that has the size of the game's image: the window with the focus, or the one under the mouse
+            for (xcb_window_t candidate : {focus > 1 ? focus : 0, windowUnderPointer(x)})
+                if (window == 0 && candidate && geometry(x, candidate, winX, winY, winWidth, winHeight) && winWidth == width && winHeight == height)
+                    window = candidate;
+        }
+        else if (window == 0)
+        {
+            window = held.game;
+        }
+        if (first)
+        {
+            held.keys = keyCodes(x, keySyms);
+            heldSocket.store(x->get_file_descriptor(main.c));
+        }
+        if (window != held.game)
+        {
+            // the old one may be gone, with the window in it: an error that nobody sees
+            if (held.overlay)
+                x->destroy_window(main.c, held.overlay);
+            held.overlay   = 0;
+            held.lastFocus = 0;
+            held.game      = window;
+        }
+        if (window && !held.overlay)
+        {
+            geometry(x, window, winX, winY, winWidth, winHeight);
+            // over the whole window, however large it gets: clicks, the wheel and movements end there
+            const xcb_cursor_t cursor   = arrowCursor(x, std::max(winHeight, 480u) / 40);
+            const uint32_t     values[] = {XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_POINTER_MOTION, cursor};
+            held.overlay                = x->generate_id(main.c);
+            x->create_window(main.c, 0, held.overlay, window, 0, 0, 32767, 32767, 0, XCB_WINDOW_CLASS_INPUT_ONLY, 0,
+                             XCB_CW_EVENT_MASK | XCB_CW_CURSOR, values);
+            x->map_window(main.c, held.overlay);
+            x->free_cursor(main.c, cursor);
+        }
+        // the keys from the window that has the focus, if it is the game's: Wine gives it to the window around the one
+        // that Vulkan draws into
+        if (window && focus && (focus != held.lastFocus || !held.keysOn))
+        {
+            held.lastFocus = focus;
+            if (focus == 1)
+                takeKeys(x, window);
+            else if (focus != held.keysOn && focus != main.root && (isWithin(x, window, focus) || isWithin(x, focus, window)))
+                takeKeys(x, focus);
+        }
+        x->flush(main.c);
+    }
+
+    void releaseInput()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (mainState <= 0 || !held.checkedNs)
+            return;
+        const Library* x = library();
+        releaseKeys(x);
+        // the key that closed the menu is still down, and what comes until it's up is the game's
+        x->ungrab_keyboard(main.c, XCB_CURRENT_TIME);
+        if (held.overlay)
+            x->destroy_window(main.c, held.overlay);
+        x->flush(main.c);
+        held = Held();
+        heldSocket.store(-1);
+    }
+
+    void dropInput()
+    {
+        // the X server takes back what a client has when its connection ends
+        const int socket = heldSocket.exchange(-1);
+        if (socket >= 0)
+            shutdown(socket, SHUT_RDWR);
     }
 
     std::string monitorOf(uint32_t window)

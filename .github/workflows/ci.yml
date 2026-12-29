@@ -34,7 +34,7 @@ jobs:
             meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
             libwayland-dev libxkbcommon-dev libstb-dev clang \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
-            xvfb xdotool x11-utils x11-apps imagemagick locales sway wtype grim python3-numpy python3-pil \
+            xvfb xdotool x11-utils x11-apps imagemagick locales busybox sway wtype grim python3-numpy python3-pil \
             xclip wl-clipboard libavif16 libxcb-randr0 libxcb-xinput0 \
             libgl-dev libegl-dev libsdl2-dev libgl1-mesa-dri libegl-mesa0 mesa-utils picom
           # the unit tests check that number parsing ignores a comma decimal separator locale
@@ -131,6 +131,9 @@ jobs:
 
       - name: Errors and crashes in vkPost (the game goes on)
         run: tests/run-crash-tests.sh build 4
+
+      - name: vkpost doctor
+        run: tests/run-doctor-tests.sh build
 
       - name: Desktop effects (Hyprland, KDE Plasma and GNOME with stand-ins, picom on X11)
         run: tests/run-desktop-tests.sh build
@@ -310,7 +313,8 @@ jobs:
               "$preload" "$cube" >/tmp/sanitizer-bin/$cube
             chmod +x /tmp/sanitizer-bin/$cube
           done
-          PATH="/tmp/sanitizer-bin:$PATH" tests/run-runtime-tests.sh build
+          SANITIZER_PRELOAD="$preload" ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+            PATH="/tmp/sanitizer-bin:$PATH" tests/run-runtime-tests.sh build
           # vkPost's Vulkan calls fail one after the other: nothing freed twice or used after that
           PATH="/tmp/sanitizer-bin:$PATH" FAULTS_ONLY=1 tests/run-crash-tests.sh build 20
 

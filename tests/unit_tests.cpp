@@ -15,6 +15,7 @@
 #include "retroarch_common.hpp"
 #include "remote_control.hpp"
 #include "reshade_preset.hpp"
+#include "run_record.hpp"
 #include "runtime_control.hpp"
 #include "settings.hpp"
 #include "effect_params.hpp"
@@ -1514,6 +1515,57 @@ namespace
         CHECK(!missing.append_file(sandbox.dir / "shaders" / "missing.fx"));
     }
 
+    void testRunRecord()
+    {
+        Sandbox sandbox;
+        // the app's name as a file name: nothing that leads out of the folder or hides the file
+        CHECK(RunRecord::fileName("Hades") == "Hades");
+        CHECK(RunRecord::fileName("../../etc/passwd") == "_.._etc_passwd");
+        CHECK(RunRecord::fileName("..") == "unknown");
+        CHECK(RunRecord::fileName("") == "unknown");
+        CHECK(RunRecord::fileName("C:\\Games\\a\nb") == "C:_Games_a_b");
+        CHECK(RunRecord::fileName(std::string(500, 'x')).size() == 120);
+
+        sandbox.write("config/vkPost/vkPost.conf", "effects = cas\n");
+        Config    config;
+        RunRecord record;
+        record.setAll("error", {"before the start"});
+        record.write();
+        CHECK(!fs::exists(sandbox.dir / "cache/vkPost/games/UnitTestApp")); // not started: no file
+        record.start(&config, "vulkan");
+        CHECK(!fs::exists(sandbox.dir / "cache/vkPost/games/UnitTestApp"));
+        record.setChain(&config, {"cas", "smaa"}, {"broken: line 1\nline 2", "second"});
+        auto read = [&]() {
+            std::ifstream     file(sandbox.dir / "cache/vkPost/games/UnitTestApp");
+            std::stringstream text;
+            text << file.rdbuf();
+            return text.str();
+        };
+        std::string text = read();
+        CHECK(text.find("app=UnitTestApp\n") != std::string::npos);
+        CHECK(text.find("api=vulkan\n") != std::string::npos);
+        CHECK(text.find("effects=cas,smaa\n") != std::string::npos);
+        CHECK(text.find("error=broken: line 1 line 2\nerror=second\n") != std::string::npos); // a line each
+        CHECK(text.find("before the start") == std::string::npos);
+        CHECK(text.find("config=" + (sandbox.dir / "config/vkPost/vkPost.conf").string() + "\n") != std::string::npos);
+        record.setChain(&config, {}, {});
+        text = read();
+        CHECK(text.find("effects=none\n") != std::string::npos);
+        CHECK(text.find("error=") == std::string::npos);
+
+        // the oldest ones go
+        const fs::path games = sandbox.dir / "cache/vkPost/games";
+        for (int i = 0; i < 12; i++)
+        {
+            sandbox.write("cache/vkPost/games/game" + std::to_string(i), "app=x\n");
+            fs::last_write_time(games / ("game" + std::to_string(i)), fs::file_time_type::clock::now() - std::chrono::hours(100 - i));
+        }
+        RunRecord::removeOld(games.string(), 5);
+        CHECK(std::distance(fs::directory_iterator(games), fs::directory_iterator()) == 5);
+        CHECK(fs::exists(games / "UnitTestApp") && fs::exists(games / "game11") && !fs::exists(games / "game7"));
+        RunRecord::removeOld((sandbox.dir / "nowhere").string(), 5);
+    }
+
     void testTimings()
     {
         // one line per effect, the names padded to the longest, and the total
@@ -2940,6 +2992,7 @@ int main()
     testReshadeTechniques();
     testReshadeConstantCasts();
     testReshadeSettings();
+    testRunRecord();
     testTimings();
     testFrameLimiter();
     testShaderHotReload();

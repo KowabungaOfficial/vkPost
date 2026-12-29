@@ -103,7 +103,7 @@ mkdir -p "$HOME"
 start() {
     local name="$1" api="$2"
     shift 2
-    (cd "$WORK" && timeout 300 "$@" "$WINE" dxtest.exe --api "$api" --frames "${FRAMES:-150}") >"$WORK/$name.log" 2>&1 &
+    (cd "$WORK" && timeout 300 "$@" "$WINE" dxtest.exe --api "$api" --frames "${FRAMES:-150}" --input "${INPUT:-0}") >"$WORK/$name.log" 2>&1 &
     APP_PID=$!
     for _ in $(seq 1 1200); do
         grep -q '10 frames drawn' "$WORK/$name.log" && { sleep 1; return 0; }
@@ -194,6 +194,62 @@ finish "$name"
 check_colors "$name" "$GRAY_TOP" "$GRAY_BOTTOM" "$name-on"
 check_colors "$name" "$ORIGINAL_TOP" "$ORIGINAL_BOTTOM" "$name-off"
 check_colors "$name" "$GRAY_TOP" "$GRAY_BOTTOM" "$name-on-again"
+if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
+
+# the settings menu's keys and clicks don't reach the game while it is open, other keys do, and all of them after it
+name="d3d11-menu-input"
+problems=""
+# input <expected> <what>: what the program got since the last call
+SEEN=0
+input() {
+    sleep 0.7
+    local got
+    got="$(sed "s/\r//" "$WORK/$name.log" | grep '^input: ' | tail -n "+$((SEEN + 1))" | sed 's/^input: //' | paste -sd, -)"
+    SEEN="$(grep -c '^input: ' "$WORK/$name.log")"
+    [ "$got" = "$1" ] || problems+="$2: the program got \"$got\", expected \"$1\"; "
+}
+press() { xdotool keydown "$1"; sleep 0.4; xdotool keyup "$1"; sleep 0.2; }
+if FRAMES=1500 INPUT=1 start "$name" d3d11 env ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info VKPOST_CONFIG="effects=cas"; then
+    xdotool mousemove 200 200 click 1
+    sleep 0.5
+    SEEN="$(grep -c '^input: ' "$WORK/$name.log")"
+    press Down
+    xdotool click 1
+    input "key 28 down,key 28 up,click" "without the menu"
+    press End
+    grep -q 'settings menu opened' "$WORK/$name.log" || problems+="End didn't open the menu; "
+    sleep 0.7
+    SEEN="$(grep -c '^input: ' "$WORK/$name.log")"
+    press Down
+    press Return
+    xdotool click 1
+    xdotool click 5
+    input "" "with the menu"
+    press w
+    input "key 57 down,key 57 up" "another key with the menu"
+    # a key that is let go of while one of the menu's keys is down must not stay down for the game
+    xdotool keydown w
+    sleep 0.3
+    xdotool keydown Down
+    sleep 0.3
+    xdotool keyup w
+    sleep 0.3
+    xdotool keyup Down
+    input "key 57 down,key 57 up" "another key and one of the menu's"
+    press End
+    grep -q 'settings menu closed' "$WORK/$name.log" || problems+="End didn't close the menu; "
+    sleep 0.7
+    SEEN="$(grep -c '^input: ' "$WORK/$name.log")"
+    press Down
+    xdotool click 1
+    input "key 28 down,key 28 up,click" "after the menu"
+    grep -q '^input: lost the focus' "$WORK/$name.log" && problems+="the program lost the focus; "
+else
+    problems+="no frames drawn; "
+fi
+kill "$APP_PID" 2>/dev/null
+wait "$APP_PID" 2>/dev/null
+grep -q 'vkPost err' "$WORK/$name.log" && problems+="$(grep -m1 'vkPost err' "$WORK/$name.log"); "
 if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
 
 echo "$PASSED passed, $FAILED failed"

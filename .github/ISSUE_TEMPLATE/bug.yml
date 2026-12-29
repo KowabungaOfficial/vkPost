@@ -1,0 +1,43 @@
+name: Something doesn't work
+description: A game crashes, has no effects, looks wrong or runs badly with vkPost
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens?
+      description: And what did you expect instead? Pictures help, you can drop them in here.
+      placeholder: The game starts, but there are no effects. Before the update it worked.
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Which game, and how do you start it?
+      description: Steam, Heroic, Lutris, Faugus, a Flatpak or not, which Proton. "Every game" is fine too.
+      placeholder: Cyberpunk 2077, Steam, Proton 11, launch options "vkpost %command%"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: The output of vkpost doctor --report
+      description: >
+        Run `vkpost doctor --report` in a terminal and paste everything it prints. It has your graphics card, the driver, how
+        vkPost is installed and its last crash; your user name is taken out. With the Flatpak extension only, or a version
+        before 1.4.0, there is no such command: write down your graphics card, driver, distribution and vkPost's version.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Logs
+      description: >
+        If the game crashes: for a Proton game its log (put PROTON_LOG=1 in front of the launch options, then
+        ~/steam-<number>.log), for others what it prints in a terminal. You can drop the files in here.
+  - type: checkboxes
+    id: without
+    attributes:
+      label: Without vkPost
+      options:
+        - label: It works when vkPost isn't used
