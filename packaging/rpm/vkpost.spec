@@ -22,6 +22,7 @@ BuildRequires:  pkgconfig(xkbcommon)
 Recommends:     libwayland-client
 Recommends:     libxkbcommon
 Recommends:     curl
+Recommends:     libavif
 
 %description
 vkPost enhances the visuals of Vulkan games and of DirectX games through DXVK and
@@ -51,6 +52,8 @@ install -Dpm644 config/vkPost.conf %{buildroot}%{_sysconfdir}/vkPost.conf
 %if 0%{?name_suffix:1}
 # the launcher is the same for both architectures, the 64-bit package has it
 rm %{buildroot}%{_bindir}/vkpost
+%else
+install -Dpm644 -t %{buildroot}%{_datadir}/vkPost/presets presets/*.conf
 %endif
 
 %files
@@ -60,6 +63,7 @@ rm %{buildroot}%{_bindir}/vkpost
 %{_libdir}/libvkpost-gl.so
 %if !0%{?name_suffix:1}
 %{_bindir}/vkpost
+%{_datadir}/vkPost/presets/
 %endif
 # the same file in vkpost and vkpost-32bit: the library name in it is found for either architecture
 %{_datadir}/vulkan/implicit_layer.d/vkPost.json

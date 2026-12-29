@@ -16,6 +16,7 @@
 
 #include "config.hpp"
 #include "effect_params.hpp"
+#include "icc_profile.hpp"
 #include "logger.hpp"
 
 #include "AreaTex.h"
@@ -658,6 +659,15 @@ namespace vkPost::gl
             return std::make_unique<SimpleEffect>(device, "hdrtonemap", shaders::hdrtonemap_frag, hdrToneMapConstants(config, hdr ? 1 : 0), false);
         if (name == "lut")
             return std::make_unique<LutEffect>(device, loadLut(config), hdr, bits);
+        if (name == "screenprofile")
+        {
+            const std::string file = screenProfileFile(config, "");
+            if (file.empty())
+                throw std::runtime_error("screenprofile needs screenProfile = /path/to/profile.icc (or a .cube) in the config");
+            if (hdr)
+                throw std::runtime_error("the picture is HDR, a screen profile is for SDR");
+            return std::make_unique<LutEffect>(device, loadScreenProfile(config, file), hdr, bits);
+        }
         if (name == "smaa")
             return std::make_unique<SmaaEffect>(device, config, width, height, hdr);
         if (isRetroArchEffect(config, effectName))

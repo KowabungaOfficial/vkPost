@@ -28,12 +28,13 @@ namespace vkPost
                          VkExtent2D           imageExtent,
                          std::vector<VkImage> inputImages,
                          std::vector<VkImage> outputImages,
-                         Config*              pConfig)
+                         Config*              pConfig,
+                         const LutData*       data)
     {
         vertexCode   = full_screen_triangle_vert;
         fragmentCode = lut_frag;
 
-        const LutData                         lut       = loadLut(pConfig); // throws with a message for the user
+        const LutData                         lut       = data ? *data : loadLut(pConfig); // throws with a message for the user
         const SpecConstants                   constants = lut.constants(isFloatFormat(format), colorBits(format));
         std::vector<VkSpecializationMapEntry> specMapEntrys;
         VkSpecializationInfo                  fragmentSpecializationInfo = specializationInfo(constants, specMapEntrys);

@@ -26,6 +26,10 @@
 #define wl_registry_interface (*vkpost_wl_registry_interface)
 #define wl_seat_interface (*vkpost_wl_seat_interface)
 #define wl_keyboard_interface (*vkpost_wl_keyboard_interface)
+#define wl_pointer_interface (*vkpost_wl_pointer_interface)
+#define wl_data_device_manager_interface (*vkpost_wl_data_device_manager_interface)
+#define wl_data_device_interface (*vkpost_wl_data_device_interface)
+#define wl_data_source_interface (*vkpost_wl_data_source_interface)
 #define xkb_context_new (*vkpost_xkb_context_new)
 #define xkb_context_unref (*vkpost_xkb_context_unref)
 #define xkb_keymap_new_from_buffer (*vkpost_xkb_keymap_new_from_buffer)
@@ -42,10 +46,13 @@
 #pragma GCC diagnostic pop
 #endif
 
+#include <cerrno>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 
 #include <dlfcn.h>
 #include <poll.h>
@@ -61,6 +68,10 @@ extern "C"
     const wl_interface* vkpost_wl_registry_interface = nullptr;
     const wl_interface* vkpost_wl_seat_interface     = nullptr;
     const wl_interface* vkpost_wl_keyboard_interface = nullptr;
+    const wl_interface* vkpost_wl_pointer_interface  = nullptr;
+    const wl_interface* vkpost_wl_data_device_manager_interface = nullptr;
+    const wl_interface* vkpost_wl_data_device_interface         = nullptr;
+    const wl_interface* vkpost_wl_data_source_interface         = nullptr;
 }
 
 namespace vkPost
@@ -125,6 +136,10 @@ namespace vkPost
             ok &= VKPOST_LOAD(wl, wl_registry_interface);
             ok &= VKPOST_LOAD(wl, wl_seat_interface);
             ok &= VKPOST_LOAD(wl, wl_keyboard_interface);
+            ok &= VKPOST_LOAD(wl, wl_pointer_interface);
+            ok &= VKPOST_LOAD(wl, wl_data_device_manager_interface);
+            ok &= VKPOST_LOAD(wl, wl_data_device_interface);
+            ok &= VKPOST_LOAD(wl, wl_data_source_interface);
             ok &= VKPOST_LOAD(xkb, xkb_context_new);
             ok &= VKPOST_LOAD(xkb, xkb_context_unref);
             ok &= VKPOST_LOAD(xkb, xkb_keymap_new_from_buffer);
@@ -153,6 +168,22 @@ namespace vkPost
             std::set<uint32_t> pressedKeyCodes; // evdev key codes of the keys that are down
             // keys pressed since the last poll, so that a tap shorter than a frame still counts as one press
             std::set<uint32_t> tappedKeyCodes;
+
+            // the mouse: over one of the game's surfaces, where, and the clicks and wheel steps since the last poll
+            wl_pointer* pointer       = nullptr;
+            bool        pointerInside = false;
+            double      pointerX = 0.0, pointerY = 0.0;
+            int         leftClicks = 0, rightClicks = 0;
+            int         wheelSteps = 0;   // from axis_discrete
+            double      wheelValue = 0.0; // from axis, for compositors without discrete steps
+            bool        discrete   = false;
+
+            // the clipboard: the serial of the latest input event (set_selection needs one), the offer of vkPost's PNG
+            wl_data_device_manager*               dataManager = nullptr;
+            wl_data_device*                       dataDevice  = nullptr;
+            wl_data_source*                       source      = nullptr;
+            std::shared_ptr<std::vector<uint8_t>> png;
+            uint32_t                              serial = 0;
         };
 
         std::mutex      waylandMutex;
@@ -181,8 +212,9 @@ namespace vkPost
             }
         }
 
-        void keyboardEnter(void*, wl_keyboard*, uint32_t, wl_surface*, wl_array* keys)
+        void keyboardEnter(void*, wl_keyboard*, uint32_t serial, wl_surface*, wl_array* keys)
         {
+            wayland.serial = serial;
             wayland.pressedKeyCodes.clear();
             // wl_array_for_each doesn't compile as C++
             const uint32_t* pressed = static_cast<const uint32_t*>(keys->data);
@@ -198,8 +230,9 @@ namespace vkPost
             wayland.tappedKeyCodes.clear();
         }
 
-        void keyboardKey(void*, wl_keyboard*, uint32_t, uint32_t, uint32_t key, uint32_t state)
+        void keyboardKey(void*, wl_keyboard*, uint32_t serial, uint32_t, uint32_t key, uint32_t state)
         {
+            wayland.serial = serial;
             if (state == WL_KEYBOARD_KEY_STATE_PRESSED)
             {
                 wayland.pressedKeyCodes.insert(key);
@@ -228,8 +261,160 @@ namespace vkPost
             keyboardRepeatInfo,
         };
 
+        void pointerEnter(void*, wl_pointer*, uint32_t serial, wl_surface*, wl_fixed_t x, wl_fixed_t y)
+        {
+            wayland.serial        = serial;
+            wayland.pointerInside = true;
+            wayland.pointerX      = wl_fixed_to_double(x);
+            wayland.pointerY      = wl_fixed_to_double(y);
+        }
+
+        void pointerLeave(void*, wl_pointer*, uint32_t, wl_surface*)
+        {
+            wayland.pointerInside = false;
+        }
+
+        void pointerMotion(void*, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y)
+        {
+            wayland.pointerX = wl_fixed_to_double(x);
+            wayland.pointerY = wl_fixed_to_double(y);
+        }
+
+        void pointerButton(void*, wl_pointer*, uint32_t serial, uint32_t, uint32_t button, uint32_t state)
+        {
+            wayland.serial = serial;
+            if (state != WL_POINTER_BUTTON_STATE_PRESSED)
+                return;
+            // BTN_LEFT, BTN_RIGHT of linux/input-event-codes.h
+            wayland.leftClicks += button == 0x110;
+            wayland.rightClicks += button == 0x111;
+        }
+
+        void pointerAxis(void*, wl_pointer*, uint32_t, uint32_t axis, wl_fixed_t value)
+        {
+            if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL)
+                wayland.wheelValue += wl_fixed_to_double(value);
+        }
+
+        void pointerFrame(void*, wl_pointer*)
+        {
+        }
+
+        void pointerAxisSource(void*, wl_pointer*, uint32_t)
+        {
+        }
+
+        void pointerAxisStop(void*, wl_pointer*, uint32_t, uint32_t)
+        {
+        }
+
+        void pointerAxisDiscrete(void*, wl_pointer*, uint32_t axis, int32_t steps)
+        {
+            if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL)
+                return;
+            wayland.discrete = true;
+            wayland.wheelSteps += steps;
+        }
+
+        // the events up to version 5 of wl_seat, which is what is bound
+        wl_pointer_listener makePointerListener()
+        {
+            wl_pointer_listener listener = {};
+            listener.enter               = pointerEnter;
+            listener.leave               = pointerLeave;
+            listener.motion              = pointerMotion;
+            listener.button              = pointerButton;
+            listener.axis                = pointerAxis;
+            listener.frame               = pointerFrame;
+            listener.axis_source         = pointerAxisSource;
+            listener.axis_stop           = pointerAxisStop;
+            listener.axis_discrete       = pointerAxisDiscrete;
+            return listener;
+        }
+        const wl_pointer_listener pointerListener = makePointerListener();
+
+        // the clipboard's offers of other applications aren't read: each is destroyed when it comes
+        void dataOffer(void*, wl_data_device*, wl_data_offer* offer)
+        {
+            wl_data_offer_destroy(offer);
+        }
+
+        void dataEnter(void*, wl_data_device*, uint32_t, wl_surface*, wl_fixed_t, wl_fixed_t, wl_data_offer*)
+        {
+        }
+
+        void dataLeave(void*, wl_data_device*)
+        {
+        }
+
+        void dataMotion(void*, wl_data_device*, uint32_t, wl_fixed_t, wl_fixed_t)
+        {
+        }
+
+        void dataDrop(void*, wl_data_device*)
+        {
+        }
+
+        void dataSelection(void*, wl_data_device*, wl_data_offer*)
+        {
+        }
+
+        const wl_data_device_listener dataDeviceListener = {dataOffer, dataEnter, dataLeave, dataMotion, dataDrop, dataSelection};
+
+        void sourceTarget(void*, wl_data_source*, const char*)
+        {
+        }
+
+        // an application pastes: the PNG goes into its pipe from a thread of its own (it may read slowly)
+        void sourceSend(void*, wl_data_source*, const char* mimeType, int32_t fd)
+        {
+            if (std::string(mimeType) != "image/png" || !wayland.png)
+            {
+                close(fd);
+                return;
+            }
+            std::thread(
+                [fd](std::shared_ptr<std::vector<uint8_t>> png) {
+                    size_t written = 0;
+                    while (written < png->size())
+                    {
+                        const ssize_t n = write(fd, png->data() + written, png->size() - written);
+                        if (n < 0 && errno == EINTR)
+                            continue;
+                        if (n <= 0)
+                            break;
+                        written += size_t(n);
+                    }
+                    close(fd);
+                },
+                wayland.png)
+                .detach();
+        }
+
+        // another application has the clipboard now
+        void sourceCancelled(void*, wl_data_source* source)
+        {
+            wl_data_source_destroy(source);
+            if (wayland.source == source)
+                wayland.source = nullptr;
+        }
+
+        const wl_data_source_listener sourceListener = {sourceTarget, sourceSend, sourceCancelled};
+
         void seatCapabilities(void*, wl_seat* seat, uint32_t capabilities)
         {
+            const bool hasPointer = capabilities & WL_SEAT_CAPABILITY_POINTER;
+            if (hasPointer && !wayland.pointer)
+            {
+                wayland.pointer = wl_seat_get_pointer(seat);
+                wl_pointer_add_listener(wayland.pointer, &pointerListener, nullptr);
+            }
+            else if (!hasPointer && wayland.pointer)
+            {
+                wl_pointer_destroy(wayland.pointer);
+                wayland.pointer       = nullptr;
+                wayland.pointerInside = false;
+            }
             bool hasKeyboard = capabilities & WL_SEAT_CAPABILITY_KEYBOARD;
             if (hasKeyboard && !wayland.keyboard)
             {
@@ -262,6 +447,10 @@ namespace vkPost
                 uint32_t bindVersion = version < 5 ? version : 5;
                 wayland.seat         = static_cast<wl_seat*>(wl_registry_bind(registry, name, &wl_seat_interface, bindVersion));
                 wl_seat_add_listener(wayland.seat, &seatListener, nullptr);
+            }
+            else if (!wayland.dataManager && std::string(interface) == wl_data_device_manager_interface.name)
+            {
+                wayland.dataManager = static_cast<wl_data_device_manager*>(wl_registry_bind(registry, name, &wl_data_device_manager_interface, 1));
             }
         }
 
@@ -321,6 +510,11 @@ namespace vkPost
 
         // first round trip: globals (the seat), second: the seat capabilities (the keyboard) and the keymap
         wl_display_roundtrip_queue(display, wayland.queue);
+        if (wayland.seat && wayland.dataManager)
+        {
+            wayland.dataDevice = wl_data_device_manager_get_data_device(wayland.dataManager, wayland.seat);
+            wl_data_device_add_listener(wayland.dataDevice, &dataDeviceListener, nullptr);
+        }
         wl_display_roundtrip_queue(display, wayland.queue);
 
         Logger::info(wayland.keyboard ? "using Wayland key input" : "no Wayland keyboard found");
@@ -335,6 +529,14 @@ namespace vkPost
         }
         if (wayland.keyboard)
             wl_keyboard_destroy(wayland.keyboard);
+        if (wayland.pointer)
+            wl_pointer_destroy(wayland.pointer);
+        if (wayland.source)
+            wl_data_source_destroy(wayland.source);
+        if (wayland.dataDevice)
+            wl_data_device_destroy(wayland.dataDevice);
+        if (wayland.dataManager)
+            wl_data_device_manager_destroy(wayland.dataManager);
         if (wayland.seat)
             wl_seat_destroy(wayland.seat);
         if (wayland.registry)
@@ -358,6 +560,58 @@ namespace vkPost
         }
         wayland.tappedKeyCodes.clear();
         readEvents();
+        return true;
+    }
+
+    bool hasWaylandDisplay()
+    {
+        std::lock_guard<std::mutex> lock(waylandMutex);
+        return wayland.display != nullptr;
+    }
+
+    bool pollWaylandPointer(PointerState& state)
+    {
+        state = PointerState();
+        std::lock_guard<std::mutex> lock(waylandMutex);
+        if (!wayland.display || !wayland.pointer)
+            return false;
+        readEvents();
+        state.inside      = wayland.pointerInside;
+        state.x           = int32_t(wayland.pointerX);
+        state.y           = int32_t(wayland.pointerY);
+        state.leftClicks  = wayland.leftClicks;
+        state.rightClicks = wayland.rightClicks;
+        // up is negative on Wayland; a step of a wheel without discrete steps is 10 (libinput's)
+        state.wheel = wayland.discrete ? -wayland.wheelSteps : -int(wayland.wheelValue / 10.0);
+        if (!wayland.discrete)
+            wayland.wheelValue -= -state.wheel * 10.0;
+        wayland.leftClicks = wayland.rightClicks = wayland.wheelSteps = 0;
+        if (!state.inside)
+            state.leftClicks = state.rightClicks = state.wheel = 0;
+        return true;
+    }
+
+    bool copyPngWayland(std::vector<uint8_t> png, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(waylandMutex);
+        if (!wayland.display || !wayland.dataDevice)
+        {
+            error = wayland.display ? "the compositor has no clipboard (wl_data_device_manager)" : "no Wayland connection";
+            return false;
+        }
+        if (!wayland.serial)
+        {
+            error = "the game's window hasn't had the keyboard or the mouse yet";
+            return false;
+        }
+        wayland.png = std::make_shared<std::vector<uint8_t>>(std::move(png));
+        if (wayland.source)
+            wl_data_source_destroy(wayland.source);
+        wayland.source = wl_data_device_manager_create_data_source(wayland.dataManager);
+        wl_data_source_add_listener(wayland.source, &sourceListener, nullptr);
+        wl_data_source_offer(wayland.source, "image/png");
+        wl_data_device_set_selection(wayland.dataDevice, wayland.source, wayland.serial);
+        wl_display_flush(wayland.display);
         return true;
     }
 

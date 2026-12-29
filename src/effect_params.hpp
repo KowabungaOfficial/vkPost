@@ -36,6 +36,13 @@ namespace vkPost
     SpecConstants nisConstants(Config* config, int encoding);
     // the same for a sharpness (NIS's upscaling: upscaleSharpness)
     SpecConstants nisConstantsFor(float sharpness, int encoding);
+    // the screen's brightness in HDR, found with the HDR calibration (hdrScreenPeak, hdrScreenPaperWhite): the defaults of
+    // hdrPeakBrightness and autoHdrPeakBrightness, and of autoHdrPaperWhite
+    float screenPeakBrightness(Config* config);
+    float screenPaperWhite(Config* config);
+    // Auto HDR's peak and paper white (nits) as the effect uses them
+    float autoHdrPeak(Config* config);
+    float autoHdrPaperWhite(Config* config);
     // Auto HDR's last pass: autoHdrPeakBrightness, autoHdrPaperWhite, autoHdrHighlights, autoHdrGamma; outputEncoding 1
     // scRGB, 2 HDR10; expand false for the image without effects
     SpecConstants autoHdrConstants(Config* config, int outputEncoding, bool expand);
@@ -73,4 +80,8 @@ namespace vkPost
     };
     // throws std::runtime_error with a message for the user
     LutData loadLut(Config* config);
+    // the LUT of a .cube or PNG file (without lutFile's options); throws std::runtime_error with a message for the user
+    LutData loadLutFile(const std::string& path);
+    // a half float of the LUT's texture
+    uint16_t halfFloat(float value);
 } // namespace vkPost

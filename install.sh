@@ -33,6 +33,8 @@ LAYER_DIR="$DATA_HOME/vulkan/implicit_layer.d"
 GL_DIR="$HOME/.local/lib/vkpost-gl"
 BIN_DIR="$HOME/.local/bin"
 CONFIG_DIR="$CONFIG_HOME/vkPost"
+# the presets that come with vkPost (vkpost presets import NAME), next to the user's own
+PRESETS_DIR="$DATA_HOME/vkPost/presets"
 
 # the architecture: x86-64 (with the 32-bit libraries) or ARM64
 case "$(uname -m)" in
@@ -69,6 +71,14 @@ uninstall() {
     rm -rf "$LIB64_DIR" "$LIB32_DIR" "$GL_DIR"
     if grep -q 'ENABLE_VKPOST' "$BIN_DIR/vkpost" 2>/dev/null; then
         rm -f "$BIN_DIR/vkpost"
+    fi
+    # the presets it installed (the list says which), not the user's own
+    if [ -f "$PRESETS_DIR/.vkpost-installed" ]; then
+        while IFS= read -r preset; do
+            [ -n "$preset" ] && rm -f "$PRESETS_DIR/$preset"
+        done <"$PRESETS_DIR/.vkpost-installed"
+        rm -f "$PRESETS_DIR/.vkpost-installed"
+        rmdir "$PRESETS_DIR" 2>/dev/null || true
     fi
     # compiled shaders, made again when needed
     rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/vkPost"
@@ -262,6 +272,15 @@ if [ "$ARCH" = x86_64 ] && [ -f "$SOURCE/lib32/libvkpost.so" ]; then
 fi
 
 install_opengl
+if [ -d "$SOURCE/presets" ]; then
+    mkdir -p "$PRESETS_DIR"
+    : >"$PRESETS_DIR/.vkpost-installed"
+    for preset in "$SOURCE"/presets/*.conf; do
+        [ -f "$preset" ] || continue
+        install -m 644 "$preset" "$PRESETS_DIR/"
+        basename "$preset" >>"$PRESETS_DIR/.vkpost-installed"
+    done
+fi
 if [ -f "$CONFIG_DIR/vkPost.conf" ]; then
     echo "keeping your config $CONFIG_DIR/vkPost.conf"
     [ -f "$SOURCE/vkPost.conf" ] && install -m 644 "$SOURCE/vkPost.conf" "$CONFIG_DIR/vkPost.conf.example"

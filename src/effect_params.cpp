@@ -186,13 +186,33 @@ namespace vkPost
         return constants;
     }
 
+    float screenPeakBrightness(Config* config)
+    {
+        return std::clamp(config->getOption<float>("hdrScreenPeak", 1000.0f), 100.0f, 10000.0f);
+    }
+
+    float screenPaperWhite(Config* config)
+    {
+        return std::clamp(config->getOption<float>("hdrScreenPaperWhite", 200.0f), 80.0f, 500.0f);
+    }
+
+    float autoHdrPaperWhite(Config* config)
+    {
+        return std::clamp(config->getOption<float>("autoHdrPaperWhite", screenPaperWhite(config)), 80.0f, 500.0f);
+    }
+
+    float autoHdrPeak(Config* config)
+    {
+        return std::clamp(config->getOption<float>("autoHdrPeakBrightness", screenPeakBrightness(config)), autoHdrPaperWhite(config), 10000.0f);
+    }
+
     SpecConstants autoHdrConstants(Config* config, int outputEncoding, bool expand)
     {
-        const float paperWhite = std::clamp(config->getOption<float>("autoHdrPaperWhite", 200.0f), 80.0f, 500.0f);
+        const float paperWhite = autoHdrPaperWhite(config);
         SpecConstants constants;
         constants.addInt(outputEncoding);
         constants.addBool(expand);
-        constants.addFloat(std::clamp(config->getOption<float>("autoHdrPeakBrightness", 1000.0f), paperWhite, 10000.0f));
+        constants.addFloat(autoHdrPeak(config));
         constants.addFloat(paperWhite);
         constants.addFloat(std::clamp(config->getOption<float>("autoHdrHighlights", 2.75f), 1.0f, 8.0f));
         constants.addFloat(std::clamp(config->getOption<float>("autoHdrGamma", 2.2f), 1.8f, 2.6f));
@@ -229,7 +249,7 @@ namespace vkPost
         }
         SpecConstants constants;
         const float   gamePeak = std::clamp(config->getOption<float>("hdrGamePeak", 10000.0f), 100.0f, 10000.0f);
-        constants.addFloat(std::clamp(config->getOption<float>("hdrPeakBrightness", 1000.0f), 80.0f, 10000.0f));
+        constants.addFloat(std::clamp(config->getOption<float>("hdrPeakBrightness", screenPeakBrightness(config)), 80.0f, 10000.0f));
         constants.addFloat(gamePeak);
         constants.addFloat(std::clamp(config->getOption<float>("hdrBlackLevel", 0.0f), 0.0f, 5.0f));
         constants.addFloat(std::clamp(config->getOption<float>("hdrSaturation", 1.0f), 0.0f, 2.0f));
@@ -336,27 +356,18 @@ namespace vkPost
         return constants;
     }
 
-    LutData loadLut(Config* config)
+    uint16_t halfFloat(float value)
     {
-        std::string lutFile = config->getOption<std::string>("lutFile");
-        if (lutFile.empty())
-        {
-            throw std::runtime_error("the lut effect needs lutFile = /path/to/lut.cube (or a .png) in the config");
-        }
+        return toHalf(value);
+    }
+
+    LutData loadLutFile(const std::string& lutFile)
+    {
         std::string lowerCaseFile = lutFile;
         std::transform(lowerCaseFile.begin(), lowerCaseFile.end(), lowerCaseFile.begin(), [](unsigned char c) { return std::tolower(c); });
 
         LutData lut;
-        lut.png    = lowerCaseFile.size() < 5 || lowerCaseFile.substr(lowerCaseFile.size() - 5) != ".cube";
-        lut.dither   = config->getOption<bool>("lutDither", true);
-        lut.strength = std::clamp(config->getOption<float>("lutStrength", 1.0f), 0.0f, 1.0f);
-        std::string interpolation = config->getOption<std::string>("lutInterpolation", "tetrahedral");
-        std::transform(interpolation.begin(), interpolation.end(), interpolation.begin(), [](unsigned char c) { return std::tolower(c); });
-        if (interpolation != "tetrahedral" && interpolation != "trilinear")
-        {
-            throw std::runtime_error("lutInterpolation is tetrahedral or trilinear, not " + interpolation);
-        }
-        lut.tetrahedral = interpolation == "tetrahedral";
+        lut.png = lowerCaseFile.size() < 5 || lowerCaseFile.substr(lowerCaseFile.size() - 5) != ".cube";
         if (!lut.png)
         {
             LutCube lutCube(lutFile); // throws on invalid files
@@ -384,6 +395,26 @@ namespace vkPost
         for (size_t i = 0; i < static_cast<size_t>(width) * height * 4; i++)
             lut.rgba.push_back(toHalf(pixels[i] / 255.0f));
         stbi_image_free(pixels);
+        return lut;
+    }
+
+    LutData loadLut(Config* config)
+    {
+        std::string lutFile = config->getOption<std::string>("lutFile");
+        if (lutFile.empty())
+        {
+            throw std::runtime_error("the lut effect needs lutFile = /path/to/lut.cube (or a .png) in the config");
+        }
+        std::string interpolation = config->getOption<std::string>("lutInterpolation", "tetrahedral");
+        std::transform(interpolation.begin(), interpolation.end(), interpolation.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (interpolation != "tetrahedral" && interpolation != "trilinear")
+        {
+            throw std::runtime_error("lutInterpolation is tetrahedral or trilinear, not " + interpolation);
+        }
+        LutData lut     = loadLutFile(lutFile);
+        lut.dither      = config->getOption<bool>("lutDither", true);
+        lut.strength    = std::clamp(config->getOption<float>("lutStrength", 1.0f), 0.0f, 1.0f);
+        lut.tetrahedral = interpolation == "tetrahedral";
         return lut;
     }
 } // namespace vkPost

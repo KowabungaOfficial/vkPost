@@ -133,6 +133,128 @@ for mode in fsr nis sharp integer bilinear; do
         FAILED_NAMES+=("upscale-$mode-screenshot")
     fi
 done
+
+echo "== screen profiles"
+# shot_corner <folder>: the gray of the top left corner of the latest screenshot (vkcube's background, 51 without one)
+shot_corner() {
+    python3 -c 'import sys,os; from PIL import Image; d=sys.argv[1]; f=sorted(os.listdir(d)); print(Image.open(os.path.join(d, f[-1])).convert("L").getpixel((2, 2)) if f else -1)' "$1" 2>/dev/null
+}
+# check_corner <name> <minimum> <maximum>
+check_corner() {
+    local gray
+    gray="$(shot_corner "$WORK/$1-shots")"
+    if [ -n "$gray" ] && [ "$gray" -ge "$2" ] && [ "$gray" -le "$3" ]; then
+        echo "PASS  $1-colors"
+        PASSED=$((PASSED + 1))
+    else
+        echo "FAIL  $1-colors: the background is ${gray:-unknown}, not $2 to $3"
+        FAILED=$((FAILED + 1))
+        FAILED_NAMES+=("$1-colors")
+    fi
+}
+# a 3D LUT that inverts: the dark background comes out light
+INVERT_CUBE="$WORK/invert.cube"
+{
+    printf 'LUT_3D_SIZE 2\n'
+    for b in 0 1; do for g in 0 1; do for r in 0 1; do printf '%d %d %d\n' $((1 - r)) $((1 - g)) $((1 - b)); done; done; done
+} >"$INVERT_CUBE"
+VKPOST_LOG_LEVEL=info run_cube screenprofile-cube "effects=cas;screenProfile=$INVERT_CUBE;screenshotAtFrame=10;screenshotDir=$WORK/screenprofile-cube-shots" \
+    "screen profile $INVERT_CUBE"
+check_corner screenprofile-cube 190 220
+# an ICC profile of sRGB's primaries and curve whose calibration curves (vcgt) halve everything
+python3 - "$WORK/half.icc" <<'PYEOF'
+import struct, sys
+def fixed(v): return struct.pack('>i', round(v * 65536))
+def tag(kind, body):
+    t = kind + b'\0\0\0\0' + body
+    return t + b'\0' * (-len(t) % 4)
+srgb = [[0.4360747, 0.3850649, 0.1430804], [0.2225045, 0.7168786, 0.0606169], [0.0139322, 0.0971045, 0.7141733]]
+tags = []
+for c, name in enumerate([b'rXYZ', b'gXYZ', b'bXYZ']):
+    tags.append((name, tag(b'XYZ ', b''.join(fixed(srgb[r][c]) for r in range(3)))))
+curve = tag(b'para', struct.pack('>HH', 3, 0) + b''.join(fixed(p) for p in (2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045)))
+tags += [(b'rTRC', curve), (b'gTRC', curve), (b'bTRC', curve)]
+tags.append((b'vcgt', tag(b'vcgt', struct.pack('>I', 1) + (fixed(1.0) + fixed(0.0) + fixed(0.5)) * 3)))
+offset = 128 + 4 + 12 * len(tags)
+table, data = struct.pack('>I', len(tags)), b''
+for name, body in tags:
+    table += name + struct.pack('>II', offset + len(data), len(body))
+    data += body
+header = bytearray(128)
+header[8] = 2
+header[12:16], header[16:20], header[20:24], header[36:40] = b'mntr', b'RGB ', b'XYZ ', b'acsp'
+profile = bytes(header) + table + data
+open(sys.argv[1], 'wb').write(struct.pack('>I', len(profile)) + profile[4:])
+PYEOF
+VKPOST_LOG_LEVEL=info run_cube screenprofile-icc "effects=cas;screenProfile=$WORK/half.icc;screenshotAtFrame=10;screenshotDir=$WORK/screenprofile-icc-shots" \
+    "screen profile $WORK/half.icc"
+check_corner screenprofile-icc 20 32
+# without the calibration curves the profile changes nothing; a monitor's own profile wins (Xvfb's is "screen")
+run_cube screenprofile-no-curves "effects=cas;screenProfile=$WORK/half.icc;screenProfileCurves=off;screenshotAtFrame=10;screenshotDir=$WORK/screenprofile-no-curves-shots"
+check_corner screenprofile-no-curves 45 58
+VKPOST_LOG_LEVEL=info run_cube screenprofile-monitor "effects=cas;screenProfile=$WORK/half.icc;screenProfile.screen=$INVERT_CUBE;screenshotAtFrame=10;screenshotDir=$WORK/screenprofile-monitor-shots" \
+    "screen profile $INVERT_CUBE for screen"
+check_corner screenprofile-monitor 190 220
+# what can't be read is said, the game runs on
+printf 'not a profile' >"$WORK/broken.icc"
+run_cube screenprofile-broken "effects=cas;screenProfile=$WORK/broken.icc" "not an ICC profile"
+
+echo "== the presets that come with vkPost"
+for preset in "$SRC_DIR"/presets/*.conf; do
+    name="preset-$(basename "$preset" .conf)"
+    cp "$preset" "$WORK/$name.conf"
+    case "$name" in
+        # (an SDR window: Auto HDR says why it can't)
+        preset-autohdr) expected="autohdr: the window can't show HDR" ;;
+        preset-retro-crt)
+            # CRT-Royale, when its collection and reshade-shaders (ReShade.fxh) are there, found like installed ones
+            crt="$(printf '%s' "${RESHADE_SHADERS:-}" | tr ':' '\n' | grep -m1 crt-royale)"
+            base="$(printf '%s' "${RESHADE_SHADERS:-}" | tr ':' '\n' | grep -m1 '/reshade-shaders$')"
+            if [ -z "$crt" ] || [ -z "$base" ]; then
+                echo "SKIP  $name (no crt-royale and reshade-shaders in RESHADE_SHADERS)"
+                continue
+            fi
+            printf 'reshadeIncludePath = "%s/**:%s/**"\nreshadeTexturePath = "%s/**:%s/**"\n' "$crt" "$base" "$crt" "$base" >>"$WORK/$name.conf"
+            expected=""
+            ;;
+        *) expected="" ;;
+    esac
+    log="$WORK/$name.log"
+    VKPOST_CONFIG_FILE="$WORK/$name.conf" timeout 120 vkcube --c 30 >"$log" 2>&1
+    check_log "$name" $? "$log" "$expected"
+done
+if [ -f "$BUILD_DIR/src/vkpost" ]; then
+    # imported into a config, exported again, imported under another name
+    home="$WORK/presets-home"
+    mkdir -p "$home/data/vkPost/presets"
+    cp "$SRC_DIR"/presets/*.conf "$home/data/vkPost/presets/"
+    problems=""
+    run_presets() { HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" VKPOST_CONFIG_FILE= sh "$BUILD_DIR/src/vkpost" presets "$@" 2>&1; }
+    run_presets list | grep -q "sharpen .*CAS" || problems+="list: $(run_presets list | tr '\n' ' '); "
+    run_presets import sharpen | grep -q "added the preset \[sharpen\]" || problems+="import sharpen failed; "
+    run_presets import retro-crt | grep -q "vkpost shaders install crt-royale" || problems+="import retro-crt doesn't say what it needs; "
+    config="$home/config/vkPost/vkPost.conf"
+    grep -q '^\[sharpen\]' "$config" && grep -q '^casSharpness = 0.6' "$config" || problems+="the config: $(tr '\n' ' ' <"$config"); "
+    run_presets export sharpen "$WORK/shared.conf" >/dev/null
+    grep -q '^# vkPost preset: sharpen' "$WORK/shared.conf" && grep -q '^effects = cas' "$WORK/shared.conf" ||
+        problems+="the export: $(tr '\n' ' ' <"$WORK/shared.conf"); "
+    run_presets import "$WORK/shared.conf" --as again | grep -q "added the preset \[again\]" || problems+="import --as failed; "
+    run_presets import sharpen | grep -q "replaced the preset \[sharpen\]" || problems+="a second import doesn't replace it; "
+    [ "$(grep -c '^\[sharpen\]' "$config")" = 1 ] || problems+="[sharpen] is in the config $(grep -c '^\[sharpen\]' "$config") times; "
+    # the game switches to it
+    log="$WORK/preset-switch.log"
+    VKPOST_LOG_LEVEL=debug VKPOST_CONFIG_FILE="$config" VKPOST_CONFIG="preset=again" timeout 120 vkcube --c 20 >"$log" 2>&1
+    grep -q "vkPost err" "$log" && problems+="with the preset: $(grep -m1 'vkPost err' "$log"); "
+    grep -q "created effect cas" "$log" || problems+="the preset's cas isn't made; "
+    if [ -n "$problems" ]; then
+        echo "FAIL  presets-command: $problems"
+        FAILED=$((FAILED + 1))
+        FAILED_NAMES+=("presets-command")
+    else
+        echo "PASS  presets-command"
+        PASSED=$((PASSED + 1))
+    fi
+fi
 run_cube deband "effects=deband"
 run_cube color "effects=color;colorSaturation=0.5;colorVibrance=0.3;colorGamma=1.2;colorTemperature=0.4"
 run_cube lut-cube "effects=lut;lutFile=$LUT_CUBE"
@@ -668,6 +790,69 @@ FX
         fi
     fi
 
+    echo "== the mouse in the settings menu, and screenshots into the clipboard"
+    if [ -f "$BUILD_DIR/src/vkpost" ] && command -v xdotool >/dev/null && command -v xclip >/dev/null; then
+        log="$WORK/mouse.log"
+        printf 'effects = cas\nscreenshotClipboard = on\nscreenshotDir = %s\n' "$WORK/clip-shots" >"$WORK/mouse.conf"
+        export XDG_CACHE_HOME="$WORK/cache-mouse"
+        VKPOST_LOG_LEVEL=info VKPOST_CONFIG_FILE="$WORK/mouse.conf" timeout 120 vkcube --width 640 --height 480 >"$log" 2>&1 &
+        CUBE_PID=$!
+        sleep 4
+        problems=""
+        sh "$BUILD_DIR/src/vkpost" menu on >>"$WORK/mouse-cli.log" 2>&1 || problems+="menu on failed; "
+        sleep 0.5
+        window="$(xwininfo -root -children 2>/dev/null | awk '$1 ~ /^0x/ { print $1; exit }')"
+        if [ -n "$window" ]; then
+            eval "$(xdotool getwindowgeometry --shell "$window")"
+            # the menu's box is 12 pixels from the corner (at the scale of a 480 pixel high window); its fourth line is the
+            # second setting, casDenoise: a click selects it, the next one raises it
+            xdotool mousemove $((X + 60)) $((Y + 12 + 20 + 20 + 4))
+            sleep 0.3
+            for _ in 1 2 3; do
+                xdotool click 1
+                sleep 0.4
+            done
+            sh "$BUILD_DIR/src/vkpost" settings | grep -q "casDenoise = 0.1 .*\[changed, not saved\]" ||
+                problems+="after clicks: $(sh "$BUILD_DIR/src/vkpost" settings 2>&1 | grep casDenoise); "
+            # the wheel moves the selection, a right click on the selected row lowers it
+            xdotool click 4
+            sleep 0.3
+            xdotool click 5
+            sleep 0.3
+            xdotool click 3
+            sleep 0.4
+            sh "$BUILD_DIR/src/vkpost" settings | grep -q "casDenoise = 0.05 " ||
+                problems+="after the wheel and a right click: $(sh "$BUILD_DIR/src/vkpost" settings 2>&1 | grep casDenoise); "
+        else
+            problems+="no vkcube window; "
+        fi
+        # a screenshot into the clipboard: the PNG of the file
+        count="$(grep -c 'screenshot copied to the clipboard' "$log")"
+        sh "$BUILD_DIR/src/vkpost" screenshot >>"$WORK/mouse-cli.log" 2>&1
+        for _ in $(seq 50); do
+            [ "$(grep -c 'screenshot copied to the clipboard' "$log")" -gt "$count" ] && break
+            sleep 0.1
+        done
+        xclip -selection clipboard -t TARGETS -o 2>/dev/null | grep -q image/png || problems+="the clipboard offers no image/png; "
+        xclip -selection clipboard -t image/png -o >"$WORK/clip.png" 2>/dev/null
+        shot="$(ls "$WORK"/clip-shots/*.png 2>/dev/null | head -n 1)"
+        if [ -z "$shot" ] || ! cmp -s "$shot" "$WORK/clip.png"; then
+            problems+="the clipboard's PNG ($(stat -c %s "$WORK/clip.png" 2>/dev/null) bytes) isn't the screenshot ${shot:-(none)}; "
+        fi
+        kill "$CUBE_PID" 2>/dev/null
+        wait "$CUBE_PID" 2>/dev/null
+        unset XDG_CACHE_HOME
+        if [ -n "$problems" ]; then
+            echo "FAIL  menu-mouse-clipboard: $problems"
+            FAILED=$((FAILED + 1))
+            FAILED_NAMES+=("menu-mouse-clipboard")
+        else
+            check_log menu-mouse-clipboard 0 "$log"
+        fi
+    else
+        echo "SKIP  menu-mouse-clipboard (needs the vkpost launcher, xdotool and xclip)"
+    fi
+
     echo "== ReShade presets and techniques"
     # fills with one color per technique; the last technique that runs decides the color. Defines.fx shows its
     # preprocessor definitions, Uniform.fx (above) its uniforms
@@ -930,7 +1115,7 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
         problems+="sway did not start; "
     else
         env -u DISPLAY XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" VKPOST_LOG_LEVEL=info \
-            VKPOST_CONFIG="effects=color;colorSaturation=0" timeout 60 "${WL_CUBE[@]}" >"$log" 2>&1 &
+            VKPOST_CONFIG="effects=color;colorSaturation=0;screenshotKey=F9;screenshotClipboard=on;screenshotDir=$WORK/wl-shots" timeout 60 "${WL_CUBE[@]}" >"$log" 2>&1 &
         CUBE_PID=$!
         sleep 4
         s=$(wl_saturation); is_gray_wl() { awk -v s="$1" 'BEGIN { exit !(s < 0.01) }'; }
@@ -950,6 +1135,23 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
         s=$(wl_saturation)
         is_gray_wl "$s" && problems+="a short tap of the Wayland toggle key was missed; "
         sleep 1
+        # a screenshot into the Wayland clipboard (wl_data_device): what wl-paste gets is the PNG of the file (a is in the
+        # slot of Escape again: it stays down until vkcube is done, its release when wtype ends would close vkcube)
+        if command -v wl-paste >/dev/null; then
+            XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" wtype -P a -s 200 -P F9 -s 300 -p F9 -s 8000 &
+            WTYPE_PID=$!
+            for _ in $(seq 50); do
+                grep -q 'screenshot copied to the clipboard' "$log" && break
+                sleep 0.1
+            done
+            XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" timeout 10 wl-paste --type image/png >"$WORK/wl-clip.png" 2>"$WORK/wl-paste.err"
+            shot="$(ls "$WORK"/wl-shots/*.png 2>/dev/null | head -n 1)"
+            if [ -z "$shot" ] || ! cmp -s "$shot" "$WORK/wl-clip.png"; then
+                problems+="the Wayland clipboard's PNG ($(stat -c %s "$WORK/wl-clip.png" 2>/dev/null) bytes) isn't the screenshot ${shot:-(none)}: $(grep -m1 'clipboard' "$log"), wl-paste: $(tr '\n' ' ' <"$WORK/wl-paste.err"); "
+            fi
+            kill "$WTYPE_PID" 2>/dev/null
+            wait "$WTYPE_PID" 2>/dev/null
+        fi
         kill "$CUBE_PID" 2>/dev/null
         wait "$CUBE_PID" 2>/dev/null
     fi
@@ -1040,6 +1242,65 @@ PYEOF
         hdr_cube autohdr-effects-off "effects=autohdr;enableOnLaunch=off" 5 7 100 200
         hdr_cube autohdr-split "effects=taa:autohdr;splitView=on;screenshotAtFrame=20;screenshotOriginal=on;screenshotDir=$WORK/hdr-shots" 5 7 100 1000
         ls "$WORK"/hdr-shots/*_original.png >/dev/null 2>&1 || { echo "FAIL  autohdr-screenshots: no screenshot"; FAILED=$((FAILED + 1)); FAILED_NAMES+=("autohdr-screenshots"); }
+        # the HDR calibration's pattern, asked for while vkcube runs: black, a square at hdrScreenPeak with squares at the
+        # brightest signal in it; then the paper white page
+        if [ -f "$BUILD_DIR/src/vkpost" ]; then
+            log="$WORK/hdr-calibration.log"
+            export XDG_CACHE_HOME="$WORK/cache-calibration"
+            DISPLAY="$HDR_DISPLAY" VK_ADD_LAYER_PATH="$WORK/hdr-layer" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation:VK_LAYER_VKPOST_test_fake_hdr \
+                VKPOST_LOG_LEVEL=info VKPOST_CONFIG="effects=autohdr;fpsLimit=30;osd=off" timeout 120 vkcube >"$log" 2>&1 &
+            cube=$!
+            sleep 3
+            problems=""
+            # shares <xwd file>: the most common nits of the window and how much of it each has
+            shares() {
+                python3 - "$1" <<'PYEOF'
+import collections, struct, sys
+data = open(sys.argv[1], 'rb').read()
+f = struct.unpack('>25I', data[:100])
+hs, w, h, bpl, nc = f[0], f[4], f[5], f[12], f[19]
+off, order = hs + nc * 12, '<' if f[7] == 0 else '>'
+def nits(e):
+    m1, m2, c1, c2, c3 = 0.1593017578125, 78.84375, 0.8359375, 18.8515625, 18.6875
+    p = e ** (1 / m2)
+    return 10000 * (max(p - c1, 0) / (c2 - c3 * p)) ** (1 / m1)
+count = collections.Counter()
+for y in range(h):
+    for x in range(w):
+        (v,) = struct.unpack(order + 'I', data[off + y * bpl + x * 4: off + y * bpl + x * 4 + 4])
+        count[round(nits(((v >> 10) & 1023) / 1023))] += 1
+print(' '.join('%d:%.3f' % (k, n / (w * h)) for k, n in count.most_common(5)))
+PYEOF
+            }
+            calibration_shot() {
+                sh "$BUILD_DIR/src/vkpost" set "$@" >>"$WORK/calibration-cli.log" 2>&1 || problems+="set $* failed; "
+                sleep 1.5
+                local window
+                window="$(DISPLAY="$HDR_DISPLAY" xwininfo -root -children | awk '$1 ~ /^0x/ { print $1; exit }')"
+                DISPLAY="$HDR_DISPLAY" xwd -silent -id "${window:-root}" >"$WORK/calibration.xwd"
+                shares "$WORK/calibration.xwd"
+            }
+            # the square is a ninth of the window, its 9 small squares a 49th of it each
+            result="$(calibration_shot hdrCalibration=peak hdrScreenPeak=600)"
+            python3 -c 'import sys; s = dict((int(k), float(v)) for k, v in (p.split(":") for p in sys.argv[1].split())); sys.exit(not (s.get(0, 0) > 0.8 and 0.08 < s.get(598, s.get(600, s.get(601, s.get(599, 0)))) < 0.13 and 0.015 < s.get(10000, 0) < 0.035))' "$result" ||
+                problems+="the peak pattern is $result; "
+            result="$(calibration_shot hdrCalibration=paperwhite hdrScreenPaperWhite=150)"
+            python3 -c 'import sys; s = dict((int(k), float(v)) for k, v in (p.split(":") for p in sys.argv[1].split())); sys.exit(not (s.get(0, 0) > 0.8 and 0.05 < s.get(150, s.get(149, s.get(151, 0))) < 0.13))' "$result" ||
+                problems+="the paper white pattern is $result; "
+            # and the game again without it
+            result="$(calibration_shot hdrCalibration=off)"
+            case "$result" in 0:0.[89]*) problems+="after hdrCalibration=off the window is $result; " ;; esac
+            kill "$cube" 2>/dev/null
+            wait "$cube" 2>/dev/null
+            unset XDG_CACHE_HOME
+            if [ -n "$problems" ]; then
+                echo "FAIL  hdr-calibration: $problems"
+                FAILED=$((FAILED + 1))
+                FAILED_NAMES+=("hdr-calibration")
+            else
+                check_log hdr-calibration 0 "$log"
+            fi
+        fi
         # turned on and off while the game runs: it is asked to make its swapchain again each time (the test program is
         # built with the sanitizers in a sanitizer build: the driver's threads leave allocations that aren't vkPost's)
         log="$WORK/autohdr-switch.log"

@@ -1,6 +1,8 @@
 
 #define VK_INSTANCE_FUNCS \
     FORVKFUNC(CreateWaylandSurfaceKHR) \
+    FORVKFUNC(CreateXcbSurfaceKHR) \
+    FORVKFUNC(CreateXlibSurfaceKHR) \
     FORVKFUNC(DestroyInstance) \
     FORVKFUNC(DestroySurfaceKHR) \
     FORVKFUNC(EnumerateDeviceExtensionProperties) \

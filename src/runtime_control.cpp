@@ -16,10 +16,18 @@
 
 #include "config.hpp"
 #include "config_paths.hpp"
+#include "effect_params.hpp"
 #include "pixels.hpp"
 #include "logger.hpp"
 #include "reshade_common.hpp"
 #include "screenshot.hpp"
+#include "translations.hpp"
+#if VKPOST_XCB
+#include "x11_client.hpp"
+#endif
+#if VKPOST_WAYLAND
+#include "keyboard_input_wayland.hpp"
+#endif
 
 namespace vkPost
 {
@@ -48,7 +56,7 @@ namespace vkPost
     std::string effectList(const std::vector<std::string>& names)
     {
         if (names.empty())
-            return "no effects";
+            return tr("no effects");
         std::string list;
         for (const auto& name : names)
         {
@@ -180,6 +188,7 @@ namespace vkPost
 
     void RuntimeControl::applyConfig(Config* config)
     {
+        setLanguage(config->getOption<std::string>("language", "auto"));
         // controller buttons for the same actions (toggleButton = Back+RB, ...)
         auto button = [&](const char* option) { return config->getOption<std::string>(option, ""); };
         toggleKey.set(config->getOption<std::string>("toggleKey", "Home"), button("toggleButton"));
@@ -220,6 +229,8 @@ namespace vkPost
 
         screenshotOriginal = config->getOption<bool>("screenshotOriginal", false);
         screenshotHdr      = config->getOption<bool>("screenshotHdr", true);
+        screenshotHdrAvif  = toLowerCopy(config->getOption<std::string>("screenshotHdrFormat", "avif")) != "png";
+        screenshotClipboard = config->getOption<bool>("screenshotClipboard", false);
         screenshotDir      = config->getOption<std::string>("screenshotDir", "");
         if (screenshotDir.empty())
         {
@@ -366,13 +377,13 @@ namespace vkPost
         if (toggleKey.pressed(keyboard, gamepad) && !holdToToggle)
         {
             effectsEnabled = !effectsEnabled;
-            notify(effectsEnabled ? "effects on" : "effects off");
+            notify(tr(effectsEnabled ? "effects on" : "effects off"));
         }
 
         if (splitKey.pressed(keyboard, gamepad))
         {
             splitView = !splitView;
-            notify(splitView ? "before/after view on" : "before/after view off");
+            notify(tr(splitView ? "before/after view on" : "before/after view off"));
         }
 
         if (timingsKey.pressed(keyboard, gamepad))
@@ -380,7 +391,7 @@ namespace vkPost
             showTimings = !showTimings;
             timingsText.clear(); // the next times, not those of when they were last shown
             timingNames.clear();
-            notify(showTimings ? "GPU times on" : "GPU times off");
+            notify(tr(showTimings ? "GPU times on" : "GPU times off"));
         }
 
         frameCount++;
@@ -397,10 +408,49 @@ namespace vkPost
         {
             menuOpen = !menuOpen;
             Logger::info(menuOpen ? "settings menu opened" : "settings menu closed");
+            // the HDR calibration's pattern goes away with the menu
+            if (!menuOpen && config->removeOverride("hdrCalibration"))
+            {
+                applyGeneralOptions(config);
+                for (auto& s : settings)
+                    if (s.key == "hdrCalibration")
+                        s.values = s.defaults;
+            }
         }
         if (menuOpen)
         {
+            // the mouse: a native Wayland game's, else the X11 window's (also XWayland)
+            const bool   injected = pointerInjected;
+            PointerState state    = injected ? pointer : PointerState();
+            bool         polled   = injected;
+            pointerInjected       = false;
+#if VKPOST_WAYLAND
+            if (!injected)
+                polled = pollWaylandPointer(state);
+#endif
+#if VKPOST_XCB
+            if (!injected && !state.inside)
+            {
+                PointerState x11State;
+                if (x11::pollPointer(windowId, windowWidth, windowHeight, x11State))
+                {
+                    polled = true;
+                    if (x11State.inside)
+                        state = x11State;
+                }
+            }
+#endif
+            pointer       = state;
+            pointerPolled = pointerPolled || polled;
             handleMenu(config, frameNow);
+        }
+        else if (pointerPolled)
+        {
+            pointerPolled = false;
+            pointer       = PointerState();
+#if VKPOST_XCB
+            x11::stopPointer();
+#endif
         }
 
         // commands from outside, and what this process shows for them
@@ -447,11 +497,27 @@ namespace vkPost
             for (const auto& [key, value] : config->getOverrides())
                 changed.push_back(key);
             const std::string preset = config->getActivePreset();
-            std::string       title  = "vkPost settings" + (preset.empty() ? std::string() : " [" + preset + "]");
+            std::string       title  = tr("vkPost settings") + (preset.empty() ? std::string() : " [" + preset + "]");
             if (!changed.empty())
-                title += " (" + std::to_string(changed.size()) + " not saved)";
-            const std::string status  = menuStatusUntilNs > frameNow ? menuStatus : std::string();
-            const std::string display = settingsMenuText(menuRows, menuSelection, title, changed, status);
+                title += " (" + tr("%1 not saved", {std::to_string(changed.size())}) + ")";
+            std::string status = menuStatusUntilNs > frameNow ? menuStatus : std::string();
+            if (hdrCalibration)
+            {
+                const std::string how =
+                    tr(hdrCalibration == 1 ? "HDR calibration: raise hdrScreenPeak until the small squares disappear into the square around them. "
+                                             "Turn the screen's dynamic tone mapping off first."
+                                           : "HDR calibration: set hdrScreenPaperWhite to how bright a white page should be, the gray bars as in SDR apps");
+                for (const auto& line : wrapText(how, 52))
+                    status += (status.empty() ? "" : "\n") + line;
+                // values of the effects' own win over the screen's
+                for (const char* own : hdrCalibration == 1 ? std::vector<const char*>{"hdrPeakBrightness", "autoHdrPeakBrightness"}
+                                                           : std::vector<const char*>{"autoHdrPaperWhite"})
+                {
+                    if (config->findConfiguredOption(own) || config->findOverride(own))
+                        status += std::string("\n") + own + " is set: it wins over " + (hdrCalibration == 1 ? "hdrScreenPeak" : "hdrScreenPaperWhite");
+                }
+            }
+            const std::string display = settingsMenuText(menuRows, menuSelection, title, changed, status, &menuLineRows);
             if (display != menuDisplay)
                 Logger::debug("menu:\n" + plainText(display));
             menuDisplay = display;
@@ -494,19 +560,19 @@ namespace vkPost
         if (verb == "toggle" || verb == "on" || verb == "off")
         {
             effectsEnabled = verb == "on" ? true : verb == "off" ? false : !effectsEnabled;
-            notify(effectsEnabled ? "effects on" : "effects off");
+            notify(tr(effectsEnabled ? "effects on" : "effects off"));
         }
         else if (verb == "split")
         {
             set(splitView);
-            notify(splitView ? "before/after view on" : "before/after view off");
+            notify(tr(splitView ? "before/after view on" : "before/after view off"));
         }
         else if (verb == "timings")
         {
             set(showTimings);
             timingsText.clear();
             timingNames.clear();
-            notify(showTimings ? "GPU times on" : "GPU times off");
+            notify(tr(showTimings ? "GPU times on" : "GPU times off"));
         }
         else if (verb == "screenshot")
         {
@@ -644,7 +710,7 @@ namespace vkPost
     {
         for (const auto& result : ScreenshotWriter::takeResults())
         {
-            notify(result, result.rfind("screenshot saved", 0) != 0);
+            notify(result.message, result.error);
         }
     }
 
@@ -681,6 +747,13 @@ namespace vkPost
             Logger::info(latency ? "low latency mode: at most " + std::to_string(latency) + " frame" + (latency > 1 ? "s" : "") + " ahead of the GPU"
                                  : "low latency mode off");
         maxFrameLatency = latency;
+        // only while it is asked for (the menu, `vkpost set`), never from the config file: a game that starts on the pattern
+        // would look broken
+        const std::string* asked       = config->findOverride("hdrCalibration");
+        const std::string  calibration = asked ? toLowerCopy(*asked) : "off";
+        hdrCalibration                = calibration == "peak" ? 1 : calibration == "paperwhite" ? 2 : 0;
+        hdrScreenPeak                 = screenPeakBrightness(config);
+        hdrScreenPaperWhite           = screenPaperWhite(config);
     }
 
     void RuntimeControl::queueRebuild(const std::string& effect, uint64_t now)
@@ -716,10 +789,37 @@ namespace vkPost
             if (s.key == setting.key)
                 s.values = setting.values; // shown right away, before the effect is rebuilt
         }
-        if (setting.effect == generalSettingsGroup && setting.live)
+        if (setting.key == "hdrScreenPeak" || setting.key == "hdrScreenPaperWhite")
+        {
+            // shown by the test pattern right away; the HDR effects that use it are built again
+            applyGeneralOptions(config);
+            for (const auto& effect : chainEffects(config))
+            {
+                const std::string builtin = builtinEffectName(config, effect);
+                if (builtin == "hdrtonemap" || builtin == "autohdr")
+                    queueRebuild(effect, nowNs());
+            }
+        }
+        else if (setting.effect == generalSettingsGroup && setting.live)
             applyGeneralOptions(config);
         else
             queueRebuild(setting.effect == generalSettingsGroup ? "" : setting.effect, nowNs());
+    }
+
+    ScreenshotWriter::Options RuntimeControl::screenshotOptions(bool original) const
+    {
+        ScreenshotWriter::Options options;
+        options.hdrFile   = screenshotHdr;
+        options.hdrAvif   = screenshotHdrAvif;
+        options.clipboard = screenshotClipboard && !original; // the picture with the effects
+        return options;
+    }
+
+    void RuntimeControl::setWindow(uint32_t x11Window, uint32_t width, uint32_t height)
+    {
+        windowId     = x11Window;
+        windowWidth  = width;
+        windowHeight = height;
     }
 
     void RuntimeControl::menuMessage(const std::string& text)
@@ -730,19 +830,22 @@ namespace vkPost
 
     bool RuntimeControl::saveSettings(Config* config)
     {
-        std::vector<std::pair<std::string, std::string>> values(config->getOverrides().begin(), config->getOverrides().end());
+        std::vector<std::pair<std::string, std::string>> values;
+        for (const auto& value : config->getOverrides())
+            if (value.first != "hdrCalibration") // the pattern is for now, not for the next start
+                values.push_back(value);
         std::sort(values.begin(), values.end());
         if (values.empty())
         {
-            notify("no changed settings to save");
-            menuMessage("no changed settings to save");
+            notify(tr("no changed settings to save"));
+            menuMessage(tr("no changed settings to save"));
             return true;
         }
         const Config::SaveResult result = config->saveOptions(values);
         if (!result.saved)
         {
             notify("couldn't save the settings: " + result.error, true);
-            menuMessage("couldn't save: " + result.error);
+            menuMessage(tr("couldn't save: %1", {result.error}));
             return false;
         }
         // the file has them now: what it says counts again, also after the reload its change causes
@@ -751,8 +854,8 @@ namespace vkPost
             if (std::find(result.shadowed.begin(), result.shadowed.end(), key) == result.shadowed.end())
                 config->removeOverride(key);
         }
-        std::string text = "saved " + std::to_string(values.size()) + (values.size() == 1 ? " setting" : " settings") + " to " + result.path
-                           + (result.section.empty() ? "" : " [" + result.section + "]");
+        const std::string where = result.path + (result.section.empty() ? "" : " [" + result.section + "]");
+        std::string text = values.size() == 1 ? tr("saved 1 setting to %1", {where}) : tr("saved %1 settings to %2", {std::to_string(values.size()), where});
         if (!result.shadowed.empty())
         {
             text += "; VKPOST_CONFIG sets ";
@@ -810,19 +913,19 @@ namespace vkPost
             row.key     = "";
             row.label   = chainLabel(config, i, effects[i]);
             row.type    = Setting::Type::Choice;
-            row.choices = {"Left/Right move, Backspace removes"};
+            row.choices = {tr("Left/Right move, Backspace removes")};
             row.values  = {0.0};
-            row.tooltip = "the order of the effects: Left and Right (D-pad) move it, Backspace (Y) takes it out; Enter (Start) saves";
+            row.tooltip = tr("the order of the effects: Left and Right (D-pad) move it, Backspace (Y) takes it out; Enter (Start) saves");
             menuRows.push_back(row);
         }
         Setting add;
         add.effect  = "effects";
         add.key     = "";
-        add.label   = "+ add";
+        add.label   = tr("+ add");
         add.type    = Setting::Type::Choice;
         add.choices = addCandidates;
         add.values  = {double(addCandidate)};
-        add.tooltip = "Left and Right (Shift: ten at a time) pick an effect or an installed ReShade shader, Enter (Start) adds it";
+        add.tooltip = tr("Left and Right (Shift: ten at a time) pick an effect or an installed ReShade shader, Enter (Start) or a click adds it");
         menuRows.push_back(add);
         chainRows = effects.size() + 1;
         if (chainFollow != -1)
@@ -857,15 +960,56 @@ namespace vkPost
             for (int c = 0; c < menuRows[i].components; c++)
                 rows.emplace_back(i, c);
         // the keys are polled even without rows, so that a key held while the menu opens doesn't fire later
-        const bool up = menuUp.repeated(keyboard, gamepad, now), down = menuDown.repeated(keyboard, gamepad, now);
-        const bool left = menuLeft.repeated(keyboard, gamepad, now), right = menuRight.repeated(keyboard, gamepad, now);
+        bool up = menuUp.repeated(keyboard, gamepad, now), down = menuDown.repeated(keyboard, gamepad, now);
+        bool left = menuLeft.repeated(keyboard, gamepad, now), right = menuRight.repeated(keyboard, gamepad, now);
         const bool pageUp = menuPageUp.pressed(keyboard, gamepad), pageDown = menuPageDown.pressed(keyboard, gamepad);
-        const bool toDefault = menuDefault.pressed(keyboard, gamepad), save = menuSave.pressed(keyboard, gamepad);
+        bool toDefault = menuDefault.pressed(keyboard, gamepad), save = menuSave.pressed(keyboard, gamepad);
         if (rows.empty())
             return;
+        // the mouse acts like the keys: on the selected row a click is Right, a right click Left; the wheel is Up and Down
+        bool mouseLeft = false, mouseRight = false, mouseUp = false, mouseDown = false, mouseSave = false;
+        if (pointer.inside && !menuDisplay.empty() && (pointer.leftClicks || pointer.rightClicks || pointer.wheel))
+        {
+            MessageHit hit;
+            if (hitMessage(visibleMessage(), windowWidth, windowHeight, osdScale, osdPosition, pointer.x, pointer.y, hit)
+                && hit.line < int(menuLineRows.size()))
+            {
+                const int row = menuLineRows[size_t(hit.line)];
+                if (row == menuSaveLine && pointer.leftClicks)
+                    mouseSave = true;
+                else if (row >= 0 && size_t(row) < rows.size() && (pointer.leftClicks || pointer.rightClicks))
+                {
+                    if (size_t(row) != menuSelection)
+                        menuSelection = size_t(row); // a click on another row selects it
+                    else if (pointer.leftClicks)
+                        mouseRight = true;
+                    else
+                        mouseLeft = true;
+                }
+                mouseUp   = pointer.wheel > 0;
+                mouseDown = pointer.wheel < 0;
+            }
+        }
         menuSelection = std::min(menuSelection, rows.size() - 1);
-        // on the add row (the last) Enter adds the effect, everywhere else it saves
+        // on the add row (the last) Enter adds the effect, everywhere else it saves; a click on it adds, a right click
+        // picks the next one
         const bool onAddRow = rows[menuSelection].first + 1 == menuRows.size();
+        if (onAddRow && mouseRight)
+        {
+            mouseRight = false;
+            save       = true;
+        }
+        else if (onAddRow && mouseLeft)
+        {
+            mouseLeft = false;
+            mouseRight = true;
+        }
+        if (mouseSave && !onAddRow)
+            save = true;
+        up    = up || mouseUp;
+        down  = down || mouseDown;
+        left  = left || mouseLeft;
+        right = right || mouseRight;
         if (save && !onAddRow)
             saveSettings(config);
         menuSelection = std::min(menuSelection, rows.size() - 1);
@@ -929,7 +1073,7 @@ namespace vkPost
                         config->setOverride(name, candidate);
                     }
                     effects.push_back(name);
-                    setChain(config, effects, "added " + name);
+                    setChain(config, effects, tr("added %1", {name}));
                     chainFollow = -2; // the add row stays selected: more can be added
                 }
                 return;
@@ -941,20 +1085,20 @@ namespace vkPost
             if (left && at > 0)
             {
                 std::swap(effects[at], effects[at - 1]);
-                setChain(config, effects, effects[at - 1] + " moved up");
+                setChain(config, effects, tr("%1 moved up", {effects[at - 1]}));
                 chainFollow = int(at - 1);
             }
             else if (right && at + 1 < effects.size())
             {
                 std::swap(effects[at], effects[at + 1]);
-                setChain(config, effects, effects[at + 1] + " moved down");
+                setChain(config, effects, tr("%1 moved down", {effects[at + 1]}));
                 chainFollow = int(at + 1);
             }
             else if (toDefault)
             {
                 const std::string removed = effects[at];
                 effects.erase(effects.begin() + long(at));
-                setChain(config, effects, "removed " + removed);
+                setChain(config, effects, tr("removed %1", {removed}));
                 chainFollow = effects.empty() ? -2 : int(std::min(at, effects.size() - 1));
             }
             return;
@@ -972,7 +1116,7 @@ namespace vkPost
             Setting changed = settings[setting];
             changed.values  = changed.defaults;
             changeSetting(config, changed);
-            menuMessage(changed.label + " back to its default");
+            menuMessage(tr("%1 back to its default", {changed.label}));
         }
     }
 } // namespace vkPost

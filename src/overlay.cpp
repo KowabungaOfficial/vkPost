@@ -111,12 +111,24 @@ namespace vkPost
         textBuffers.resize(imageCount);
         textKeys.resize(imageCount);
         textRegions.resize(imageCount);
+        calibrationBuffers.resize(imageCount);
+        calibrationKeys.resize(imageCount);
+    }
+
+    bool SwapchainOverlay::supportsCalibration() const
+    {
+        const VkColorSpaceKHR space = pLogicalSwapchain->outputColorSpace;
+        return bytesPerPixel != 0 && (space == VK_COLOR_SPACE_HDR10_ST2084_EXT || space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT);
     }
 
     SwapchainOverlay::~SwapchainOverlay()
     {
         // the owner waits for all submissions before destroying the overlay
         for (auto& buffer : textBuffers)
+        {
+            destroyHostBuffer(buffer);
+        }
+        for (auto& buffer : calibrationBuffers)
         {
             destroyHostBuffer(buffer);
         }
@@ -306,8 +318,9 @@ namespace vkPost
             return VK_NULL_HANDLE;
         }
 
-        const bool screenshot = frame.screenshot && canReadBack;
-        if (frame.message.empty() && !frame.split && !screenshot)
+        const bool screenshot  = frame.screenshot && canReadBack;
+        const bool calibration = frame.calibration != 0 && supportsCalibration();
+        if (frame.message.empty() && !frame.split && !screenshot && !calibration)
         {
             return VK_NULL_HANDLE;
         }
@@ -385,6 +398,45 @@ namespace vkPost
         VkImageLayout& sourceLayout = shotImage == swapImage ? swapLayout : shotImage == fakeImage ? fakeLayout : shotLayout;
 
         VkImageSubresourceLayers subresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+
+        // the HDR calibration: black with the pattern in the middle, instead of the picture
+        if (calibration)
+        {
+            const uint32_t    size   = std::max(1u, std::min(extent.width, extent.height) / 3);
+            const std::string key    = std::to_string(frame.calibration) + " " + std::to_string(frame.calibrationNits) + " " + std::to_string(size);
+            HostBuffer&       buffer = calibrationBuffers[imageIndex];
+            if (calibrationKeys[imageIndex] != key)
+            {
+                std::vector<uint8_t> pixels = calibrationPattern(
+                    frame.calibration, frame.calibrationNits, size, pLogicalSwapchain->outputFormat, pLogicalSwapchain->outputColorSpace);
+                if (!pixels.empty()
+                    && (buffer.size >= pixels.size() || createHostBuffer(pixels.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false, buffer)))
+                {
+                    std::memcpy(buffer.data, pixels.data(), pixels.size());
+                    calibrationKeys[imageIndex] = key;
+                }
+                else
+                {
+                    calibrationKeys[imageIndex].clear();
+                }
+            }
+            transition(pLogicalDevice, commandBuffer, swapImage, swapLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            VkClearColorValue black       = {};
+            black.float32[3]              = 1.0f;
+            VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            pLogicalDevice->vkd.CmdClearColorImage(commandBuffer, swapImage, swapLayout, &black, 1, &range);
+            if (!calibrationKeys[imageIndex].empty())
+            {
+                transition(pLogicalDevice, commandBuffer, swapImage, swapLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true);
+                VkBufferImageCopy copy = {};
+                copy.bufferRowLength   = size;
+                copy.bufferImageHeight = size;
+                copy.imageSubresource  = subresource;
+                copy.imageOffset       = {int32_t((extent.width - size) / 2), int32_t((extent.height - size) / 2), 0};
+                copy.imageExtent       = {size, size, 1};
+                pLogicalDevice->vkd.CmdCopyBufferToImage(commandBuffer, buffer.buffer, swapImage, swapLayout, 1, &copy);
+            }
+        }
 
         // before/after: the left part comes from the image the application rendered, without effects
         if (frame.split)

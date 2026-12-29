@@ -38,6 +38,10 @@ namespace vkPost
         uint32_t             width  = 0;
         uint32_t             height = 0;
         std::vector<uint8_t> roles; // width * height
+        // where the text is: the top of each line's glyphs, the left of the first column, the size of a glyph
+        std::vector<uint32_t> lineTops;
+        uint32_t              textLeft  = 0;
+        uint32_t              glyphSize = 8;
     };
 
     // Markup in the text of a box:
@@ -63,6 +67,17 @@ namespace vkPost
     // arrow: the README's arrow before the first line, in red.
     TextBox layoutText(const std::string& text, uint32_t scale, uint32_t maxColumns = 96, bool arrow = false);
 
+    // The line and column of a message under a point of the image, as the overlays place its box (Vulkan and OpenGL: the
+    // position, a margin of 12 times the scale, the README's arrow before the first line); scale 0 is the one the overlays
+    // choose for the image's height. False if the point isn't on a line of the box.
+    struct MessageHit
+    {
+        int line   = -1;
+        int column = -1;
+    };
+    bool hitMessage(
+        const std::string& text, uint32_t width, uint32_t height, uint32_t scale, const std::string& position, int32_t x, int32_t y, MessageHit& hit);
+
     // the parts of a box to draw: rectangles in box coordinates that leave out the rounded corners
     struct BoxSpan
     {
@@ -76,6 +91,13 @@ namespace vkPost
 
     // count pixels of one sRGB color (0..1) in the format and color space
     std::vector<uint8_t> packSolid(uint32_t count, float r, float g, float b, VkFormat format, VkColorSpaceKHR colorSpace);
+
+    // The HDR calibration's test pattern, size x size pixels for the middle of an HDR10 or scRGB swapchain image (on black):
+    //   kind 1 (peak brightness): a square at nits with a grid of smaller ones at the brightest signal (10000 nits); they
+    //          disappear once nits is the brightest the screen shows
+    //   kind 2 (paper white): a page at nits (SDR white) with gray steps of an SDR picture (sRGB 25%, 50%, 75%) on it
+    // Empty for SDR color spaces and unsupported formats.
+    std::vector<uint8_t> calibrationPattern(int kind, float nits, uint32_t size, VkFormat format, VkColorSpaceKHR colorSpace);
 
     // Converts image data as copied from a swapchain image (tightly packed rows) to 8-bit RGB for a PNG.
     // HDR content is clipped to SDR white. Returns false for unsupported formats.

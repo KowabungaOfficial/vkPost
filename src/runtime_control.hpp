@@ -11,6 +11,7 @@
 #include "keyboard_input.hpp"
 #include "gamepad_input.hpp"
 #include "remote_control.hpp"
+#include "screenshot.hpp"
 #include "settings.hpp"
 
 namespace vkPost
@@ -122,7 +123,11 @@ namespace vkPost
         uint64_t    messageUntilNs = 0;
 
         bool                  screenshotOriginal = false;
-        bool                  screenshotHdr      = true; // HDR frames also as HDR PNGs
+        bool                  screenshotHdr      = true; // HDR frames also as HDR files
+        bool                  screenshotHdrAvif  = true; // as AVIF (screenshotHdrFormat), else PNG
+        bool                  screenshotClipboard = false; // the screenshot's PNG into the clipboard
+        // how the screenshot (or the original, without effects) is written
+        ScreenshotWriter::Options screenshotOptions(bool original) const;
         std::string           screenshotDir;
         float                 splitPosition = 0.5f;
         uint64_t              frameCount    = 0;
@@ -133,6 +138,11 @@ namespace vkPost
         // low latency mode: how many frames the game may have on the GPU before it starts the next one (0: the
         // driver's way)
         int maxFrameLatency = 0;
+        // the HDR calibration's test pattern instead of the game (HDR swapchains): 0 off, 1 peak brightness, 2 paper
+        // white; the screen's brightness it shows (hdrScreenPeak, hdrScreenPaperWhite)
+        int   hdrCalibration      = 0;
+        float hdrScreenPeak       = 1000.0f;
+        float hdrScreenPaperWhite = 200.0f;
 
         void applyConfig(Config* config);
         // the options of generalSettings(), applied right away (no effect is rebuilt)
@@ -193,6 +203,17 @@ namespace vkPost
         KeyAction            menuKey, menuUp, menuDown, menuLeft, menuRight, menuPageUp, menuPageDown, menuDefault, menuSave;
         KeyBinding           shiftLeft, shiftRight;
         std::string          menuDisplay;       // the menu's text this frame
+        std::vector<int>     menuLineRows;      // the row of each of its lines (settingsMenuText)
+        // the game's window, for the mouse: its X11 window (0: unknown) and the size of the image the menu is drawn on
+        uint32_t     windowId     = 0;
+        uint32_t     windowWidth  = 0;
+        uint32_t     windowHeight = 0;
+        PointerState pointer;               // this frame's, while the menu is open
+        bool         pointerPolled = false; // since the menu opened
+        // tests: the mouse of the next update(), instead of X11's or Wayland's
+        bool         pointerInjected = false;
+        // the window of this frame (a runtime calls it before update())
+        void setWindow(uint32_t x11Window, uint32_t width, uint32_t height);
         std::string          menuStatus;        // a line under the menu
         std::map<std::string, std::string> unchangedValues; // a changed setting's value before its first change
         uint64_t             menuStatusUntilNs = 0;

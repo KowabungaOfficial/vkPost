@@ -1,6 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
+#include <vector>
+
+#include "keyboard_input.hpp"
 
 struct wl_display;
 
@@ -13,8 +17,19 @@ namespace vkPost
     // stops using the display, before the game disconnects it
     void releaseWaylandDisplay(wl_display* display);
 
+    // whether a native Wayland game's display is known (it made a Wayland surface)
+    bool hasWaylandDisplay();
+
     // reads pending Wayland events, returns false if no Wayland display is known
     bool pollWaylandKeyboard();
 
     bool isKeySymPressedWayland(uint32_t keySym);
+
+    // The mouse over the game's surfaces (the positions as the surface has them, its size in logical pixels), the clicks
+    // and wheel steps since the last poll. False if no Wayland display is known or the seat has no pointer.
+    bool pollWaylandPointer(PointerState& state);
+
+    // Offers this PNG as the clipboard's image/png (wl_data_device) until another application takes the clipboard.
+    // False with why not.
+    bool copyPngWayland(std::vector<uint8_t> png, std::string& error);
 } // namespace vkPost

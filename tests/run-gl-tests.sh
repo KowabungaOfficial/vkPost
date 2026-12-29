@@ -167,6 +167,10 @@ run_app gpu-times "effects=cas:fxaa;showTimings=on" "" "" "GPU time"
 run_app vignette-corners "effects=vignette;vignetteRadius=1" "$RED" "$BLUE"
 EXPECT_CORNER="0,0,0" run_app vignette-black-corners "effects=vignette;vignetteStrength=1;vignetteRadius=0;vignetteSoftness=0.01" "" ""
 run_app lut-invert "effects=lut;lutFile=$LUT_CUBE" "51,204,204" "204,204,51"
+# the screen's profile: added after the effects, here the inverting LUT
+run_app screenprofile "effects=none;screenProfile=$LUT_CUBE" "51,204,204" "204,204,51"
+run_app screenprofile-after "effects=color;colorSaturation=0;screenProfile=$LUT_CUBE" "171,171,171" "193,193,193"
+run_app screenprofile-broken "effects=cas;screenProfile=$WORK/missing.icc" "$RED" "$BLUE" 'effect "screenprofile" could not be loaded'
 run_app chain "effects=smaa:cas:fxaa:dls:deband:color;colorSaturation=0" "$GRAY_TOP" "$GRAY_BOTTOM"
 run_app missing-lut "effects=lut;lutFile=$WORK/missing.cube" "$RED" "$BLUE" 'effect "lut" could not be loaded'
 run_app unknown-effect "effects=nothing" "$RED" "$BLUE" 'effect "nothing" could not be loaded'

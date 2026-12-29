@@ -276,6 +276,16 @@ namespace vkPost
                     red = false;
                 else if (text[i] == TextArrow)
                     line.glyphs.push_back({arrowGlyph, true});
+                else if (ch >= 0x80)
+                {
+                    // UTF-8 (the translations): Latin-1's letters, others as ?
+                    uint32_t code = 0;
+                    size_t   more = ch >= 0xF0 ? 3 : ch >= 0xE0 ? 2 : ch >= 0xC0 ? 1 : 0;
+                    code          = more == 3 ? ch & 0x07 : more == 2 ? ch & 0x0F : ch & 0x1F;
+                    for (size_t k = 0; k < more && i + 1 < text.size() && (static_cast<unsigned char>(text[i + 1]) & 0xC0) == 0x80; k++)
+                        code = (code << 6) | (static_cast<unsigned char>(text[++i]) & 0x3F);
+                    line.glyphs.push_back({more && code >= 0xA0 && code <= 0xFF ? font8x8Latin1[code - 0xA0] : font8x8['?' - 0x20], red});
+                }
                 else
                     line.glyphs.push_back({font8x8[(ch < 0x20 || ch > 0x7E ? '?' : ch) - 0x20], red});
             }
@@ -344,6 +354,9 @@ namespace vkPost
         box.width  = 2 * inset + uint32_t(columns) * 8 * scale;
         box.height = std::max(lineY.back() + 8 * scale + inset, headerEnd + border);
         box.roles.assign(size_t(box.width) * box.height, TextBox::Background);
+        box.lineTops  = lineY;
+        box.textLeft  = inset;
+        box.glyphSize = 8 * scale;
         auto at = [&](uint32_t x, uint32_t y) -> uint8_t& { return box.roles[size_t(y) * box.width + x]; };
 
         // the red strips behind the header and the selected lines, from outline to outline
@@ -468,6 +481,81 @@ namespace vkPost
         for (size_t i = 0; i < count; i++)
         {
             std::memcpy(&out[i * bpp], pixel, bpp);
+        }
+        return out;
+    }
+
+    bool hitMessage(const std::string& text, uint32_t width, uint32_t height, uint32_t scale, const std::string& position, int32_t x, int32_t y,
+                    MessageHit& hit)
+    {
+        hit = MessageHit();
+        if (text.empty() || width == 0 || height == 0)
+            return false;
+        scale                     = scale ? scale : std::max(1u, (height + 270) / 540);
+        const int32_t  margin     = int32_t(12 * scale);
+        const uint32_t maxColumns = std::max<uint32_t>(4, (width > uint32_t(2 * margin) ? width - 2 * margin : 0) / (8 * scale));
+        const TextBox  box        = layoutText(text, scale, std::min<uint32_t>(maxColumns, 96), true);
+        const bool     right      = position.find("right") != std::string::npos;
+        const bool     bottom     = position.find("bottom") != std::string::npos;
+        const int32_t  boxX       = right ? int32_t(width) - int32_t(box.width) - margin : margin;
+        const int32_t  boxY       = bottom ? int32_t(height) - int32_t(box.height) - margin : margin;
+        const int32_t  inX = x - boxX, inY = y - boxY;
+        if (inX < 0 || inY < 0 || inX >= int32_t(box.width) || inY >= int32_t(box.height))
+            return false;
+        // a line is its glyphs and the spacing around them
+        for (size_t l = 0; l < box.lineTops.size(); l++)
+        {
+            const int32_t top = int32_t(box.lineTops[l]) - int32_t(scale);
+            if (inY >= top && inY < top + int32_t(10 * scale))
+            {
+                hit.line   = int(l);
+                hit.column = std::max(0, (inX - int32_t(box.textLeft)) / int32_t(8 * scale)) - (l == 0 ? 2 : 0); // the arrow
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::vector<uint8_t> calibrationPattern(int kind, float nits, uint32_t size, VkFormat format, VkColorSpaceKHR colorSpace)
+    {
+        const Layout   layout = getLayout(format);
+        const uint32_t bpp    = overlayBytesPerPixel(format);
+        const bool     pq     = colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT;
+        const bool     scrgb  = colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+        if (layout == Layout::Unsupported || (!pq && !scrgb) || size == 0 || (kind != 1 && kind != 2))
+            return {};
+        // a gray of that light: the same in BT.709 and BT.2020
+        auto gray = [&](float light) {
+            std::vector<uint8_t> pixel(bpp);
+            const float          value = pq ? pqEncode(std::clamp(light, 0.0f, 10000.0f)) : std::max(light, 0.0f) / 80.0f;
+            writePixel(pixel.data(), layout, value, value, value);
+            return pixel;
+        };
+        const std::vector<uint8_t> background = gray(nits);
+        std::vector<uint8_t>       out(size_t(size) * size * bpp);
+        for (size_t i = 0; i < size_t(size) * size; i++)
+            std::memcpy(&out[i * bpp], background.data(), bpp);
+        auto fill = [&](uint32_t x0, uint32_t y0, uint32_t w, uint32_t h, const std::vector<uint8_t>& pixel) {
+            for (uint32_t y = y0; y < std::min(size, y0 + h); y++)
+                for (uint32_t x = x0; x < std::min(size, x0 + w); x++)
+                    std::memcpy(&out[(size_t(y) * size + x) * bpp], pixel.data(), bpp);
+        };
+        if (kind == 1)
+        {
+            // 3 x 3 squares of the brightest signal, a seventh of the square each, with gaps of the same size
+            const std::vector<uint8_t> brightest = gray(10000.0f);
+            const uint32_t             cell      = std::max(1u, size / 7);
+            for (uint32_t row = 0; row < 3; row++)
+                for (uint32_t column = 0; column < 3; column++)
+                    fill(cell * (1 + 2 * column), cell * (1 + 2 * row), cell, cell, brightest);
+        }
+        else
+        {
+            // a page of SDR white with three gray bars on it, as an SDR app would show them with this paper white
+            const uint32_t bar = std::max(1u, size / 8);
+            const float    steps[3] = {0.25f, 0.5f, 0.75f};
+            for (int i = 0; i < 3; i++)
+                fill(bar, bar * uint32_t(1 + 2 * i), size - 2 * bar, bar, gray(nits * srgbToLinear(steps[i])));
         }
         return out;
     }

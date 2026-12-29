@@ -68,6 +68,10 @@ namespace vkPost
         // the game is asked to create its swapchain again (vkQueuePresentKHR returns VK_SUBOPTIMAL_KHR once), because
         // autohdr was turned on or off
         bool recreateRequested = false;
+        bool calibrationTold   = false; // the HDR calibration was asked for, but the swapchain is SDR (said once)
+        uint32_t x11Window     = 0;     // the X11 window of its surface (0: not an X11 one), for the mouse and the monitor
+        std::string monitor;            // the monitor the window was on when the effects were built (its screen profile)
+        uint64_t    monitorCheckNs = 0; // when it was last looked at
         bool                     mutableFormat = false; // the swapchain images themselves can be rendered to by the last effect
         uint32_t                 imageCount    = 0;
         std::vector<VkImage>     images;     // the real swapchain images

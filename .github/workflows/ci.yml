@@ -31,6 +31,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libstb-dev clang \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
             xvfb xdotool x11-utils x11-apps imagemagick locales sway wtype grim python3-numpy python3-pil \
+            xclip wl-clipboard libavif16 libxcb-randr0 libxcb-xinput0 \
             libgl-dev libegl-dev libsdl2-dev libgl1-mesa-dri libegl-mesa0 mesa-utils picom
           # the unit tests check that number parsing ignores a comma decimal separator locale
           sudo locale-gen de_DE.UTF-8
@@ -159,6 +160,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libstb-dev \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
             xvfb xdotool x11-utils x11-apps imagemagick locales sway wtype grim python3-numpy python3-pil \
+            xclip wl-clipboard libavif16 libxcb-randr0 libxcb-xinput0 \
             libgl-dev libegl-dev libsdl2-dev libgl1-mesa-dri libegl-mesa0 mesa-utils
           sudo locale-gen de_DE.UTF-8
 
@@ -247,6 +249,7 @@ jobs:
             libwayland-dev libxkbcommon-dev clang libclang-rt-dev \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
             xvfb xdotool x11-utils x11-apps imagemagick locales sway wtype grim python3-numpy python3-pil \
+            xclip wl-clipboard libavif16 libxcb-randr0 libxcb-xinput0 \
             libgl-dev libegl-dev libsdl2-dev libgl1-mesa-dri libegl-mesa0 mesa-utils
           sudo locale-gen de_DE.UTF-8
 
@@ -730,6 +733,7 @@ jobs:
           done
           packaging/check-glibc.sh 2.35 "$DIR"/lib/*.so "$DIR"/lib32/*.so
           cp config/vkPost.conf install.sh README.md LICENSE build64/src/vkpost "$DIR/"
+          cp -r presets "$DIR/"
           # install.sh downloads it by this name, and GOverlay's vkPost install looks for "vkpost-*-linux.tar.gz"
           ARCHIVE="vkPost-${VERSION#v}-SteamDeck-Linux.tar.gz"
           tar -czf "$ARCHIVE" "$DIR"
@@ -779,6 +783,7 @@ jobs:
           done
           packaging/check-glibc.sh 2.35 "$DIR"/lib/*.so
           cp config/vkPost.conf install.sh README.md LICENSE build64/src/vkpost "$DIR/"
+          cp -r presets "$DIR/"
           # install.sh downloads it by this name on ARM64
           ARCHIVE="vkPost-${VERSION#v}-Linux-ARM64.tar.gz"
           tar -czf "$ARCHIVE" "$DIR"

@@ -18,6 +18,8 @@
 
 #include "gl_common.hpp"
 #include "gl_state.hpp"
+#include "icc_profile.hpp"
+#include "translations.hpp"
 
 #include "config.hpp"
 #include "config_paths.hpp"
@@ -334,13 +336,20 @@ void main()
                 }
             }
             // upscaling and the frames presented in between are for Vulkan games only
-            static const std::vector<std::string> vulkanOnly = {"upscale", "renderScale", "upscaleSharpness", "frameGeneration", "bfi", "crtBeam"};
+            static const std::vector<std::string> vulkanOnly = {"upscale", "renderScale", "upscaleSharpness", "frameGeneration", "bfi", "crtBeam", "hdrCalibration"};
             for (auto& setting : generalSettings(config.get()))
             {
                 if (std::find(vulkanOnly.begin(), vulkanOnly.end(), setting.key) == vulkanOnly.end())
                     result.push_back(std::move(setting));
             }
             return result;
+        }
+
+        // the effects of the config, and the screen profile last for an SDR picture
+        std::vector<std::string> chainOf(GLenum format)
+        {
+            const auto configured = getConfiguredEffects(config.get());
+            return format == GL_RGBA16F ? configured : withScreenProfile(config.get(), configured, "");
         }
 
         // the effects of the config; one that fails to load is left out (and reported), the game keeps running
@@ -357,7 +366,7 @@ void main()
             {
                 image = createImage(state.device, format, width, height);
             }
-            for (const auto& name : getConfiguredEffects(config.get()))
+            for (const auto& name : chainOf(format))
             {
                 try
                 {
@@ -383,7 +392,7 @@ void main()
                                    state.errors.end());
             }
             // an effect that failed before isn't in the chain: then all of it is built again, in the configured order
-            const auto configured = getConfiguredEffects(config.get());
+            const auto configured = chainOf(state.format);
             size_t     present    = 0;
             for (const auto& name : configured)
                 present += std::any_of(state.effects.begin(), state.effects.end(), [&](const auto& e) { return e.name == name; }) ? 1 : 0;
@@ -589,6 +598,7 @@ void main()
                 control.start(config.get(), allErrors());
             }
 
+            control.setWindow(0, state.width, state.height); // the window under the mouse that has the drawable's size
             const RuntimeControl::Action action = control.update(config.get());
             if (action == RuntimeControl::Action::Reload || action == RuntimeControl::Action::NextPreset)
             {
@@ -1029,7 +1039,8 @@ void main()
             if (screenshot)
             {
                 const std::string base = makeScreenshotPath(control.screenshotDir, config->getAppName(), "");
-                ScreenshotWriter::queue(readImage(state, result), width, height, VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, base);
+                ScreenshotWriter::queue(
+                    readImage(state, result), width, height, VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, base, control.screenshotOptions(false));
                 if (control.screenshotOriginal && effectsActive)
                 {
                     ScreenshotWriter::queue(readImage(state, state.original),
@@ -1037,7 +1048,8 @@ void main()
                                             height,
                                             VK_FORMAT_R8G8B8A8_UNORM,
                                             VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
-                                            base.substr(0, base.size() - 4) + "_original.png");
+                                            base.substr(0, base.size() - 4) + "_original.png",
+                                            control.screenshotOptions(true));
                 }
             }
             if (!message.empty() || split)

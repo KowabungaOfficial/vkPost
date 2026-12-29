@@ -61,9 +61,12 @@ namespace vkPost
     //   effect key type components value min max step label choices(|-separated) live
     std::string settingsText(const std::vector<Setting>& settings);
 
-    // the menu's lines: a title, the effects with their settings (a window around the selected one), and the keys
-    std::string settingsMenuText(const std::vector<Setting>& settings, size_t selected, const std::string& title,
-                                 const std::vector<std::string>& changed, const std::string& status);
+    // the menu's lines: a title, the effects with their settings (a window around the selected one), and the keys;
+    // lineRows: for each line of the text the row it shows (a component of a setting), -1 for none, menuSaveLine for the
+    // line with the save key (the mouse clicks on them)
+    constexpr int menuSaveLine = -2;
+    std::string   settingsMenuText(const std::vector<Setting>& settings, size_t selected, const std::string& title,
+                                   const std::vector<std::string>& changed, const std::string& status, std::vector<int>* lineRows = nullptr);
 
     std::string formatNumber(double value, double step);
 } // namespace vkPost

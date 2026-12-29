@@ -34,7 +34,7 @@ vkPost is a continuation of where vkBasalt left off.
 
 | | vkBasalt | vkPost |
 |---|---|---|
-| Change settings while the game runs | Restart the game | **Settings menu in the game** (arrow keys, saved into the config), `vkpost set casSharpness=0.8`, or save the config: effects reload instantly |
+| Change settings while the game runs | Restart the game | **Settings menu in the game** (arrow keys, a controller or the mouse, in English, Spanish, Portuguese, French, German or Italian, saved into the config), `vkpost set casSharpness=0.8`, or save the config: effects reload instantly |
 | Choose effects while the game runs | Edit the config, restart the game | **Add, move and remove effects in the settings menu**: the built-in effects and every installed ReShade shader |
 | Depth effects (SMAA depth, ReShade depth of field, ambient occlusion) | The first depth buffer of the window's size, which can be the UI's or another wrong one; only after a game restart | **The scene's depth buffer**: the one the game's render passes use most, in whatever layout the game left it (render passes, DXVK's and VKD3D-Proton's dynamic rendering); turned on and off while the game runs |
 | A missing shader, texture or LUT, or a typo in `effects` | Game crashes | The effect is skipped with a clear error, the game keeps running |
@@ -57,7 +57,10 @@ vkPost is a continuation of where vkBasalt left off.
 | Motion clarity on high refresh rate screens | | **Black frame insertion** (`bfi = on`) and a **CRT beam simulator** (`crtBeam = on`): sharp motion like a CRT |
 | Controllers | | **Controller buttons** for every key action (`toggleButton = Back+RB`), and the settings menu with the D-pad |
 | Editing shaders | Restart the game | **Shader hot reload**: saving a shader or a file it includes rebuilds it in the game |
-| Screenshots of HDR games | | **HDR PNG** (16-bit PQ, BT.2020, as HDR viewers read it) next to an SDR PNG with the highlights rolled off |
+| Screenshots of HDR games | | **HDR AVIF** (12-bit PQ in BT.2020, a fraction of a PNG's size; HDR PNG without libavif) next to an SDR PNG with the highlights rolled off, and **screenshots into the clipboard** (X11 and Wayland) |
+| HDR calibration | | **[Test patterns in the settings menu](#hdr-calibration)** for your screen's peak brightness and paper white, which Auto HDR and `hdrtonemap` then use |
+| Calibrated screens | Games ignore the screen's profile | **[`screenProfile`](#screen-color-profile)**: your monitor's ICC profile (or a 3D LUT) for every game, per monitor |
+| Sharing settings | Copy the config by hand | **[`vkpost presets export` and `import`](#sharing-presets)**: a preset as one file with the shaders it needs, and tested presets that come with vkPost |
 | Debanding | vkBasalt's 2018 deband, banding in dark scenes | Deband 3.1's detection (contrast and brightness aware), finer dithering only where it changed pixels |
 | LUTs | Banding in smooth gradients (8-bit interpolation of the GPU) | Interpolated in the shader in full precision (tetrahedral) and dithered |
 | Built-in effects in HDR games | Clip highlights to SDR white | **Every effect works in HDR10 and scRGB**, nothing clipped, checked in CI |
@@ -341,6 +344,32 @@ vignette = /opt/reshade/shaders/Vignette.fx
 
 `presetKey` goes through `sharp`, `cinematic` and back to the settings without a preset. Per-game configs can have presets too, they are added to the main config's (a preset with the same name in both is merged). The active preset is kept when the config is reloaded.
 
+### Sharing Presets
+
+A preset can be shared as one file, and vkPost comes with presets ready to import:
+
+```sh
+vkpost presets list                       # your config's presets, and the ones that come with vkPost
+vkpost presets import sharpen             # adds [sharpen] to your vkPost.conf, then: vkpost preset sharpen
+vkpost presets import retro-crt --install-shaders   # downloads the CRT-Royale shaders it needs too
+vkpost presets export mylook mylook.conf  # [mylook] of your config, to share
+vkpost presets import mylook.conf --as theirs
+```
+
+| Preset | |
+|---|---|
+| `sharpen` | Sharper textures for games blurred by their TAA or upscaling: CAS, without halos |
+| `clean-aa` | Smooth edges for games with no or poor anti-aliasing: SMAA, then a little sharpening |
+| `vivid` | Livelier colors, like digital vibrance |
+| `cinematic` | A film look: warmer colors, more contrast, a soft vignette and fine grain |
+| `old-games` | Older games with banding and jaggies: deband, SMAA, RCAS |
+| `colorblind-protanopia`, `-deuteranopia`, `-tritanopia` | Colors that are easier to tell apart |
+| `autohdr` | HDR for SDR games on an HDR screen |
+| `performance` | More frames on a slower GPU: the game renders at 67% and FSR 1 upscales it |
+| `retro-crt` | The look of a CRT for retro and pixel art games, with CRT-Royale |
+
+An exported file has the preset's options and the ones of the settings outside of the presets that its effects use (the effects, their shader files and settings), and leaves out what belongs to you and your computer: keys and buttons, folders, the screen's brightness and profile, the frame rate limit. The shader collections it needs are listed in it (`# needs: SweetFX`), so that `vkpost presets import` can say which are missing, or download them with `--install-shaders`. Importing adds the options as a `[name]` section of your config (`~/.config/vkPost/vkPost.conf`, made from the system's if you have none), replacing a preset of that name. The presets that come with vkPost are in `/usr/share/vkPost/presets` (or `~/.local/share/vkPost/presets` with `install.sh`); each runs in vkPost's tests.
+
 ### Settings Menu
 
 `menuKey` (`End` by default) opens a menu of the settings of the effects in use: the built-in effects' options, the uniforms of ReShade shaders with their names, ranges and steps from the shader (`ui_label`, `ui_min`, `ui_max`, `ui_step`, `ui_items`, `ui_tooltip`), and the parameters of [RetroArch presets](#retroarch-shaders). Under "vkPost" at the end are settings for every game, like the [frame rate limit](#frame-rate-limit), the [depth buffer](#depth-buffer), [upscaling](#upscaling) and the [frames shown in between](#frame-generation). Below them is the effect chain, where effects are added, moved and removed.
@@ -356,18 +385,20 @@ vignette = /opt/reshade/shaders/Vignette.fx
 * **Backspace** sets it back to its default, **Enter** saves all changed settings into the config file.
 * The effect chain at the end lists the effects in their order (`1. smaa`, `2. cas`, ...). **Left/Right** on one moves it up or down the chain, **Backspace** removes it. On **`+ add`**, **Left/Right** pick from the built-in effects and the ReShade shaders vkPost finds (`reshadeIncludePath`, the folders of [`vkpost shaders`](#reshade-fx-shaders)), with **Shift** ten at a time, and **Enter** adds it at the end. The chain is built again at once; Enter on a setting saves the new `effects` line with the rest (and `Vibrance = Vibrance.fx` for a shader that needs it).
 * `menuKey` closes the menu. Changes that weren't saved stay until the game ends or the config is reloaded with other values, marked `*` in the menu.
+* **The mouse**: a click on a row selects it, a click on the selected row changes it like Right (the next value, an effect one down, adds the effect on `+ add`), a right click like Left, and the wheel moves the selection. A click on the line with the save key saves. It works on X11 and XWayland (with XInput 2 for the wheel and clicks shorter than a frame, which every desktop has) and in native Wayland windows (where positions assume that the game doesn't scale its window).
+* **The language** of the menu and the messages follows the system's (`LANG`), or `language = de` (English `en`, Spanish `es`, Portuguese `pt`, French `fr`, German `de`, Italian `it`). Setting names stay the config's, so that what the menu shows is what goes into the file, and the log keeps errors in English.
 
 Saving keeps the rest of the file as it is: comments, the order, other options. An option that is already there gets its new value, one that is only there commented out (`#lutDither = on`) is uncommented, and others are added at the end. With a preset active they go into the preset's section. A per-game config is written if the game has one. A config that can't be written, like the system-wide `/etc/vkPost.conf` of a package, is copied to `~/.config/vkPost/vkPost.conf` with the changes.
 
 A RetroArch preset's parameters are saved as `<effect>.<PARAMETER>`, e.g. `crt.CRT_GAMMA = 2.4`. A ReShade shader's settings are saved as `<effect>.<uniform>`, e.g. `Vibrance.Vibrance = 0.3` for `effects = Vibrance`. That's for this shader only, and it wins over a ReShade preset's value and over `Vibrance = ...` without the effect's name (vkBasalt's way, which still works and sets every shader's uniform of that name).
 
-The game gets the keys too, since a Vulkan layer can't take them away from it: the arrow keys may move you in the game while the menu is open. Pausing the game helps. On Wayland the keys work while the game's window has focus.
+The game gets the keys and clicks too, since a Vulkan layer can't take them away from it: the arrow keys may move you in the game while the menu is open. Pausing the game helps. On Wayland the keys work while the game's window has focus.
 
 ### Before/After View, Screenshots And Messages
 
 * **`splitKey`** shows the frame without effects left of a line and with effects right of it, labeled "original" and "vkPost". `splitPosition` moves the line (0.0 to 1.0) and `splitViewOnLaunch = on` starts with it.
 * **`toggleMode = hold`** makes the toggle key switch the effects only while it is held, for a quick look at the original.
-* **`screenshotKey`** saves the frame with the effects as a PNG in `screenshotDir` (default: your pictures folder + `/vkPost`, e.g. `~/Pictures/vkPost/Cyberpunk2077_2026-12-24_18-30-05-123.png`). With `screenshotOriginal = on` the frame without effects is saved next to it (`..._original.png`), for comparisons. On-screen messages are never in screenshots. The PNG is written on a separate thread. Frames of HDR games (HDR10 and scRGB) are saved twice: as an HDR PNG (`..._hdr.png`, 16-bit PQ in BT.2020 with the `cICP` and `cLLi` chunks, which HDR viewers, Chrome and image editors read as HDR) and as an SDR PNG for everything else, with highlights rolled off instead of clipped. `screenshotHdr = off` saves only the SDR one. With [Auto HDR](#auto-hdr) the screenshot is the SDR picture with the effects, before the conversion to HDR. `screenshotAtFrame = 300:600` takes screenshots at those frames, e.g. to compare presets in a script.
+* **`screenshotKey`** saves the frame with the effects as a PNG in `screenshotDir` (default: your pictures folder + `/vkPost`, e.g. `~/Pictures/vkPost/Cyberpunk2077_2026-12-24_18-30-05-123.png`). With `screenshotOriginal = on` the frame without effects is saved next to it (`..._original.png`), for comparisons. On-screen messages are never in screenshots. The PNG is written on a separate thread. Frames of HDR games (HDR10 and scRGB) are saved twice: as an HDR AVIF (`..._hdr.avif`, 12-bit PQ in BT.2020 with its content light level, which HDR viewers, browsers and image editors show as HDR, a fraction of the size of an HDR PNG) and as an SDR PNG for everything else, with highlights rolled off instead of clipped. The AVIF needs libavif 1.x with an AV1 encoder installed; without it, and in games that run in Steam's Linux runtime container (most Proton games) when the container has no libavif, the HDR file is an HDR PNG (`..._hdr.png`, 16-bit PQ with the `cICP` and `cLLi` chunks). `screenshotHdrFormat = png` always saves the PNG, `screenshotHdr = off` only the SDR one. `screenshotClipboard = on` also puts the screenshot (the PNG with the effects) into the clipboard, on X11 (also XWayland) and Wayland, ready to paste into a chat; it stays there while the game runs, or as long as a clipboard manager keeps it. With [Auto HDR](#auto-hdr) the screenshot is the SDR picture with the effects, before the conversion to HDR. `screenshotAtFrame = 300:600` takes screenshots at those frames, e.g. to compare presets in a script.
 * **On-screen messages**, in vkPost's red and white like the logo, show what happens: effects on/off, the preset and its effects, reloads, screenshots, and effects that failed to load (also at startup, the most common reason for "vkPost does nothing"). `osd = off` turns them off, `osdDuration`, `osdPosition` (`top-left`, `top-right`, `bottom-left`, `bottom-right`) and `osdScale` change them, `osdOnLaunch = on` shows the effects when the game starts.
 * **GPU times**: `showTimings = on` shows how long each effect takes on the GPU, averaged over half a second, below the messages; `timingsKey` shows and hides them in game. Vulkan games measure them with timestamp queries and OpenGL games with timer queries, read a few frames later so that the game never waits for them.
 
@@ -568,7 +599,30 @@ hdrPeakBrightness = 600   # an HDR600 monitor
 hdrBlackLevel = 0.3       # the game's blacks are gray
 ```
 
-It works in HDR10 and scRGB games (Vulkan, DXVK and VKD3D-Proton), and passes SDR games on as they are. For SDR games on an HDR screen, see [Auto HDR](#auto-hdr).
+It works in HDR10 and scRGB games (Vulkan, DXVK and VKD3D-Proton), and passes SDR games on as they are. For SDR games on an HDR screen, see [Auto HDR](#auto-hdr). Without `hdrPeakBrightness` it uses your screen's from the [HDR calibration](#hdr-calibration).
+
+#### HDR Calibration
+
+Auto HDR and `hdrtonemap` need to know how bright your screen gets, which is hard to guess. The settings menu shows test patterns for it, like Windows' HDR calibration app, in any game with an HDR picture (an HDR game, or `autohdr` in the effects):
+
+1. Turn off the screen's own dynamic tone mapping first (on many TVs: HGIG on), or the pattern never disappears.
+2. In the menu under "vkPost", set **`hdrCalibration`** to **`peak`**: the game is replaced by a square on black, with nine smaller squares in it at the brightest HDR signal. Raise **`hdrScreenPeak`** until the small squares disappear into the square around them: that is the brightest your screen shows.
+3. Set `hdrCalibration` to **`paperwhite`**: a white page with gray bars, as an SDR app would show it. Set **`hdrScreenPaperWhite`** to how bright a white page should be, usually as bright as the desktop's white.
+4. **Enter** saves `hdrScreenPeak` and `hdrScreenPaperWhite` into the config. The pattern goes away when the menu closes, and is never saved: a game always starts without it.
+
+`hdrtonemap` uses `hdrScreenPeak` for `hdrPeakBrightness`, Auto HDR for `autoHdrPeakBrightness` (and the HDR metadata it gives the compositor), and `hdrScreenPaperWhite` for `autoHdrPaperWhite`, unless those are set in the config (then the menu says so). The same works from outside the game: `vkpost set hdrCalibration=peak hdrScreenPeak=800`, `vkpost save`. While the pattern is shown, frame generation and the frames in between are paused.
+
+#### Screen Color Profile
+
+A calibrated monitor has an ICC profile, made with DisplayCAL, an X-Rite or Datacolor meter or the monitor's maker, but most Linux desktops don't apply it to games. `screenProfile` does: after all other effects, the game's colors are converted from sRGB into what the profile says your screen shows (its primaries, so that a wide-gamut screen doesn't oversaturate everything, and its tone curve), with the profile's calibration curves (`vcgt`) applied too. A 3D LUT (`.cube`) works as well, e.g. one exported from DisplayCAL for a LUT-based profile, which vkPost doesn't read itself (it reads matrix/shaper profiles, what monitors and most calibration software make).
+
+```ini
+screenProfile = ~/.local/share/icc/my-monitor.icc
+screenProfile.HDMI-A-1 = ~/.local/share/icc/tv.icc   # this monitor's own (X11, XWayland)
+#screenProfileCurves = off   # when the desktop already loads the calibration curves into the graphics card
+```
+
+It is for SDR pictures in Vulkan and OpenGL games, and left out with Auto HDR and in HDR games. A window that moves to a monitor with another profile gets it within a few seconds. Some desktops color-manage games themselves once a profile is set in their display settings (KDE Plasma 6 on Wayland does): use one or the other there, not both.
 
 #### Reshade Fx Shaders
 

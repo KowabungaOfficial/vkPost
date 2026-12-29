@@ -63,6 +63,10 @@
 #include "effect_simple.hpp"
 #include "effect_autohdr.hpp"
 #include "effect_params.hpp"
+#include "icc_profile.hpp"
+#if VKPOST_XCB
+#include "x11_client.hpp"
+#endif
 #include "shader_sources.hpp"
 #include "effect_reshade.hpp"
 #include "effect_transfer.hpp"
@@ -95,6 +99,7 @@ namespace vkPost
     std::unordered_map<void*, std::shared_ptr<LogicalDevice>>             deviceMap;
     std::unordered_map<VkSwapchainKHR, std::shared_ptr<LogicalSwapchain>> swapchainMap;
     std::unordered_map<VkSurfaceKHR, wl_display*>                        waylandSurfaces; // for Wayland key input
+    std::unordered_map<VkSurfaceKHR, uint32_t>                           x11Windows;      // the mouse in the menu, the monitor
     std::unordered_set<void*>                                             zinkInstances;   // OpenGL on Vulkan (Mesa's Zink)
     std::unordered_set<void*>                                             d3dInstances;    // DXVK and VKD3D-Proton
 
@@ -231,8 +236,8 @@ namespace vkPost
     {
         if (!pLogicalDevice->hdrMetadata || !pLogicalDevice->vkd.SetHdrMetadataEXT)
             return;
-        const float paperWhite = std::clamp(pConfig->getOption<float>("autoHdrPaperWhite", 200.0f), 80.0f, 500.0f);
-        const float peak       = std::clamp(pConfig->getOption<float>("autoHdrPeakBrightness", 1000.0f), paperWhite, 10000.0f);
+        const float paperWhite = autoHdrPaperWhite(pConfig.get());
+        const float peak       = autoHdrPeak(pConfig.get());
         VkHdrMetadataEXT metadata = {};
         metadata.sType            = VK_STRUCTURE_TYPE_HDR_METADATA_EXT;
         if (kind == 1)
@@ -287,6 +292,22 @@ namespace vkPost
             return std::make_shared<SmaaEffect>(pLogicalDevice, unormFormat, extent, inputImages, outputImages, config);
         if (name == "lut")
             return std::make_shared<LutEffect>(pLogicalDevice, unormFormat, extent, inputImages, outputImages, config);
+        if (name == "screenprofile")
+        {
+            const std::string file = screenProfileFile(config, pLogicalSwapchain->monitor);
+            if (file.empty())
+                throw std::runtime_error("screenprofile needs screenProfile = /path/to/profile.icc (or a .cube) in the config");
+            if (pLogicalSwapchain->autoHdr || colorEncodingOf(pLogicalSwapchain) != 0)
+                throw std::runtime_error("the picture is HDR, a screen profile is for SDR");
+            const LutData lut = loadScreenProfile(config, file);
+            static std::string told;
+            if (told != file + pLogicalSwapchain->monitor)
+            {
+                told = file + pLogicalSwapchain->monitor;
+                Logger::info("screen profile " + file + (pLogicalSwapchain->monitor.empty() ? "" : " for " + pLogicalSwapchain->monitor));
+            }
+            return std::make_shared<LutEffect>(pLogicalDevice, unormFormat, extent, inputImages, outputImages, config, &lut);
+        }
         if (name == "dls")
             return std::make_shared<DlsEffect>(pLogicalDevice, unormFormat, extent, inputImages, outputImages, config);
         if (name == "color")
@@ -621,6 +642,15 @@ namespace vkPost
         const uint32_t imageCount     = pLogicalSwapchain->imageCount;
 
         std::vector<std::string> effectStrings = getConfiguredEffects();
+        // the screen's calibration last, for a picture that stays SDR (not with Auto HDR or in an HDR game)
+        const bool sdrOutput = !pLogicalSwapchain->autoHdr && pLogicalSwapchain->outputColorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+                               && !isFloatFormat(pLogicalSwapchain->outputFormat);
+#if VKPOST_XCB
+        pLogicalSwapchain->monitor        = pLogicalSwapchain->x11Window ? x11::monitorOf(pLogicalSwapchain->x11Window) : "";
+        pLogicalSwapchain->monitorCheckNs = 0;
+#endif
+        if (sdrOutput)
+            effectStrings = withScreenProfile(pConfig.get(), effectStrings, pLogicalSwapchain->monitor);
         // autohdr is the last pass of an HDR swapchain of Auto HDR, and nothing for an SDR one
         bool autoHdrListed = false;
         effectStrings.erase(std::remove_if(effectStrings.begin(),
@@ -1613,6 +1643,8 @@ namespace vkPost
         pLogicalSwapchain->mutableFormat                             = useMutableFormat;
         pLogicalSwapchain->canReadBack                               = canReadBack;
         pLogicalSwapchain->imageCount                                = 0;
+        auto x11Window                                               = x11Windows.find(pCreateInfo->surface);
+        pLogicalSwapchain->x11Window                                 = x11Window != x11Windows.end() ? x11Window->second : 0;
 
         swapchainMap[*pSwapchain] = pLogicalSwapchain;
 
@@ -1977,7 +2009,26 @@ namespace vkPost
             return pLogicalDevice->vkd.QueuePresentKHR(queue, pPresentInfo);
         }
 
+        control.setWindow(logicalSwapchains[0]->x11Window, logicalSwapchains[0]->outputExtent.width, logicalSwapchains[0]->outputExtent.height);
         handleRuntimeControl(pLogicalDevice, queue);
+
+#if VKPOST_XCB
+        // a window that moved to a monitor with another screen profile gets its effects again, looked at every 2 s
+        for (LogicalSwapchain* pLogicalSwapchain : logicalSwapchains)
+        {
+            const uint64_t now = nowNs();
+            if (!pLogicalSwapchain->x11Window || now - pLogicalSwapchain->monitorCheckNs < 2000000000ull)
+                continue;
+            pLogicalSwapchain->monitorCheckNs = now;
+            const std::string monitor         = x11::monitorOf(pLogicalSwapchain->x11Window);
+            if (!monitor.empty() && monitor != pLogicalSwapchain->monitor
+                && screenProfileFile(pConfig.get(), monitor) != screenProfileFile(pConfig.get(), pLogicalSwapchain->monitor))
+            {
+                Logger::info("the window is on " + monitor + " now, with another screen profile");
+                pLogicalSwapchain->rebuildPending = true;
+            }
+        }
+#endif
 
         // the config changed while another device or queue family presented
         for (LogicalSwapchain* pLogicalSwapchain : logicalSwapchains)
@@ -2114,6 +2165,21 @@ namespace vkPost
                 frame.scale    = control.osdScale;
                 frame.split    = control.splitView && effectsActive;
                 frame.splitAt  = control.splitPosition;
+                if (control.hdrCalibration)
+                {
+                    frame.calibration     = control.hdrCalibration;
+                    frame.calibrationNits = control.hdrCalibration == 1 ? control.hdrScreenPeak : control.hdrScreenPaperWhite;
+                    if (!pLogicalSwapchain->overlay->supportsCalibration() && !pLogicalSwapchain->calibrationTold)
+                    {
+                        pLogicalSwapchain->calibrationTold = true;
+                        control.menuMessage("the HDR calibration needs an HDR picture: an HDR game, or autohdr in the effects");
+                        notify("hdrCalibration: needs an HDR game, or autohdr in the effects", true);
+                    }
+                }
+                else
+                {
+                    pLogicalSwapchain->calibrationTold = false;
+                }
                 if (control.screenshotRequested && !screenshotSwapchain)
                 {
                     if (pLogicalSwapchain->overlay->supportsScreenshots())
@@ -2196,7 +2262,7 @@ namespace vkPost
                                         gameFormat ? screenshotSwapchain->format : screenshotSwapchain->outputFormat,
                                         gameFormat ? screenshotSwapchain->swapchainCreateInfo.imageColorSpace : screenshotSwapchain->outputColorSpace,
                                         base,
-                                        control.screenshotHdr);
+                                        control.screenshotOptions(false));
                 if (!original.empty())
                 {
                     std::string originalPath = base.substr(0, base.size() - 4) + "_original.png";
@@ -2206,7 +2272,7 @@ namespace vkPost
                                             screenshotSwapchain->format,
                                             screenshotSwapchain->swapchainCreateInfo.imageColorSpace,
                                             originalPath,
-                                            control.screenshotHdr);
+                                            control.screenshotOptions(true));
                 }
             }
             if (vr != VK_SUCCESS)
@@ -2241,8 +2307,9 @@ namespace vkPost
         PresentationMode extraMode;
         uint32_t         gameIndex  = 0;
         uint64_t         halfFrame  = 0; // frame generation without vsync: the time between its frame and the game's
-        // (frame generation: not on the frame of a screenshot, which is shown without a frame before it)
-        if (logicalSwapchains.size() == 1 && pPresentInfo->swapchainCount == 1 && control.effectsActive()
+        // (frame generation: not on the frame of a screenshot, which is shown without a frame before it; none while the HDR
+        // calibration's pattern is shown)
+        if (logicalSwapchains.size() == 1 && pPresentInfo->swapchainCount == 1 && control.effectsActive() && !control.hdrCalibration
             && logicalSwapchains[0]->presentation.kind != PresentationMode::None && submitQueue == queue
             && !(screenshotSwapchain && logicalSwapchains[0]->presentation.kind == PresentationMode::FrameGeneration))
         {
@@ -2893,6 +2960,49 @@ namespace vkPost
         return result;
     }
 
+    // the X11 window of a surface, for the mouse in the settings menu and the monitor it is on
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateXlibSurfaceKHR(VkInstance                        instance,
+                                                               const VkXlibSurfaceCreateInfoKHR* pCreateInfo,
+                                                               const VkAllocationCallbacks*      pAllocator,
+                                                               VkSurfaceKHR*                     pSurface)
+    {
+        InstanceDispatch dispatch;
+        {
+            scoped_lock l(globalLock);
+            dispatch = instanceDispatchMap[GetKey(instance)];
+        }
+        if (!dispatch.CreateXlibSurfaceKHR)
+            return VK_ERROR_EXTENSION_NOT_PRESENT;
+        VkResult result = dispatch.CreateXlibSurfaceKHR(instance, pCreateInfo, pAllocator, pSurface);
+        if (result == VK_SUCCESS)
+        {
+            scoped_lock l(globalLock);
+            x11Windows[*pSurface] = uint32_t(pCreateInfo->window);
+        }
+        return result;
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateXcbSurfaceKHR(VkInstance                       instance,
+                                                              const VkXcbSurfaceCreateInfoKHR* pCreateInfo,
+                                                              const VkAllocationCallbacks*     pAllocator,
+                                                              VkSurfaceKHR*                    pSurface)
+    {
+        InstanceDispatch dispatch;
+        {
+            scoped_lock l(globalLock);
+            dispatch = instanceDispatchMap[GetKey(instance)];
+        }
+        if (!dispatch.CreateXcbSurfaceKHR)
+            return VK_ERROR_EXTENSION_NOT_PRESENT;
+        VkResult result = dispatch.CreateXcbSurfaceKHR(instance, pCreateInfo, pAllocator, pSurface);
+        if (result == VK_SUCCESS)
+        {
+            scoped_lock l(globalLock);
+            x11Windows[*pSurface] = pCreateInfo->window;
+        }
+        return result;
+    }
+
     VKAPI_ATTR void VKAPI_CALL vkPost_DestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface, const VkAllocationCallbacks* pAllocator)
     {
         InstanceDispatch dispatch;
@@ -2900,6 +3010,7 @@ namespace vkPost
         {
             scoped_lock l(globalLock);
             dispatch = instanceDispatchMap[GetKey(instance)];
+            x11Windows.erase(surface);
             auto it  = waylandSurfaces.find(surface);
             if (it != waylandSurfaces.end())
             {
@@ -3052,6 +3163,8 @@ extern "C"
 
 #define INTERCEPT_EFFECT_CALLS \
     GETPROCADDR(CreateWaylandSurfaceKHR); \
+    GETPROCADDR(CreateXlibSurfaceKHR); \
+    GETPROCADDR(CreateXcbSurfaceKHR); \
     GETPROCADDR(DestroySurfaceKHR); \
     GETPROCADDR(CreateSwapchainKHR); \
     GETPROCADDR(GetPhysicalDeviceSurfaceCapabilitiesKHR); \
