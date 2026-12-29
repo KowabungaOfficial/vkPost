@@ -10,6 +10,7 @@
 - The `vkpost` launcher ran a mistyped option or command as a game and ended with a confusing error of the shell: it says now that it doesn't know it (`vkpost: unknown option --versoin`). `vkpost --help` writes to the standard output and ends with 0
 - `install.sh` and the install commands failed for the half hour after a release was published, while its files were still being built: they take the newest release that has its files
 - The website's comparisons of sharpening, debanding and upscaling hardly showed a difference: a new scene with the same fine detail on both sides of the divider, sharpening with `casSharpness = 2.0` and `casAntiHalo = 0.5`, and debanding with a threshold above the size of the picture's bands
+- The logo's white outlines were 3 pixels wide at every size (`non-scaling-stroke`), covering most of it as an icon and hardly there when large: they scale with it now
 - The Gentoo commands on the website left out the keyword and the USE flags; the overlay goes to `/var/db/repos/vkpost` now, Portage's own place for them, instead of the home folder
 
 ### Tests
