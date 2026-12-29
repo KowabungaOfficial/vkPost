@@ -1,0 +1,75 @@
+# The website (site/): put together with the README's logo and screenshots and published on GitHub Pages.
+# The before/after pictures in site/images are made with vkPost by site/tools/make-images.sh and kept in the repository.
+name: Website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "misc/**"
+      - ".github/workflows/pages.yml"
+  pull_request:
+    paths:
+      - "site/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Put the website together
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that every picture and file the page uses is there
+        run: |
+          missing=0
+          for id in $(grep -o 'id: "[a-z]*"' site/compare.js | cut -d'"' -f2); do
+            for side in before after; do
+              [ -f "site/images/$id-$side.webp" ] || { echo "missing site/images/$id-$side.webp"; missing=1; }
+            done
+          done
+          for file in $(grep -o '\(src\|href\)="[^"#:]*"' site/index.html | cut -d'"' -f2 | grep -v '^\./\?$'); do
+            case "$file" in
+              assets/vkPostLogo.svg) [ -f misc/vkPostLogo.svg ] ;;
+              assets/screenshots/*) [ -f "misc/screenshots/${file#assets/screenshots/}" ] ;;
+              *) [ -f "site/$file" ] ;;
+            esac || { echo "missing $file"; missing=1; }
+          done
+          exit $missing
+
+      - name: Put the site together
+        run: |
+          mkdir -p _site/assets
+          cp -r site/index.html site/style.css site/compare.js site/fonts site/images _site/
+          cp misc/vkPostLogo.svg _site/assets/
+          cp -r misc/screenshots _site/assets/
+          touch _site/.nojekyll
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    name: Publish on GitHub Pages
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v6
+      - id: deployment
+        uses: actions/deploy-pages@v5

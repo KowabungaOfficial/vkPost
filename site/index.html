@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vkPost: post-processing for Vulkan and OpenGL games on Linux</title>
+<meta name="description" content="vkPost sharpens, smooths and recolors Vulkan, DirectX (DXVK, VKD3D-Proton) and OpenGL games on Linux, runs ReShade and RetroArch shaders, and adds Auto HDR, upscaling and frame generation, with a menu in the game.">
+<meta property="og:title" content="vkPost">
+<meta property="og:description" content="Post-processing for Vulkan and OpenGL games on Linux: sharpening, anti-aliasing, Auto HDR, ReShade and RetroArch shaders, upscaling and frame generation.">
+<meta property="og:image" content="images/sharpen-after.webp">
+<link rel="icon" href="assets/vkPostLogo.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/Anton-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top">
+  <a class="brand" href="./" aria-label="vkPost home">
+    <img src="assets/vkPostLogo.svg" alt="" width="36" height="36">
+    <span>vkPost</span>
+  </a>
+  <nav aria-label="Sections">
+    <a href="#effects">Effects</a>
+    <a href="#features">Features</a>
+    <a href="#install">Install</a>
+    <a href="https://github.com/KowabungaOfficial/vkPost#readme">Docs</a>
+    <a class="github" href="https://github.com/KowabungaOfficial/vkPost">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="hero" id="effects" aria-labelledby="hero-title">
+    <div class="hero-text">
+      <h1 id="hero-title">Your games, the way you want them to look.</h1>
+      <p class="lede">vkPost is a post-processing layer for Linux. It sharpens, smooths and recolors Vulkan games, DirectX games under Proton and OpenGL games, and runs ReShade and RetroArch shaders, with a menu in the game to change it all while you play.</p>
+    </div>
+
+    <figure class="viewer" aria-labelledby="compare-title">
+      <div class="frame" id="frame" style="--pos: 50%">
+        <img class="before" id="before" src="images/sharpen-before.webp" alt="" width="960" height="540" decoding="async" draggable="false">
+        <img class="after" id="after" src="images/sharpen-after.webp" alt="" width="960" height="540" decoding="async" draggable="false">
+        <span class="tag tag-before" id="tag-before">Without</span>
+        <span class="tag tag-after" id="tag-after">With vkPost</span>
+        <span class="handle" aria-hidden="true"></span>
+        <input class="range" id="range" type="range" min="0" max="100" value="50" step="0.5"
+               aria-label="Move the divider between the picture without the effect and with it">
+      </div>
+      <div class="picker" role="group" aria-label="Effect to compare" id="picker"></div>
+      <figcaption class="caption">
+        <div>
+          <h2 id="compare-title">Sharpening</h2>
+          <p id="compare-text"></p>
+        </div>
+        <pre class="config" aria-label="The settings in vkPost.conf"><code id="compare-config"></code></pre>
+      </figcaption>
+    </figure>
+    <p class="note">These pictures are drawn for this page and run through vkPost itself: each pair is vkPost's own screenshot of the frame without the effect and with it (<a href="https://github.com/KowabungaOfficial/vkPost/tree/main/site/tools">how they're made</a>).</p>
+  </section>
+
+  <section class="features" id="features" aria-labelledby="features-title">
+    <h2 id="features-title">What it does</h2>
+    <div class="groups">
+      <div class="group">
+        <h3>The picture</h3>
+        <dl>
+          <dt>Sharpening</dt><dd>Contrast Adaptive Sharpening, Denoised Luma Sharpening, FSR 1's RCAS and NVIDIA Image Scaling's sharpening, for games blurred by their TAA or upscaling.</dd>
+          <dt>Anti-aliasing</dt><dd>FXAA, SMAA with luma, color or depth edges, CMAA 2, and TAA with motion estimation for games that have none.</dd>
+          <dt>Color</dt><dd>Brightness, contrast, gamma, saturation, vibrance, temperature and tint, 3D LUTs (.cube and .png), debanding, film grain and vignette.</dd>
+          <dt>Colorblind filters</dt><dd>Correct or simulate protanopia, deuteranopia, tritanopia and achromatopsia.</dd>
+          <dt>Your screen's profile</dt><dd>An ICC profile or a .cube LUT per monitor, for every game.</dd>
+        </dl>
+      </div>
+      <div class="group">
+        <h3>HDR</h3>
+        <dl>
+          <dt>Auto HDR</dt><dd>SDR games shown in HDR, with highlights that use your screen's brightness.</dd>
+          <dt>HDR tone mapping</dt><dd>HDR games' highlights fitted to what your screen shows, raised blacks made black.</dd>
+          <dt>Calibration</dt><dd>Test patterns in the game for your screen's peak brightness and paper white.</dd>
+          <dt>HDR screenshots</dt><dd>AVIF or PNG in PQ, next to the SDR picture.</dd>
+        </dl>
+      </div>
+      <div class="group">
+        <h3>Shaders</h3>
+        <dl>
+          <dt>ReShade FX</dt><dd>ReShade shaders and presets, compiled with ReShade 6.9.1, with hot reload and the game's depth buffer.</dd>
+          <dt>RetroArch</dt><dd>slang shader presets (CRT, NTSC, handheld screens) through librashader.</dd>
+        </dl>
+      </div>
+      <div class="group">
+        <h3>Frames</h3>
+        <dl>
+          <dt>Upscaling</dt><dd>The game renders smaller and vkPost upscales it: FSR 1, NIS, temporal, sharp bilinear and integer scaling.</dd>
+          <dt>Frame generation</dt><dd>One to three frames between the game's, or adaptive to your refresh rate.</dd>
+          <dt>Sharper motion</dt><dd>Black frame insertion and a CRT beam simulator for high refresh rate screens.</dd>
+          <dt>Pacing</dt><dd>A frame rate limiter and a low latency mode.</dd>
+        </dl>
+      </div>
+      <div class="group">
+        <h3>Control</h3>
+        <dl>
+          <dt>Menu in the game</dt><dd>Add, move and tune effects while you play, with the keyboard, the mouse or a controller, in six languages.</dd>
+          <dt>Before and after</dt><dd>A split view and a toggle key, screenshots to a folder or the clipboard.</dd>
+          <dt>Presets</dt><dd>Switch presets in the game, share them as one file with <code>vkpost presets export</code>, per-game configs.</dd>
+          <dt>From outside the game</dt><dd><code>vkpost set casSharpness=0.8</code> changes a running game; your vkBasalt.conf works as it is.</dd>
+        </dl>
+      </div>
+    </div>
+    <p class="where">Works with native Vulkan games, DirectX games through DXVK and VKD3D-Proton (Steam's Proton, Wine, Lutris, Heroic), OpenGL games, Flatpak Steam and the Steam Deck, on X11 and Wayland.</p>
+  </section>
+
+  <section class="menu" aria-labelledby="menu-title">
+    <div class="menu-text">
+      <h2 id="menu-title">Change it while you play</h2>
+      <p>Press End for the settings menu. It lists the effects in use and their options, ReShade shaders' own settings with their ranges, and RetroArch presets' parameters. Changes show at once; Enter saves them to your config.</p>
+    </div>
+    <div class="shots">
+      <a href="assets/screenshots/menu-built-in-effects.png"><img src="assets/screenshots/menu-built-in-effects.png" alt="The vkPost menu over a game, with the settings of the built-in effects" width="1920" height="1080" loading="lazy"></a>
+      <a href="assets/screenshots/before-after-view.png"><img src="assets/screenshots/before-after-view.png" alt="A game split in the middle: the left half without effects, the right half with them" width="1920" height="1080" loading="lazy"></a>
+    </div>
+  </section>
+
+  <section class="install" id="install" aria-labelledby="install-title">
+    <h2 id="install-title">Install</h2>
+    <ol class="steps">
+      <li>
+        <h3>Get vkPost for your system</h3>
+        <div class="tabs" role="tablist" aria-label="Your system">
+          <button role="tab" id="tab-arch" aria-controls="panel-arch" aria-selected="true">Arch</button>
+          <button role="tab" id="tab-fedora" aria-controls="panel-fedora" aria-selected="false" tabindex="-1">Fedora, openSUSE</button>
+          <button role="tab" id="tab-debian" aria-controls="panel-debian" aria-selected="false" tabindex="-1">Debian, Ubuntu</button>
+          <button role="tab" id="tab-deck" aria-controls="panel-deck" aria-selected="false" tabindex="-1">Steam Deck, other</button>
+          <button role="tab" id="tab-flatpak" aria-controls="panel-flatpak" aria-selected="false" tabindex="-1">Flatpak</button>
+          <button role="tab" id="tab-nix" aria-controls="panel-nix" aria-selected="false" tabindex="-1">NixOS</button>
+          <button role="tab" id="tab-gentoo" aria-controls="panel-gentoo" aria-selected="false" tabindex="-1">Gentoo</button>
+        </div>
+        <div class="panel" role="tabpanel" id="panel-arch" aria-labelledby="tab-arch">
+          <p>From the AUR, the 64-bit and the 32-bit layer:</p>
+          <pre><code>yay -S vkpost lib32-vkpost</code></pre>
+          <p>The config is <code>/etc/vkPost.conf</code>, or your own copy in <code>~/.config/vkPost/vkPost.conf</code>.</p>
+        </div>
+        <div class="panel" role="tabpanel" id="panel-fedora" aria-labelledby="tab-fedora" hidden>
+          <p>Download the 64-bit and 32-bit <code>.rpm</code> from the <a href="https://github.com/KowabungaOfficial/vkPost/releases/latest">latest release</a>, then:</p>
+          <pre><code>sudo dnf install ./vkPost-*-Fedora-openSUSE-*.rpm
+# openSUSE Tumbleweed:
+sudo zypper install --allow-unsigned-rpm ./vkPost-*-Fedora-openSUSE-*.rpm</code></pre>
+        </div>
+        <div class="panel" role="tabpanel" id="panel-debian" aria-labelledby="tab-debian" hidden>
+          <p>Download the 64-bit and 32-bit <code>.deb</code> from the <a href="https://github.com/KowabungaOfficial/vkPost/releases/latest">latest release</a>, then:</p>
+          <pre><code>sudo dpkg --add-architecture i386
+sudo apt update
+sudo apt install ./vkPost-*-Debian-Ubuntu-64bit.deb ./vkPost-*-Debian-Ubuntu-32bit.deb</code></pre>
+        </div>
+        <div class="panel" role="tabpanel" id="panel-deck" aria-labelledby="tab-deck" hidden>
+          <p>Into your home folder, no root needed, kept through SteamOS updates. On the Steam Deck, in Desktop Mode, in Konsole:</p>
+          <pre><code>curl -fsSL https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/install.sh | bash</code></pre>
+          <p>The installer shows the launcher's full path, like <code>/home/deck/.local/bin/vkpost</code>.</p>
+        </div>
+        <div class="panel" role="tabpanel" id="panel-flatpak" aria-labelledby="tab-flatpak" hidden>
+          <p>For Flatpak Steam and other Flatpak apps: download <code>vkPost-&lt;version&gt;-Flatpak.flatpak</code> from the <a href="https://github.com/KowabungaOfficial/vkPost/releases/latest">latest release</a>, then:</p>
+          <pre><code>flatpak install --user vkPost-*-Flatpak.flatpak</code></pre>
+          <p>In Flatpak apps it's turned on with <code>ENABLE_VKPOST=1 %command%</code>.</p>
+        </div>
+        <div class="panel" role="tabpanel" id="panel-nix" aria-labelledby="tab-nix" hidden>
+          <p>The repository is a Nix flake, with the 64 and the 32-bit layer in one package. To try it:</p>
+          <pre><code>nix shell github:KowabungaOfficial/vkPost</code></pre>
+          <p>On NixOS, add it to <code>environment.systemPackages</code> and <code>programs.steam.extraPackages</code>, as the <a href="https://github.com/KowabungaOfficial/vkPost#nixos-and-nix">guide</a> shows.</p>
+        </div>
+        <div class="panel" role="tabpanel" id="panel-gentoo" aria-labelledby="tab-gentoo" hidden>
+          <p>An overlay in the repository has the ebuild, for 64 and 32-bit games:</p>
+          <pre><code>git clone https://github.com/KowabungaOfficial/vkPost.git ~/vkPost
+sudo mkdir -p /etc/portage/repos.conf
+printf '[vkpost]\nlocation = %s/vkPost/packaging/gentoo\n' "$HOME" | sudo tee /etc/portage/repos.conf/vkpost.conf
+sudo emerge --ask media-libs/vkpost</code></pre>
+          <p>The keywords and USE flags are in the <a href="https://github.com/KowabungaOfficial/vkPost#gentoo">guide</a>.</p>
+        </div>
+      </li>
+      <li>
+        <h3>Turn it on for a game</h3>
+        <p>In Steam, right click the game, Properties, Launch Options:</p>
+        <pre><code>vkpost %command%</code></pre>
+        <p>Anywhere else, start the game with <code>vkpost yourgame</code>. Lutris, Heroic and the rest are in the <a href="https://github.com/KowabungaOfficial/vkPost#-how-to-enable">guide</a>.</p>
+      </li>
+    </ol>
+  </section>
+</main>
+
+<footer class="bottom">
+  <div>
+  <p>vkPost is free software under the zlib license, based on vkBasalt. <a href="https://github.com/KowabungaOfficial/vkPost">Source</a>, <a href="https://github.com/KowabungaOfficial/vkPost/releases">releases</a>, <a href="https://github.com/KowabungaOfficial/vkPost/blob/main/CHANGELOG.md">changelog</a>, <a href="https://github.com/KowabungaOfficial/vkPost/issues">issues</a>.</p>
+  <p class="small">The page's fonts are Anton and Fira Sans (SIL Open Font License).</p>
+  </div>
+</footer>
+
+<script src="compare.js"></script>
+</body>
+</html>

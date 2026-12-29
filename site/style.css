@@ -1,0 +1,541 @@
+/* vkPost's site: the README's red and white on a dark page, Anton for headings, Fira Sans for text */
+
+@font-face {
+    font-family: "Anton";
+    src: url("fonts/Anton-Regular.woff2") format("woff2");
+    font-display: swap;
+}
+@font-face {
+    font-family: "Fira Sans";
+    src: url("fonts/FiraSans-Regular.woff2") format("woff2");
+    font-weight: 400;
+    font-display: swap;
+}
+@font-face {
+    font-family: "Fira Sans";
+    src: url("fonts/FiraSans-Italic.woff2") format("woff2");
+    font-weight: 400;
+    font-style: italic;
+    font-display: swap;
+}
+@font-face {
+    font-family: "Fira Sans";
+    src: url("fonts/FiraSans-SemiBold.woff2") format("woff2");
+    font-weight: 600;
+    font-display: swap;
+}
+
+:root {
+    --ink: #151317;
+    --panel: #1f1c22;
+    --line: #37313a;
+    --text: #eeeae6;
+    --muted: #aba4ae;
+    --red: #a41e22;
+    --red-text: #f06b6f;
+    /* 60rem of content: the pictures (960 pixels wide) at their own size */
+    --width: 64rem;
+    --gap: clamp(1rem, 3vw, 2rem);
+    color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+}
+
+html {
+    scroll-behavior: smooth;
+}
+
+body {
+    margin: 0;
+    background: var(--ink);
+    color: var(--text);
+    font: 400 1.0625rem/1.6 "Fira Sans", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2 {
+    font-family: "Anton", "Fira Sans", Impact, sans-serif;
+    font-weight: 400;
+    letter-spacing: 0.01em;
+    margin: 0;
+}
+
+h3 {
+    font-weight: 600;
+    font-size: 1.125rem;
+    margin: 0;
+}
+
+p {
+    margin: 0;
+}
+
+a {
+    color: var(--red-text);
+    text-underline-offset: 0.18em;
+}
+
+a:hover {
+    color: var(--text);
+}
+
+code,
+pre {
+    font-family: "DejaVu Sans Mono", "Fira Mono", ui-monospace, monospace;
+    font-size: 0.9em;
+}
+
+:focus-visible {
+    outline: 3px solid var(--red-text);
+    outline-offset: 3px;
+}
+
+.skip {
+    position: absolute;
+    left: -100vw;
+    top: 0.5rem;
+    background: var(--red);
+    color: #fff;
+    padding: 0.5rem 0.9rem;
+}
+
+.skip:focus {
+    left: 0.5rem;
+}
+
+/* ---- the bar at the top */
+
+.top {
+    max-width: var(--width);
+    margin: 0 auto;
+    padding: 1.1rem var(--gap);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+}
+
+.brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    color: var(--text);
+    text-decoration: none;
+    font: 1.6rem/1 "Anton", sans-serif;
+}
+
+.top nav {
+    display: flex;
+    gap: 0.25rem 1.4rem;
+    flex-wrap: wrap;
+}
+
+.top nav a {
+    color: var(--muted);
+    text-decoration: none;
+}
+
+.top nav a:hover {
+    color: var(--text);
+}
+
+.top nav .github {
+    color: #fff;
+    background: var(--red);
+    padding: 0.2rem 0.8rem;
+    border-radius: 2px;
+}
+
+.top nav .github:hover {
+    background: #c0272c;
+}
+
+main > section {
+    max-width: var(--width);
+    margin: 0 auto;
+    padding: clamp(2.5rem, 7vw, 5.5rem) var(--gap) 0;
+}
+
+/* ---- the opening: the comparison */
+
+.hero {
+    padding-top: clamp(1rem, 3vw, 2rem);
+}
+
+.hero-text {
+    display: grid;
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    gap: 1rem 2.5rem;
+    align-items: end;
+}
+
+.hero h1 {
+    font-size: clamp(2.6rem, 6.4vw, 4.4rem);
+    line-height: 1;
+}
+
+.lede {
+    max-width: 38rem;
+    color: var(--muted);
+    font-size: 1.125rem;
+}
+
+.viewer {
+    margin: clamp(1.6rem, 4vw, 2.6rem) 0 0;
+}
+
+.frame {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    background: #000;
+    box-shadow: 0 0 0 1px var(--line);
+    user-select: none;
+    touch-action: pan-y;
+    cursor: ew-resize;
+}
+
+.frame img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
+/* pixel art and the anti-aliasing picture stay in sharp pixels when the page scales them */
+.frame.pixels img {
+    image-rendering: pixelated;
+}
+
+.after {
+    clip-path: inset(0 0 0 var(--pos));
+}
+
+.handle {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: var(--pos);
+    width: 3px;
+    margin-left: -1.5px;
+    background: #fff;
+    pointer-events: none;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+}
+
+/* the knob: the README's red with two arrows */
+.handle::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 2.75rem;
+    height: 2.75rem;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44'%3E%3Ccircle cx='22' cy='22' r='20' fill='%23a41e22' stroke='%23fff' stroke-width='3'/%3E%3Cpath d='M18 15l-7 7 7 7zM26 15l7 7-7 7z' fill='%23fff'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+}
+
+.range {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    /* only for the keyboard and screen readers: the pointer is followed by compare.js */
+    pointer-events: none;
+}
+
+.frame:has(.range:focus-visible) .handle::after {
+    outline: 3px solid var(--red-text);
+    outline-offset: 2px;
+}
+
+.tag {
+    position: absolute;
+    top: 0.7rem;
+    padding: 0.15rem 0.55rem;
+    background: rgba(21, 19, 23, 0.82);
+    font-size: 0.875rem;
+    pointer-events: none;
+}
+
+.tag-before {
+    left: 0.7rem;
+}
+
+.tag-after {
+    right: 0.7rem;
+    background: var(--red);
+    color: #fff;
+}
+
+/* the effects to compare: tabs with the README's red under the one shown */
+.picker {
+    display: flex;
+    gap: 0 0.2rem;
+    border-bottom: 1px solid var(--line);
+    overflow-x: auto;
+    scrollbar-width: thin;
+}
+
+.picker button {
+    font: inherit;
+    color: var(--muted);
+    background: none;
+    border: 0;
+    padding: 0.75rem 0.8rem 0.6rem;
+    border-bottom: 3px solid transparent;
+    margin-bottom: -1px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.picker button:hover {
+    color: var(--text);
+}
+
+.picker button[aria-pressed="true"] {
+    color: var(--text);
+    border-bottom-color: var(--red);
+}
+
+.caption {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 22rem);
+    gap: 1rem 2.5rem;
+    align-items: start;
+    padding-top: 1.3rem;
+}
+
+.caption h2 {
+    font-size: 1.9rem;
+    line-height: 1.1;
+}
+
+.caption p {
+    margin-top: 0.4rem;
+    color: var(--muted);
+    max-width: 36rem;
+}
+
+.config {
+    margin: 0;
+    padding: 0.8rem 1rem;
+    background: var(--panel);
+    border-left: 3px solid var(--red);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.note {
+    margin-top: 1.4rem;
+    font-size: 0.9375rem;
+    color: var(--muted);
+    max-width: 44rem;
+}
+
+/* ---- what it does: the features in groups */
+
+.features h2,
+.install > h2,
+.menu h2 {
+    font-size: clamp(2rem, 4.5vw, 3rem);
+    line-height: 1.05;
+}
+
+.groups {
+    margin-top: 1.8rem;
+    columns: 2 26rem;
+    column-gap: 3.5rem;
+}
+
+.group {
+    break-inside: avoid;
+    padding: 1.1rem 0 1.4rem;
+    border-top: 2px solid var(--red);
+}
+
+.group h3 {
+    font-family: "Anton", sans-serif;
+    font-weight: 400;
+    font-size: 1.45rem;
+    letter-spacing: 0.01em;
+}
+
+dl {
+    margin: 0.7rem 0 0;
+}
+
+dt {
+    font-weight: 600;
+    margin-top: 0.7rem;
+}
+
+dd {
+    margin: 0.1rem 0 0;
+    color: var(--muted);
+}
+
+dd code,
+.panel p code,
+.steps p code,
+.where code {
+    background: var(--panel);
+    padding: 0.05em 0.3em;
+}
+
+.where {
+    margin-top: 1.6rem;
+    padding: 1rem 1.2rem;
+    background: var(--panel);
+    max-width: 52rem;
+}
+
+/* ---- the menu */
+
+.menu {
+    display: grid;
+    grid-template-columns: minmax(0, 20rem) minmax(0, 1fr);
+    gap: 2rem 3rem;
+    align-items: start;
+}
+
+.menu-text p {
+    margin-top: 1rem;
+    color: var(--muted);
+}
+
+.shots {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem;
+}
+
+.shots img {
+    width: 100%;
+    height: auto;
+    display: block;
+    border: 1px solid var(--line);
+}
+
+/* ---- install: two steps */
+
+.steps {
+    list-style: none;
+    counter-reset: step;
+    margin: 1.6rem 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: 2rem 3rem;
+}
+
+.steps > li {
+    counter-increment: step;
+    position: relative;
+    padding-top: 3.4rem;
+}
+
+.steps > li::before {
+    content: counter(step);
+    position: absolute;
+    top: 0;
+    left: 0;
+    font: 2.8rem/1 "Anton", sans-serif;
+    color: var(--red-text);
+}
+
+.steps h3 {
+    margin-bottom: 0.8rem;
+}
+
+.steps p {
+    color: var(--muted);
+    margin: 0.7rem 0;
+}
+
+.tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.tabs button {
+    font: inherit;
+    font-size: 0.9375rem;
+    color: var(--text);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    padding: 0.3rem 0.75rem;
+    cursor: pointer;
+}
+
+.tabs button[aria-selected="true"] {
+    background: var(--red);
+    border-color: var(--red);
+    color: #fff;
+}
+
+.panel {
+    margin-top: 0.6rem;
+}
+
+pre {
+    margin: 0;
+    padding: 0.85rem 1rem;
+    background: #0d0c0f;
+    border: 1px solid var(--line);
+    overflow-x: auto;
+    line-height: 1.5;
+}
+
+pre code {
+    background: none;
+    padding: 0;
+}
+
+/* ---- the end of the page */
+
+.bottom {
+    max-width: var(--width);
+    margin: clamp(3rem, 8vw, 6rem) auto 0;
+    padding: 0 var(--gap) 2.4rem;
+    color: var(--muted);
+}
+
+.bottom > div {
+    padding-top: 1.6rem;
+    border-top: 1px solid var(--line);
+}
+
+.bottom .small {
+    margin-top: 0.4rem;
+    font-size: 0.875rem;
+}
+
+@media (max-width: 52rem) {
+    .hero-text,
+    .caption,
+    .menu,
+    .steps {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .shots {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html {
+        scroll-behavior: auto;
+    }
+}

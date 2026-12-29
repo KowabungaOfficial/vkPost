@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<upstream>
+		<remote-id type="github">KowabungaOfficial/vkPost</remote-id>
+		<bugs-to>https://github.com/KowabungaOfficial/vkPost/issues</bugs-to>
+		<changelog>https://github.com/KowabungaOfficial/vkPost/blob/main/CHANGELOG.md</changelog>
+	</upstream>
+	<use>
+		<flag name="opengl">Build the OpenGL library and the vkpost launcher, for OpenGL games</flag>
+	</use>
+</pkgmetadata>

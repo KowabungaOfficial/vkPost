@@ -1,0 +1,132 @@
+# The packages for other systems that are built from the repository, not in a release: the Nix flake, the Gentoo
+# ebuild, COPR's source rpm (Fedora, openSUSE) and the Launchpad PPA's source package (Ubuntu). Each is built from this
+# commit and installed or checked.
+name: Packaging
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packaging/**"
+      - ".copr/**"
+      - "flake.nix"
+      - "flake.lock"
+      - "**/meson.build"
+      - "meson_options.txt"
+      - "config/**"
+      - "presets/**"
+      - ".github/workflows/packaging.yml"
+  pull_request:
+    paths:
+      - "packaging/**"
+      - ".copr/**"
+      - "flake.nix"
+      - "flake.lock"
+      - "**/meson.build"
+      - "meson_options.txt"
+      - "config/**"
+      - "presets/**"
+      - ".github/workflows/packaging.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packaging-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nix:
+    name: Nix flake (64-bit with the 32-bit layer)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - name: Check the flake
+        run: nix flake check --no-build --all-systems
+      - name: Build vkPost
+        run: |
+          nix build .#vkpost -L
+          ls -lR result/
+          # the manifests have the libraries' full paths, the 64 and 32-bit one
+          for json in result/share/vulkan/implicit_layer.d/vkPost.x86_64.json result/share/vulkan/implicit_layer.d/vkPost.x86.json; do
+            library="$(sed -n 's/.*"library_path": "\(.*\)".*/\1/p' "$json")"
+            echo "$json: $library"
+            test -f "$library"
+          done
+          file -L "$(sed -n 's/.*"library_path": "\(.*\)".*/\1/p' result/share/vulkan/implicit_layer.d/vkPost.x86.json)" | grep -q "ELF 32-bit"
+          test -f result/etc/vkPost.conf
+          test -f result/share/vkPost/presets/sharpen.conf
+          # what vkPost loads at run time is found through the libraries' RUNPATH
+          readelf -d result/lib/vkpost/libvkpost.so | grep -i runpath | grep -q libavif
+      - name: Load the layer (Nix's vulkaninfo and lavapipe)
+        run: |
+          mesa="$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#mesa)"
+          tools="$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#vulkan-tools)"
+          XDG_DATA_DIRS="$PWD/result/share" VK_DRIVER_FILES="$mesa/share/vulkan/icd.d/lvp_icd.x86_64.json" ENABLE_VKPOST=1 \
+            VKPOST_LOG_LEVEL=info "$tools/bin/vulkaninfo" --summary 2>&1 | tee vulkaninfo.txt
+          grep -q "VK_LAYER_VKPOST_post_processing_x86_64" vulkaninfo.txt
+          grep -q "config file: .*/etc/vkPost.conf" vulkaninfo.txt
+
+  gentoo:
+    name: Gentoo ebuild (64 and 32-bit, Wayland)
+    runs-on: ubuntu-26.04
+    container: gentoo/stage3:latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and install with the ebuild
+        run: packaging/gentoo/test-ebuild.sh
+
+  copr:
+    name: COPR source rpm (rebuilt on Fedora)
+    runs-on: ubuntu-26.04
+    container: fedora:44
+    steps:
+      - name: Install dependencies
+        run: dnf -y install git make rpm-build dnf-plugins-core
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: make srpm, as COPR runs it
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          make -f .copr/Makefile srpm outdir=/tmp/srpm
+      - name: Build the packages from the source rpm and install them
+        run: |
+          dnf -y builddep /tmp/srpm/vkpost-*.src.rpm
+          rpmbuild --rebuild --define "_rpmdir /tmp/rpms" /tmp/srpm/vkpost-*.src.rpm
+          ls -lR /tmp/rpms
+          dnf -y install /tmp/rpms/x86_64/vkpost-*.x86_64.rpm
+          rpm -ql vkpost
+          test -f /usr/share/vulkan/implicit_layer.d/vkPost.json
+          test -f /etc/vkPost.conf
+          test -x /usr/bin/vkpost
+
+  ppa:
+    name: PPA source package (built on Ubuntu 24.04)
+    runs-on: ubuntu-26.04
+    container: ubuntu:24.04
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential devscripts \
+            debhelper dpkg-dev meson ninja-build pkgconf glslang-tools libvulkan-dev libx11-dev libwayland-dev \
+            libxkbcommon-dev git ca-certificates
+      - uses: actions/checkout@v7
+      - name: Source package for noble, without signing
+        run: |
+          packaging/ppa/build-source.sh noble --no-sign | tee ppa.log
+          echo "SOURCE=$(sed -n 's/^upload: .* \(\/.*_source.changes\)$/\1/p' ppa.log)" >> "$GITHUB_ENV"
+      - name: Build the .deb from it, as Launchpad does, and install it
+        run: |
+          dir="$(dirname "$SOURCE")"
+          cd "$dir"
+          dpkg-source -x vkpost_*.dsc build
+          cd build
+          dpkg-buildpackage -b -us -uc
+          apt-get install -y ../vkpost_*_amd64.deb
+          dpkg -L vkpost
+          test -f /usr/share/vulkan/implicit_layer.d/vkPost.json
+          test -x /usr/bin/vkpost

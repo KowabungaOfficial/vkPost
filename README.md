@@ -21,7 +21,7 @@ Plus [upscaling with FSR](#upscaling) for any Vulkan game, [frame generation](#f
 
 Plus [ReShade FX shaders](#reshade-fx-shaders), compiled with ReShade 6.9.1, and [RetroArch's slang shaders](#retroarch-shaders).
 
-What changed in each version: [CHANGELOG.md](CHANGELOG.md).
+What changed in each version: [CHANGELOG.md](CHANGELOG.md). The effects side by side, before and after: [the website](https://kowabungaofficial.github.io/vkPost/).
 
 ---------------------------------------------------------
 
@@ -201,8 +201,33 @@ Faugus Launcher can read your whole home folder.
 
 To remove it: `flatpak uninstall --user org.freedesktop.Platform.VulkanLayer.vkPost`.
 
+### NixOS And Nix
+The repository is a Nix flake. Its `vkpost` package has the 64-bit and, on x86_64, the 32-bit layer, the OpenGL library and the launcher. Try it in a shell:
+```sh
+nix shell github:KowabungaOfficial/vkPost
+```
+On NixOS add the flake as an input of your configuration and the package to your system, and to Steam's runtime so that Steam's games see it:
+```nix
+# flake.nix: inputs.vkpost.url = "github:KowabungaOfficial/vkPost";
+environment.systemPackages = [ inputs.vkpost.packages.${pkgs.stdenv.hostPlatform.system}.vkpost ];
+programs.steam.extraPackages = [ inputs.vkpost.packages.${pkgs.stdenv.hostPlatform.system}.vkpost ];
+```
+The default config is in the package (`etc/vkPost.conf`), your own goes into `~/.config/vkPost/vkPost.conf`. For 32-bit OpenGL games point the launcher at the 32-bit library: `VKPOST_GL_LIBRARY=$(nix build --print-out-paths github:KowabungaOfficial/vkPost#vkpost-32bit)/lib/vkpost/libvkpost-gl.so`.
+
+### Gentoo
+`packaging/gentoo` is a small overlay with the ebuild `media-libs/vkpost` (the release and `-9999` from git), for 64 and 32-bit games (`abi_x86_32`) and with the USE flags `wayland` and `opengl` (default on). Add it as a local repository:
+```sh
+git clone https://github.com/KowabungaOfficial/vkPost.git ~/vkPost
+sudo mkdir -p /etc/portage/repos.conf
+printf '[vkpost]\nlocation = %s/vkPost/packaging/gentoo\n' "$HOME" | sudo tee /etc/portage/repos.conf/vkpost.conf
+echo "media-libs/vkpost ~amd64" | sudo tee /etc/portage/package.accept_keywords/vkpost
+echo "media-libs/vkpost abi_x86_32 wayland" | sudo tee /etc/portage/package.use/vkpost
+sudo emerge --ask media-libs/vkpost
+```
+The default config is `/etc/vkPost.conf`. `git pull` in `~/vkPost` brings new versions of the ebuild.
+
 ### Other Distros
-Use the [installer](#-steam-deck-and-other-distros) or build it [from source](#-building-from-source-and-debugging). Packagers for other distributions are very welcome.
+Use the [installer](#-steam-deck-and-other-distros) or build it [from source](#-building-from-source-and-debugging). Packagers for other distributions are very welcome: [packaging/README.md](packaging/README.md) has what the repository already has for them.
 
 ### Checking Downloads
 Every release (from 0.9.0 on) has a `SHA256SUMS` file, and every file of a release has a signed record from GitHub that it was built by this repository's release workflow from the release's commit. To check a download, put it in a folder with `SHA256SUMS` and run:

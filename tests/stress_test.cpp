@@ -13,6 +13,8 @@
 //   images      vkGetSwapchainImagesKHR with too small arrays (VK_INCOMPLETE) and repeated calls
 //   devices     create and destroy devices and swapchains in a loop
 //   formats     a swapchain in every format the surface supports, 4 frames each
+//   image       present a picture: image FILE.ppm [frames], the binary PPM (P6) scaled to the swapchain's size (point
+//               sampled, like a game that renders at that size), for screenshots of the effects (the demo pictures)
 
 #include <vulkan/vulkan.h>
 
@@ -176,6 +178,73 @@ namespace
         VkExtent2D                   requested  = {};
         int                          formatUsed = 0;
         int                          recreated  = 0; // after VK_SUBOPTIMAL_KHR
+        // the image scenario: the picture (RGB) and the buffer of it in the swapchain's size and format
+        const std::vector<uint8_t>* picture       = nullptr;
+        uint32_t                    pictureWidth  = 0;
+        uint32_t                    pictureHeight = 0;
+        VkBuffer                    staging       = VK_NULL_HANDLE;
+        VkDeviceMemory              stagingMemory = VK_NULL_HANDLE;
+        VkExtent2D                  stagingExtent = {};
+        VkFormat                    format        = VK_FORMAT_UNDEFINED;
+
+        // the picture into the staging buffer, at the swapchain's size and in its format
+        void fillStaging()
+        {
+            VkDevice device = pDevice->device;
+            if (staging != VK_NULL_HANDLE && stagingExtent.width == extent.width && stagingExtent.height == extent.height)
+                return;
+            vkQueueWaitIdle(pDevice->queue);
+            destroyStaging();
+            const VkDeviceSize size = VkDeviceSize(extent.width) * extent.height * 4;
+            VkBufferCreateInfo info = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+            info.size               = size;
+            info.usage              = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            CHECK(vkCreateBuffer(device, &info, nullptr, &staging));
+            VkMemoryRequirements needs;
+            vkGetBufferMemoryRequirements(device, staging, &needs);
+            VkPhysicalDeviceMemoryProperties properties;
+            vkGetPhysicalDeviceMemoryProperties(pDevice->physicalDevice, &properties);
+            uint32_t type = 0;
+            for (; type < properties.memoryTypeCount; type++)
+                if ((needs.memoryTypeBits & (1u << type))
+                    && (properties.memoryTypes[type].propertyFlags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+                           == (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+                    break;
+            VkMemoryAllocateInfo allocate = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            allocate.allocationSize       = needs.size;
+            allocate.memoryTypeIndex      = type;
+            CHECK(vkAllocateMemory(device, &allocate, nullptr, &stagingMemory));
+            CHECK(vkBindBufferMemory(device, staging, stagingMemory, 0));
+            uint8_t* out = nullptr;
+            CHECK(vkMapMemory(device, stagingMemory, 0, size, 0, reinterpret_cast<void**>(&out)));
+            const bool bgra = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
+            for (uint32_t y = 0; y < extent.height; y++)
+            {
+                const uint32_t sy = std::min(pictureHeight - 1, uint32_t((y + 0.5) * pictureHeight / extent.height));
+                for (uint32_t x = 0; x < extent.width; x++)
+                {
+                    const uint32_t sx = std::min(pictureWidth - 1, uint32_t((x + 0.5) * pictureWidth / extent.width));
+                    const uint8_t* in = &(*picture)[(size_t(sy) * pictureWidth + sx) * 3];
+                    uint8_t*       px = &out[(size_t(y) * extent.width + x) * 4];
+                    px[0]             = bgra ? in[2] : in[0];
+                    px[1]             = in[1];
+                    px[2]             = bgra ? in[0] : in[2];
+                    px[3]             = 255;
+                }
+            }
+            vkUnmapMemory(device, stagingMemory);
+            stagingExtent = extent;
+        }
+
+        void destroyStaging()
+        {
+            if (staging != VK_NULL_HANDLE)
+                vkDestroyBuffer(pDevice->device, staging, nullptr);
+            if (stagingMemory != VK_NULL_HANDLE)
+                vkFreeMemory(pDevice->device, stagingMemory, nullptr);
+            staging       = VK_NULL_HANDLE;
+            stagingMemory = VK_NULL_HANDLE;
+        }
 
         void create(Device* device, VkSurfaceKHR surf, VkExtent2D size, bool recreate, int formatIndex = 0)
         {
@@ -209,6 +278,7 @@ namespace
                 info.minImageCount = std::min(info.minImageCount, caps.maxImageCount);
             formatIndex          = std::min<int>(formatIndex, int(formatCount) - 1);
             info.imageFormat     = formats[formatIndex].format;
+            format               = info.imageFormat;
             info.imageColorSpace = formats[formatIndex].colorSpace;
             std::fprintf(stderr,
                          "swapchain %ux%u format %d color space %d\n",
@@ -288,6 +358,7 @@ namespace
         {
             vkQueueWaitIdle(pDevice->queue);
             destroyFrameResources();
+            destroyStaging();
             if (destroySwapchain)
             {
                 vkDestroySwapchainKHR(pDevice->device, swapchain, nullptr);
@@ -324,9 +395,20 @@ namespace
             barrier.subresourceRange        = range;
             vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 
-            float             t     = (frame % 60) / 60.0f;
-            VkClearColorValue color = {{t, 0.5f, 1.0f - t, 1.0f}};
-            vkCmdClearColorImage(cb, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &range);
+            if (picture)
+            {
+                fillStaging();
+                VkBufferImageCopy copy = {};
+                copy.imageSubresource  = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                copy.imageExtent       = {extent.width, extent.height, 1};
+                vkCmdCopyBufferToImage(cb, staging, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+            }
+            else
+            {
+                float             t     = (frame % 60) / 60.0f;
+                VkClearColorValue color = {{t, 0.5f, 1.0f - t, 1.0f}};
+                vkCmdClearColorImage(cb, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &range);
+            }
 
             barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
             barrier.dstAccessMask = 0;
@@ -393,6 +475,52 @@ namespace
         d.create(c.physical, false);
         VkSurfaceKHR surface = createSurface(c.instance);
         s.create(&d, surface, size, false);
+        for (int i = 0; i < count; i++)
+            s.present();
+        s.destroy();
+        d.destroy();
+        vkDestroySurfaceKHR(c.instance, surface, nullptr);
+        vkDestroyInstance(c.instance, nullptr);
+        return 0;
+    }
+
+    // a binary PPM (P6, 8 bits): its pixels as RGB, or nothing
+    std::vector<uint8_t> readPpm(const char* path, uint32_t& width, uint32_t& height)
+    {
+        std::ifstream file(path, std::ios::binary);
+        std::string   magic;
+        int           w = 0, h = 0, most = 0;
+        file >> magic >> w >> h >> most;
+        file.get();
+        if (!file || magic != "P6" || w <= 0 || h <= 0 || w > 16384 || h > 16384 || most != 255)
+            return {};
+        std::vector<uint8_t> pixels(size_t(w) * h * 3);
+        file.read(reinterpret_cast<char*>(pixels.data()), std::streamsize(pixels.size()));
+        if (!file)
+            return {};
+        width  = uint32_t(w);
+        height = uint32_t(h);
+        return pixels;
+    }
+
+    int image(const char* path, int count)
+    {
+        uint32_t                   width = 0, height = 0;
+        const std::vector<uint8_t> pixels = readPpm(path, width, height);
+        if (pixels.empty())
+        {
+            std::fprintf(stderr, "can't read %s (a binary PPM, P6 with 255 as the most)\n", path);
+            return 2;
+        }
+        Context   c = init();
+        Device    d;
+        Swapchain s;
+        d.create(c.physical, false);
+        VkSurfaceKHR surface = createSurface(c.instance);
+        s.picture            = &pixels;
+        s.pictureWidth       = width;
+        s.pictureHeight      = height;
+        s.create(&d, surface, {width, height}, false);
         for (int i = 0; i < count; i++)
             s.present();
         s.destroy();
@@ -685,6 +813,8 @@ int main(int argc, char** argv)
         result = threads(argc > 2 ? std::atoi(argv[2]) : 100);
     else if (scenario == "reload")
         result = reload();
+    else if (scenario == "image" && argc > 2)
+        result = image(argv[2], argc > 3 ? std::atoi(argv[3]) : 10);
     else if (scenario == "leak")
         result = leak();
     else if (scenario == "images")
