@@ -385,8 +385,8 @@ void reshadefx::preprocessor::parse()
 	std::string line;
 	uint32_t line_start = 0;
 
-	// Consume all tokens in the input
-	while (!peek(tokenid::end_of_file))
+	// Consume all tokens in the input (vkPost: until macro expansion reached its limit)
+	while (!peek(tokenid::end_of_file) && !_expansion_limit_reached)
 	{
 		consume();
 
@@ -1527,6 +1527,17 @@ void reshadefx::preprocessor::expand_macro(const std::string &name, const macro 
 			input += escape_string(arguments[index]);
 			break;
 		}
+	}
+
+	// vkPost: no more than 100000 expansions and 16 MiB of expanded text in all (the shaders of the big collections need
+	// fewer than 1000 expansions and 50 KB)
+	_expanded_size += input.size();
+	if (_expanded_size > (size_t(16) << 20) || ++_expansion_count > 100000)
+	{
+		if (!_expansion_limit_reached)
+			error(_token.location, "macro '" + name + "' expands too often (more than 100000 macro expansions or 16 MiB of expanded text in all)");
+		_expansion_limit_reached = true;
+		return;
 	}
 
 	push(std::move(input));

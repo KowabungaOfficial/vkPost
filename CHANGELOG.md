@@ -20,6 +20,12 @@
 - COPR's "make srpm" build (`.copr/Makefile`, `packaging/rpm/build-srpm.sh`, versions between releases as `<version>^<date>.git<commit>`) and the source package for a Launchpad PPA (`packaging/ppa/build-source.sh`); `packaging/README.md` has the steps to set them up
 
 ### Fixed
+- ReShade FX shaders whose macros expand to two of the next one ("#define M0 M1 M1" ... 40 lines, 2^40 tokens) made the compiler run forever and use memory without limit, the game hung while loading the effect; now it stops with an error after 100000 macro expansions or 16 MiB of expanded text (the big shader collections need fewer than 1000). Found by fuzzing, in ReShade 6.9.1 and 6.8 too
+- Screen profiles: a broken ICC profile whose curve claimed 4 billion entries made vkPost ask for gigabytes of memory; the file's offsets are checked in 64 bits (they could wrap around in the 32-bit layer); a parametric curve that is no number and calibration formulas far outside 0 to 1 give a LUT of 0 to 1 instead of NaN pixels. Found by fuzzing
+- The Wayland clipboard: an application that stopped reading a pasted screenshot before its end (a pipe closed early) killed the game with SIGPIPE
+- The X11 clipboard: a screenshot copied just after another application took the clipboard takes it back, before vkPost could think it still had it and the copy was lost
+- On-screen messages: a value with `%1` or `%2` in it (a folder's name) was filled in again; text with stray Latin-1 bytes (labels of shaders saved on Windows) is counted as the overlay draws it, one `?` per byte, so the menu's columns stay in line. Found by fuzzing
+- `vkpost presets import`: a name with a new line, a tab or another control character is refused (it broke the config's `[section]` line), names with backslashes are found again when exporting or replacing
 - The AUR package and the Arch packages depend on `libgcc` and `libstdc++`, which replaced Arch's `gcc-libs` (December 2026); the CI workflow can publish a release to the AUR again with a new pkgrel (`aur_pkgrel`), for 1.2.0's package
 
 ### Changed
@@ -32,6 +38,8 @@
 - The OpenGL tests use a screen profile alone, after other effects, and a missing one
 - Effect tests for frame generation's frames at 1/3, 2/3, 1/4 and 3/4 of the way, and for temporal upscaling (a still image kept, noise steadied, moving content followed, HDR10 and scRGB highlights kept); `VKPOST_TEST_VERBOSE=1` prints the numbers of the checks that pass too
 - The stress test program shows a picture from a file (`image FILE.ppm`), for the website's screenshots
+- A fuzzer for the ICC profile reader (`tests/fuzz/fuzz_icc.cpp`, with a seed profile from `tests/fuzz/make_icc_seed.py`) runs in CI; the ReShade FX fuzzer has the expansion bomb in its corpus, the text fuzzer the translations' UTF-8 helpers and arguments; CI keeps the inputs of fuzzer timeouts, leaks and running out of memory, not only of crashes
+- Unit tests for the macro expansion limit, broken ICC profiles, translation arguments with placeholders in them and Latin-1 bytes in menu text; runtime tests give the X11 clipboard to another application and take it back with the next screenshot, and paste a screenshot too big for a pipe's buffer on Wayland with readers that stop after 16 bytes (the game has to keep running)
 - A packaging workflow builds the Nix package and loads its layer with Nix's vulkaninfo, builds and installs vkPost with the ebuild in a Gentoo container for 64 and 32-bit, rebuilds COPR's source rpm on Fedora 44 and installs it, and builds the PPA's source package into a .deb on Ubuntu 24.04 and installs it; the website's workflow checks that every picture and file of the page is there
 - Stress tests for temporal upscaling (resizing, the HDR formats) and for 3x, 4x and adaptive frame generation (frames, resizing, several windows and threads, the overlay, with temporal upscaling and in the HDR formats), and runtime tests with vkcube for temporal upscaling, 4x and adaptive frame generation
 

@@ -554,11 +554,16 @@ namespace vkPost::x11
     // owns the clipboard
     namespace
     {
+        // the thread's connection and window are used under the mutex while running (xcb takes requests from several
+        // threads); the thread sets running to false under it before it lets them go
         struct Clipboard
         {
             std::mutex                            mutex;
             std::shared_ptr<std::vector<uint8_t>> png;
-            bool                                  running = false;
+            bool                                  running   = false;
+            xcb_connection_t*                     c         = nullptr;
+            xcb_window_t                          owner     = 0;
+            xcb_atom_t                            selection = 0;
         };
         Clipboard clipboard;
 
@@ -592,7 +597,16 @@ namespace vkPost::x11
                 if (type == XCB_SELECTION_CLEAR)
                 {
                     std::free(event);
-                    break; // another application has the clipboard now
+                    // another application has the clipboard now, unless a screenshot copied meanwhile took it back
+                    std::lock_guard<std::mutex>      lock(clipboard.mutex);
+                    xcb_get_selection_owner_reply_t* current =
+                        x->get_selection_owner_reply(c, x->get_selection_owner(c, clipboard.selection), nullptr);
+                    const bool ours = current && current->owner == owner;
+                    std::free(current);
+                    if (ours)
+                        continue;
+                    clipboard.running = false;
+                    break;
                 }
                 if (type == XCB_SELECTION_REQUEST)
                 {
@@ -686,7 +700,13 @@ namespace vkPost::x11
         std::lock_guard<std::mutex> lock(clipboard.mutex);
         clipboard.png = data;
         if (clipboard.running)
-            return true; // the thread that owns the clipboard gives the new image from now on
+        {
+            // the thread that owns the clipboard gives the new image from now on; the clipboard is taken again, another
+            // application may have taken it a moment ago (its SelectionClear not handled yet)
+            x->set_selection_owner(clipboard.c, clipboard.owner, clipboard.selection, XCB_CURRENT_TIME);
+            x->flush(clipboard.c);
+            return true;
+        }
         Connection connection;
         if (!connect(x, connection))
         {
@@ -710,7 +730,10 @@ namespace vkPost::x11
             return false;
         }
         x->flush(c);
-        clipboard.running = true;
+        clipboard.running   = true;
+        clipboard.c         = c;
+        clipboard.owner     = owner;
+        clipboard.selection = selection;
         std::thread(serveClipboard, x, connection, owner).detach();
         return true;
     }

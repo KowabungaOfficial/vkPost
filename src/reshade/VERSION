@@ -65,3 +65,8 @@ Local change: effect_preprocessor.cpp, #if arithmetic: + - * and unary minus wra
 counts are taken modulo 32, instead of signed overflow and oversized shifts ("#if 2147483647 * 50902", found by fuzzing).
 effect_expression.cpp, constant folding: shift counts modulo 32 (as in HLSL), and negating INT_MIN (also INT_MIN / -1)
 gives INT_MIN without overflow.
+
+Local change: effect_preprocessor.cpp, no more than 100000 macro expansions and 16 MiB of expanded text per preprocessor:
+macros that expand to two of the next one ("#define M0 M1 M1" / "#define M1 M2 M2" ... 40 lines) made 2^40 tokens, the
+preprocessor never finished and used memory without limit (found by fuzzing; in 6.8 too). At the limit it stops with an
+error; the shaders of the big collections use fewer than 1000 expansions.

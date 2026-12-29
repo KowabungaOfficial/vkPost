@@ -15,26 +15,27 @@ namespace vkPost
 {
     namespace
     {
-        uint32_t be32(const std::vector<uint8_t>& d, size_t at)
+        // the offsets come from the file: checked in 64 bits, also in the 32-bit build where size_t would wrap around
+        uint32_t be32(const std::vector<uint8_t>& d, uint64_t at)
         {
             if (at + 4 > d.size())
                 throw std::runtime_error("the profile is cut off");
             return uint32_t(d[at]) << 24 | uint32_t(d[at + 1]) << 16 | uint32_t(d[at + 2]) << 8 | d[at + 3];
         }
 
-        uint16_t be16(const std::vector<uint8_t>& d, size_t at)
+        uint16_t be16(const std::vector<uint8_t>& d, uint64_t at)
         {
             if (at + 2 > d.size())
                 throw std::runtime_error("the profile is cut off");
             return uint16_t(d[at] << 8 | d[at + 1]);
         }
 
-        double s15Fixed16(const std::vector<uint8_t>& d, size_t at)
+        double s15Fixed16(const std::vector<uint8_t>& d, uint64_t at)
         {
             return double(int32_t(be32(d, at))) / 65536.0;
         }
 
-        std::string signature(const std::vector<uint8_t>& d, size_t at)
+        std::string signature(const std::vector<uint8_t>& d, uint64_t at)
         {
             if (at + 4 > d.size())
                 throw std::runtime_error("the profile is cut off");
@@ -43,8 +44,8 @@ namespace vkPost
 
         struct Tag
         {
-            size_t offset;
-            size_t size;
+            uint64_t offset;
+            uint64_t size;
         };
 
         // samples of a curve, linear interpolation in between
@@ -52,7 +53,7 @@ namespace vkPost
         {
             if (curve.empty())
                 return x;
-            x              = std::clamp(x, 0.0, 1.0) * double(curve.size() - 1);
+            x              = (std::isnan(x) ? 0.0 : std::clamp(x, 0.0, 1.0)) * double(curve.size() - 1);
             const size_t i = std::min(size_t(x), curve.size() - 1);
             const size_t j = std::min(i + 1, curve.size() - 1);
             const double t = x - double(i);
@@ -85,7 +86,11 @@ namespace vkPost
             std::vector<double> curve(curveSamples);
             auto                fill = [&](auto f) {
                 for (size_t i = 0; i < curveSamples; i++)
-                    curve[i] = std::clamp(f(double(i) / double(curveSamples - 1)), 0.0, 1.0);
+                {
+                    // not a number (a parametric curve of a negative number to a fractional power) is 0
+                    const double value = f(double(i) / double(curveSamples - 1));
+                    curve[i]           = std::isnan(value) ? 0.0 : std::clamp(value, 0.0, 1.0);
+                }
             };
             if (type == "curv")
             {
@@ -99,9 +104,12 @@ namespace vkPost
                 }
                 else
                 {
+                    // the table has to fit into the tag (a broken count asked for gigabytes)
+                    if (12 + 2 * uint64_t(count) > tag.size)
+                        throw std::runtime_error(std::string(name) + "'s curve has more entries than fit into it");
                     std::vector<double> table(count);
                     for (uint32_t i = 0; i < count; i++)
-                        table[i] = be16(d, tag.offset + 12 + 2 * size_t(i)) / 65535.0;
+                        table[i] = be16(d, tag.offset + 12 + 2 * uint64_t(i)) / 65535.0;
                     fill([&](double x) { return sample(table, x); });
                 }
             }
@@ -113,7 +121,7 @@ namespace vkPost
                     throw std::runtime_error(std::string(name) + " has a parametric curve of an unknown type");
                 double p[7] = {};
                 for (int i = 0; i < parameters[function]; i++)
-                    p[i] = s15Fixed16(d, tag.offset + 12 + 4 * size_t(i));
+                    p[i] = s15Fixed16(d, tag.offset + 12 + 4 * uint64_t(i));
                 const double g = p[0], a = p[1], b = p[2], c = p[3], dd = p[4];
                 switch (function)
                 {
@@ -146,7 +154,7 @@ namespace vkPost
                 const uint16_t channels = be16(d, tag.offset + 12), count = be16(d, tag.offset + 14), bytes = be16(d, tag.offset + 16);
                 if ((channels != 1 && channels != 3) || count < 2 || (bytes != 1 && bytes != 2))
                     throw std::runtime_error("the vcgt tag has a table vkPost can't read");
-                size_t at = tag.offset + 18;
+                uint64_t at = tag.offset + 18;
                 for (int c = 0; c < channels; c++)
                 {
                     curves[c].resize(count);
@@ -161,9 +169,9 @@ namespace vkPost
             {
                 for (int c = 0; c < 3; c++)
                 {
-                    const double gamma = s15Fixed16(d, tag.offset + 12 + 12 * size_t(c));
-                    const double low   = s15Fixed16(d, tag.offset + 16 + 12 * size_t(c));
-                    const double high  = s15Fixed16(d, tag.offset + 20 + 12 * size_t(c));
+                    const double gamma = s15Fixed16(d, tag.offset + 12 + 12 * uint64_t(c));
+                    const double low   = s15Fixed16(d, tag.offset + 16 + 12 * uint64_t(c));
+                    const double high  = s15Fixed16(d, tag.offset + 20 + 12 * uint64_t(c));
                     curves[c].resize(256);
                     for (int i = 0; i < 256; i++)
                         curves[c][i] = low + (high - low) * std::pow(i / 255.0, gamma);
@@ -184,7 +192,7 @@ namespace vkPost
                 const uint32_t length = be32(d, tag.offset + 8);
                 if (tag.offset + 12 + length > d.size() || length == 0)
                     return "";
-                return std::string(reinterpret_cast<const char*>(&d[tag.offset + 12]), length - 1);
+                return std::string(reinterpret_cast<const char*>(&d[size_t(tag.offset + 12)]), length - 1);
             }
             if (type == "mluc")
             {
@@ -194,7 +202,7 @@ namespace vkPost
                     return "";
                 const uint32_t length = be32(d, tag.offset + 20), offset = be32(d, tag.offset + 24);
                 std::string    text;
-                for (uint32_t i = 0; i + 1 < length && tag.offset + offset + i + 1 < d.size(); i += 2)
+                for (uint64_t i = 0; i + 1 < length && tag.offset + offset + i + 1 < d.size(); i += 2)
                 {
                     const uint16_t c = be16(d, tag.offset + offset + i);
                     text += c >= 0x20 && c < 0x7F ? char(c) : '?';
@@ -262,7 +270,7 @@ namespace vkPost
             throw std::runtime_error("the profile has " + std::to_string(count) + " tags, it is broken");
         for (uint32_t i = 0; i < count; i++)
         {
-            const size_t      at   = 132 + 12 * size_t(i);
+            const uint64_t    at   = 132 + 12 * uint64_t(i);
             const std::string name = signature(d, at);
             const Tag         tag  = {be32(d, at + 4), be32(d, at + 8)};
             if (tag.offset + tag.size > d.size() || tag.size < 8)
@@ -284,7 +292,7 @@ namespace vkPost
             if (signature(d, tag.offset) != "XYZ ")
                 throw std::runtime_error(std::string(columns[c]) + " isn't an XYZ tag");
             for (int r = 0; r < 3; r++)
-                profile.toXyz[r][c] = s15Fixed16(d, tag.offset + 8 + 4 * size_t(r));
+                profile.toXyz[r][c] = s15Fixed16(d, tag.offset + 8 + 4 * uint64_t(r));
             profile.curves[c] = readCurve(d, tags[trcs[c]], trcs[c]);
         }
         if (tags.count("vcgt"))
@@ -335,7 +343,8 @@ namespace vkPost
                         double       value  = inverse(profile.curves[c], linear);
                         if (calibration && !profile.calibration[c].empty())
                             value = sample(profile.calibration[c], value);
-                        lut.rgba.push_back(halfFloat(float(value)));
+                        // what the graphics card's output can be: 0 to 1 (vcgt formulas can go outside or be no number)
+                        lut.rgba.push_back(halfFloat(float(std::isnan(value) ? 0.0 : std::clamp(value, 0.0, 1.0))));
                     }
                     lut.rgba.push_back(halfFloat(1.0f));
                 }

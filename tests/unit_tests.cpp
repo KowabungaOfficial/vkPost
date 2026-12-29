@@ -1007,6 +1007,33 @@ namespace
                    "#if (1 << 40) != 256 || (-8 >> 33) != -4\n#error shift\n#endif\n",
                    &errors);
         CHECK(errors.empty());
+        // macros that expand to two of the next one: 2^40 tokens never finished (found by fuzzing); now an error, at once
+        std::string bomb;
+        for (int i = 0; i < 40; i++)
+            bomb += "#define M" + std::to_string(i) + " M" + std::to_string(i + 1) + " M" + std::to_string(i + 1) + "\n";
+        bomb += "#define M40 x\nfloat f = M0;\n";
+        errors.clear();
+        const auto start = std::chrono::steady_clock::now();
+        preprocess(bomb, &errors);
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        // (a fraction of a second in a release build, seconds with the sanitizers in a debug build)
+        CHECK(errors.find("expands too often") != std::string::npos && seconds < 60.0);
+        // a function-like macro nested 40 times: an error too (the depth of the nesting)
+        errors.clear();
+        std::string nested = "#define F(x) x x\nfloat g = ";
+        for (int i = 0; i < 40; i++)
+            nested += "F(";
+        nested += "1";
+        for (int i = 0; i < 40; i++)
+            nested += ")";
+        preprocess(nested + ";\n", &errors);
+        CHECK(errors.find("preprocessor error") != std::string::npos);
+        // a shader with many macros used many times still works (1000 expansions)
+        std::string many = "#define ONE 1.0\n#define TWO (ONE + ONE)\nstatic const float v[500] = { TWO";
+        for (int i = 1; i < 500; i++)
+            many += ", TWO";
+        errors.clear();
+        CHECK(preprocess(many + " };\n", &errors).find("(1.0 + 1.0)") != std::string::npos && errors.empty());
     }
 
     void testAppConfig()
@@ -2491,6 +2518,14 @@ namespace
         CHECK(language() == "de" && tr("effects on") == "Effekte an");
         CHECK(tr("saved %1 settings to %2", {"3", "/x.conf"}) == "3 Einstellungen in /x.conf gespeichert");
         CHECK(tr("not a known text %1", {"x"}) == "not a known text x");
+        // an argument with %1 or %2 in its own text (a folder's name) stays as it is; a placeholder without an argument too
+        CHECK(tr("saved %1 settings to %2", {"%2", "/100%1/x.conf"}) == "%2 Einstellungen in /100%1/x.conf gespeichert");
+        CHECK(tr("not a known text %1 %2", {"a"}) == "not a known text a %2");
+        // Latin-1 bytes (a shader's labels saved on Windows) count as the overlay draws them, one ? each: the menu's
+        // columns stay in line (found by fuzzing)
+        CHECK(textLength("\xB0" "C") == 2 && textLength("caf\xE9") == 4 && textLength("caf\xC3\xA9") == 4);
+        CHECK(textLength(fitText("\xB0\xB0" "abcdefgh", 6)) == 6 && textLength(fitText("\xB0x", 5)) == 5);
+        CHECK(layoutText("\xB0" "C caf\xE9", 1, 0, false).width == layoutText("?C cafe", 1, 0, false).width);
         const std::string menu = settingsMenuText({}, 0, tr("vkPost settings"), {}, "");
         CHECK(menu.find("vkPost-Einstellungen") != std::string::npos && menu.find("Hoch/Runter") != std::string::npos);
         setLanguage("xx");
@@ -2680,6 +2715,39 @@ namespace
         };
         CHECK(throwsWith(makeIccProfile(srgb, true, 0, false, false), "LUT-based"));
         CHECK(throwsWith(std::vector<uint8_t>(200, 0), "not an ICC profile"));
+        // broken profiles (found by fuzzing): a curve table of 4 billion entries in a tag of a few bytes is an error,
+        // not gigabytes of memory; a parametric curve that is no number (a negative base to a fractional power) and a
+        // calibration formula far outside 0..1 still give a LUT of 0..1
+        {
+            std::vector<uint8_t> huge = makeIccProfile(srgb, false, 2.2, false);
+            // rTRC: the curv's count (after "curv" and 4 reserved bytes) set to 0xFFFFFFFF
+            for (size_t i = 0; i + 12 < huge.size(); i++)
+                if (std::memcmp(&huge[i], "curv", 4) == 0)
+                {
+                    huge[i + 8] = huge[i + 9] = huge[i + 10] = huge[i + 11] = 0xFF;
+                    break;
+                }
+            CHECK(throwsWith(huge, "more entries than fit"));
+            std::vector<uint8_t> odd = makeIccProfile(srgb, true, 0, true);
+            for (size_t i = 0; i + 16 < odd.size(); i++)
+                if (std::memcmp(&odd[i], "para", 4) == 0)
+                {
+                    // b = -2: a x + b is negative for every input, to the power 2.4
+                    odd[i + 20] = 0xFF, odd[i + 21] = 0xFE, odd[i + 22] = 0, odd[i + 23] = 0;
+                }
+            for (size_t i = 0; i + 12 < odd.size(); i++)
+                if (std::memcmp(&odd[i], "vcgt", 4) == 0 && i + 24 < odd.size() && odd[i + 11] == 1)
+                {
+                    // red's maximum: 100
+                    odd[i + 20] = 0, odd[i + 21] = 100, odd[i + 22] = 0, odd[i + 23] = 0;
+                    break;
+                }
+            const LutData oddLut = screenProfileLut(parseIccProfile(odd), true, 5);
+            bool          inRange = oddLut.rgba.size() == 5 * 5 * 5 * 4;
+            for (uint16_t half : oddLut.rgba)
+                inRange = inRange && half <= 0x3C00; // no sign, no NaN, not above 1.0
+            CHECK(inRange);
+        }
 
         // which file: the monitor's own, else screenProfile; added at the end of the effects
         Sandbox sandbox;

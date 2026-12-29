@@ -9,6 +9,7 @@
 #include "logger.hpp"
 #include "pixels.hpp"
 #include "settings.hpp"
+#include "translations.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -129,6 +130,23 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
         // text from outside can't bring markup, and without markup the text is what's left
         const std::string clean = withoutMarkup(text);
         if (hasMarkup(clean) || clean.size() != text.size() || plainText(clean) != clean)
+            std::abort();
+    }
+
+    // the UTF-8 helpers of the translations: lengths in characters, cut or padded, wrapped; the arguments of a text
+    {
+        const std::string text    = in.text(300);
+        const size_t      length  = in.byte() % 80;
+        const size_t      columns = 1 + in.byte() % 60;
+        const std::string fitted  = fitText(text, length);
+        if (textLength(fitted) != length || textLength(text) > text.size())
+            std::abort();
+        for (const std::string& line : wrapText(text, columns))
+            if (textLength(line) > columns && line.find(' ') != std::string::npos)
+                std::abort(); // only a single word longer than the line may be longer
+        const std::string argument = in.text(40);
+        const std::string filled   = tr("saved %1 settings to %2", {argument, text});
+        if (filled.find(argument) == std::string::npos || filled.find(text) == std::string::npos)
             std::abort();
     }
 
