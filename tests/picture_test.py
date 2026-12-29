@@ -179,7 +179,8 @@ class Runner:
             environment.update(ENABLE_VKPOST="1", XDG_DATA_HOME=os.path.join(self.work, "data"), VK_INSTANCE_LAYERS="VK_LAYER_KHRONOS_validation")
             command = [os.path.join(self.build, "tests/vkpost-stress-test"), "image", self.picture, str(frames + 4)]
         else:
-            environment.update(LD_PRELOAD=os.path.join(self.build, "src/libvkpost-gl.so"))
+            # (with a sanitizer build its runtime has to come first)
+            environment.update(LD_PRELOAD=":".join(filter(None, (os.environ.get("SANITIZER_PRELOAD"), os.path.join(self.build, "src/libvkpost-gl.so")))))
             command = [os.path.join(self.build, "tests/vkpost-gl-test-app"), "--frames", str(frames + 4), "--size", "%dx%d" % self.original.shape[1::-1],
                        "--picture", self.picture, "--debug"]
         try:

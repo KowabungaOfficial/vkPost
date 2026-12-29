@@ -923,7 +923,7 @@ FX
     # with a frame rate that can't be reached every effect goes that isn't there for the colors (the picture stays gray);
     # with one that is reached at once they come back
     for variant in "vulkan|vkcube --width 640 --height 480|smaa:color:dls" "vulkan-last|vkcube --width 640 --height 480|color:cas" \
-        "opengl|env LD_PRELOAD=$BUILD_DIR/src/libvkpost-gl.so $BUILD_DIR/tests/vkpost-gl-test-app --size 640x480 --frames 1000000000|smaa:color:dls"; do
+        "opengl|env LD_PRELOAD=${SANITIZER_PRELOAD:+$SANITIZER_PRELOAD:}$BUILD_DIR/src/libvkpost-gl.so $BUILD_DIR/tests/vkpost-gl-test-app --size 640x480 --frames 1000000000|smaa:color:dls"; do
         IFS='|' read -r label command chain <<<"$variant"
         [ "$label" = opengl ] && [ ! -x "$BUILD_DIR/tests/vkpost-gl-test-app" ] && continue
         log="$WORK/performance-$label.log"
