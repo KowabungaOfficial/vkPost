@@ -927,7 +927,7 @@ FX
         CLICK="ButtonPress 1,ButtonRelease 1"
         DOWN="KeyPress Down,KeyRelease Down"
         for variant in "vulkan|vkcube --width 640 --height 480|" "vulkan-off|vkcube --width 640 --height 480|menuBlocksGame = off" \
-            "opengl|env LD_PRELOAD=$BUILD_DIR/src/libvkpost-gl.so $BUILD_DIR/tests/vkpost-gl-test-app --frames 1000000000|fpsLimit = 60"; do
+            "opengl|env LD_PRELOAD=${SANITIZER_PRELOAD:+$SANITIZER_PRELOAD:}$BUILD_DIR/src/libvkpost-gl.so $BUILD_DIR/tests/vkpost-gl-test-app --frames 1000000000|fpsLimit = 60"; do
             IFS='|' read -r label command extra <<<"$variant"
             [ "$label" = opengl ] && [ ! -x "$BUILD_DIR/tests/vkpost-gl-test-app" ] && continue
             log="$WORK/menu-$label.log"

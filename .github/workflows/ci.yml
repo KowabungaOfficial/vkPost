@@ -313,7 +313,8 @@ jobs:
               "$preload" "$cube" >/tmp/sanitizer-bin/$cube
             chmod +x /tmp/sanitizer-bin/$cube
           done
-          PATH="/tmp/sanitizer-bin:$PATH" tests/run-runtime-tests.sh build
+          SANITIZER_PRELOAD="$preload" ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+            PATH="/tmp/sanitizer-bin:$PATH" tests/run-runtime-tests.sh build
           # vkPost's Vulkan calls fail one after the other: nothing freed twice or used after that
           PATH="/tmp/sanitizer-bin:$PATH" FAULTS_ONLY=1 tests/run-crash-tests.sh build 20
 
