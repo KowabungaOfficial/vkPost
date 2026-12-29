@@ -203,7 +203,7 @@ Faugus Launcher can read your whole home folder.
 
 To remove it: `flatpak uninstall --user org.freedesktop.Platform.VulkanLayer.vkPost`.
 
-### NixOS And Nix
+### <img style="width: 30px; height: 30px;" src="misc/NixOSLogo.svg"> NixOS And Nix
 The repository is a Nix flake. Its `vkpost` package has the 64-bit and, on x86_64, the 32-bit layer, the OpenGL library and the launcher. With Nix on any distribution, from the newest code:
 <!-- install-command: nix -->
 ```sh
@@ -219,7 +219,7 @@ programs.steam.extraPackages = [ inputs.vkpost.packages.${pkgs.stdenv.hostPlatfo
 ```
 The default config is in the package (`etc/vkPost.conf`), your own goes into `~/.config/vkPost/vkPost.conf`. For 32-bit OpenGL games point the launcher at the 32-bit library: `VKPOST_GL_LIBRARY=$(nix build --print-out-paths github:KowabungaOfficial/vkPost#vkpost-32bit)/lib/vkpost/libvkpost-gl.so`.
 
-### Gentoo
+### <img style="width: 30px; height: 30px;" src="misc/GentooLogo.svg"> Gentoo
 <!-- install-command: gentoo -->
 ```sh
 sudo git clone --depth 1 https://github.com/KowabungaOfficial/vkPost.git /var/db/repos/vkpost
@@ -234,7 +234,7 @@ That adds `packaging/gentoo`, a small overlay with the ebuild `media-libs/vkpost
 sudo git -C /var/db/repos/vkpost pull && sudo emerge --ask --update media-libs/vkpost
 ```
 
-### Other Distros
+### <img style="width: 30px; height: 30px;" src="misc/LinuxTuxLogo.svg"> Other Distros
 Use the [installer](#-steam-deck-and-other-distros) or build it [from source](#-building-from-source-and-debugging). Packagers for other distributions are very welcome: [packaging/README.md](packaging/README.md) has what the repository already has for them.
 
 ### Checking Downloads
