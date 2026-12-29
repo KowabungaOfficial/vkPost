@@ -1016,7 +1016,8 @@ namespace
         const auto start = std::chrono::steady_clock::now();
         preprocess(bomb, &errors);
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-        CHECK(errors.find("expands too often") != std::string::npos && seconds < 5.0);
+        // (a fraction of a second in a release build, seconds with the sanitizers in a debug build)
+        CHECK(errors.find("expands too often") != std::string::npos && seconds < 60.0);
         // a function-like macro nested 40 times: an error too (the depth of the nesting)
         errors.clear();
         std::string nested = "#define F(x) x x\nfloat g = ";
