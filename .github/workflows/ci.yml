@@ -365,7 +365,23 @@ jobs:
           printf '#if 2147483647 * 50902 + (1 << 40) - (-2147483647 - 1)\n#endif\n' >corpus-fx/if-overflow.fx
           printf 'static const int a = (1 << 40) + (-8 >> 33) + -(-2147483647 - 1) + (-2147483647 - 1) / -1;\n' >corpus-fx/fold-overflow.fx
           printf 'uniform uint u = (uint)-2.0;\nuniform int i = (int)1e10;\n' >corpus-fx/float-to-integer-cast.fx
+          # macros that expand to two of the next one: 2^40 tokens (stopped at 100000 expansions)
+          for i in $(seq 0 39); do printf '#define M%d M%d M%d\n' "$i" "$((i + 1))" "$((i + 1))"; done >corpus-fx/expansion-bomb.fx
+          printf '#define M40 x\nfloat f = M0;\n' >>corpus-fx/expansion-bomb.fx
           ./fuzz_reshade -max_total_time=180 -timeout=10 -rss_limit_mb=2048 -max_len=65536 corpus-fx
+
+      - name: Fuzz the ICC profile reader
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          clang++ -g -O1 -std=c++20 -fsanitize=fuzzer,address,undefined -Isrc -Isrc/stb -Ibuild/src tests/fuzz/fuzz_icc.cpp \
+            src/icc_profile.cpp src/effect_params.cpp src/lut_cube.cpp src/config.cpp src/logger.cpp src/app_info.cpp \
+            stb_image.o -o fuzz_icc
+          mkdir -p corpus-icc
+          find /usr/share/color -name '*.ic[cm]' -size -200k -exec cp {} corpus-icc/ \; 2>/dev/null || true
+          # a small matrix/shaper profile, made by the unit tests' way of writing one
+          python3 tests/fuzz/make_icc_seed.py corpus-icc/seed.icc
+          ./fuzz_icc -max_total_time=120 -timeout=10 -rss_limit_mb=2048 -max_len=65536 corpus-icc
 
       - name: Upload logs
         if: failure()
@@ -376,6 +392,9 @@ jobs:
             /tmp/vkpost-runtime-*/
             /tmp/vkpost-gl-tests-*/
             crash-*
+            timeout-*
+            leak-*
+            oom-*
           if-no-files-found: ignore
 
   build-32bit:

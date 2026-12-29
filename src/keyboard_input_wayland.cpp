@@ -48,6 +48,7 @@
 #endif
 
 #include <algorithm>
+#include <csignal>
 #include <cerrno>
 #include <cstring>
 #include <memory>
@@ -382,6 +383,12 @@ namespace vkPost
             }
             std::thread(
                 [fd](std::shared_ptr<std::vector<uint8_t>> png) {
+                    // an application that closes its end before it read everything mustn't kill the game with SIGPIPE
+                    // (it goes to the writing thread): blocked here, write() fails with EPIPE instead
+                    sigset_t brokenPipe;
+                    sigemptyset(&brokenPipe);
+                    sigaddset(&brokenPipe, SIGPIPE);
+                    pthread_sigmask(SIG_BLOCK, &brokenPipe, nullptr);
                     size_t written = 0;
                     while (written < png->size())
                     {
@@ -393,6 +400,11 @@ namespace vkPost
                         written += size_t(n);
                     }
                     close(fd);
+                    // the SIGPIPE of a failed write is taken out, not left for later
+                    const timespec now = {};
+                    while (sigtimedwait(&brokenPipe, nullptr, &now) == SIGPIPE)
+                    {
+                    }
                 },
                 wayland.png)
                 .detach();

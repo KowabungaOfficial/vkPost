@@ -844,6 +844,21 @@ FX
         if [ -z "$shot" ] || ! cmp -s "$shot" "$WORK/clip.png"; then
             problems+="the clipboard's PNG ($(stat -c %s "$WORK/clip.png" 2>/dev/null) bytes) isn't the screenshot ${shot:-(none)}; "
         fi
+        # another application takes the clipboard (vkPost lets it go), then the next screenshot takes it back
+        echo "some text" | xclip -selection clipboard -i
+        sleep 0.5
+        [ "$(xclip -selection clipboard -o 2>/dev/null)" = "some text" ] || problems+="vkPost kept the clipboard from another application; "
+        count="$(grep -c 'screenshot copied to the clipboard' "$log")"
+        sh "$BUILD_DIR/src/vkpost" screenshot >>"$WORK/mouse-cli.log" 2>&1
+        for _ in $(seq 50); do
+            [ "$(grep -c 'screenshot copied to the clipboard' "$log")" -gt "$count" ] && break
+            sleep 0.1
+        done
+        xclip -selection clipboard -t image/png -o >"$WORK/clip2.png" 2>/dev/null
+        shot="$(ls -t "$WORK"/clip-shots/*.png 2>/dev/null | head -n 1)"
+        if [ -z "$shot" ] || ! cmp -s "$shot" "$WORK/clip2.png"; then
+            problems+="after another application's copy, the clipboard's PNG ($(stat -c %s "$WORK/clip2.png" 2>/dev/null) bytes) isn't the new screenshot ${shot:-(none)}; "
+        fi
         kill "$CUBE_PID" 2>/dev/null
         wait "$CUBE_PID" 2>/dev/null
         unset XDG_CACHE_HOME
@@ -1120,7 +1135,7 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
         problems+="sway did not start; "
     else
         env -u DISPLAY XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" VKPOST_LOG_LEVEL=info \
-            VKPOST_CONFIG="effects=color;colorSaturation=0;screenshotKey=F9;screenshotClipboard=on;screenshotDir=$WORK/wl-shots" timeout 60 "${WL_CUBE[@]}" >"$log" 2>&1 &
+            VKPOST_CONFIG="effects=grain:color;grainIntensity=1;colorSaturation=0;screenshotKey=F9;screenshotClipboard=on;screenshotDir=$WORK/wl-shots" timeout 60 "${WL_CUBE[@]}" >"$log" 2>&1 &
         CUBE_PID=$!
         sleep 4
         s=$(wl_saturation); is_gray_wl() { awk -v s="$1" 'BEGIN { exit !(s < 0.01) }'; }
@@ -1145,6 +1160,9 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
         # a screenshot into the Wayland clipboard (wl_data_device): what wl-paste gets is the PNG of the file (a is in the
         # slot of Escape again: it stays down until vkcube is done, its release when wtype ends would close vkcube)
         if command -v wl-paste >/dev/null; then
+            # the effects on again (the tap turned them off): the screenshot has the grain
+            XDG_RUNTIME_DIR="$WL_RUNTIME" sh "$BUILD_DIR/src/vkpost" on >"$WORK/wl-cli.log" 2>&1
+            sleep 0.5
             XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" wtype -P a -s 200 -P F9 -s 300 -p F9 -s 20000 &
             WTYPE_PID=$!
             for _ in $(seq 150); do
@@ -1156,6 +1174,14 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
             if [ -z "$shot" ] || ! cmp -s "$shot" "$WORK/wl-clip.png"; then
                 problems+="the Wayland clipboard's PNG ($(stat -c %s "$WORK/wl-clip.png" 2>/dev/null) bytes) isn't the screenshot ${shot:-(none)}: $(grep -m1 'clipboard' "$log"), wl-paste: $(tr '\n' ' ' <"$WORK/wl-paste.err"); "
             fi
+            # an application that stops reading early (the pipe closed while vkPost writes) leaves the game running: the
+            # screenshot of film grain is too big for the pipe's buffer, the pastes read 16 bytes
+            [ "$(stat -c %s "$shot" 2>/dev/null || echo 0)" -gt 200000 ] || problems+="the screenshot of grain is small ($(stat -c %s "$shot" 2>/dev/null) bytes; vkpost on: $(tr '\n' ' ' <"$WORK/wl-cli.log")); "
+            for _ in 1 2 3; do
+                XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" timeout 10 wl-paste --type image/png 2>/dev/null | head -c 16 >/dev/null
+            done
+            sleep 0.5
+            kill -0 "$CUBE_PID" 2>/dev/null || problems+="vkcube ended after a paste that stopped reading early; "
             kill "$WTYPE_PID" 2>/dev/null
             wait "$WTYPE_PID" 2>/dev/null
         fi

@@ -247,36 +247,58 @@ namespace vkPost
                     text = it->second[index - 1];
             }
         }
-        for (size_t i = args.size(); i-- > 0;)
+        // %1 to %9 in one pass: an argument's own text (a path with %2 in it) stays as it is
+        std::string result;
+        result.reserve(text.size());
+        for (size_t at = 0; at < text.size(); at++)
         {
-            // from %9 down, so that %1 doesn't take the start of %10
-            const std::string placeholder = "%" + std::to_string(i + 1);
-            for (size_t at = text.find(placeholder); at != std::string::npos; at = text.find(placeholder, at + args[i].size()))
-                text.replace(at, placeholder.size(), args[i]);
+            const char next = at + 1 < text.size() ? text[at + 1] : '\0';
+            if (text[at] == '%' && next >= '1' && next <= '9' && size_t(next - '1') < args.size())
+            {
+                result += args[size_t(next - '1')];
+                at++;
+            }
+            else
+                result += text[at];
         }
-        return text;
+        return result;
     }
+
+    namespace
+    {
+        // the end of the character at at, as the overlay draws characters (layoutText in pixels.cpp): a UTF-8 lead byte
+        // with the continuation bytes that follow it (up to what it announces), else one byte, also a stray continuation
+        // byte (a shader's Latin-1 text), which the overlay shows as ?
+        size_t characterEnd(const std::string& text, size_t at)
+        {
+            const unsigned char lead = static_cast<unsigned char>(text[at]);
+            const size_t        more = lead >= 0xF0 ? 3 : lead >= 0xE0 ? 2 : lead >= 0xC0 ? 1 : 0;
+            size_t              end  = at + 1;
+            for (size_t k = 0; k < more && end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80; k++)
+                end++;
+            return end;
+        }
+    } // namespace
 
     size_t textLength(const std::string& text)
     {
         size_t length = 0;
-        for (unsigned char c : text)
-            length += (c & 0xC0) != 0x80; // continuation bytes aren't characters
+        for (size_t at = 0; at < text.size(); at = characterEnd(text, at))
+            length++;
         return length;
     }
 
     std::string fitText(const std::string& text, size_t length)
     {
-        if (textLength(text) <= length)
-            return text + std::string(length - textLength(text), ' ');
+        const size_t current = textLength(text);
+        if (current <= length)
+            return text + std::string(length - current, ' ');
         // cut after length - 3 characters, with "..."
         const size_t keep = length > 3 ? length - 3 : 0;
         size_t       end = 0, count = 0;
         while (end < text.size() && count < keep)
         {
-            end++;
-            while (end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80)
-                end++;
+            end = characterEnd(text, end);
             count++;
         }
         return text.substr(0, end) + std::string(std::min<size_t>(3, length), '.');

@@ -481,7 +481,9 @@ shared_presets="${XDG_DATA_HOME:-$HOME/.local/share}/vkPost/presets @datadir@/vk
 # key once with its last value, in the order they first appear
 preset_options()
 {
-    awk -v want="$2" '
+    # the name through the environment: awk -v would take backslashes in it as escapes
+    want="$2" awk '
+        BEGIN { want = ENVIRON["want"] }
         /^[ \t]*\[/ {
             name = $0
             sub(/^[ \t]*\[[ \t]*/, "", name)
@@ -642,6 +644,8 @@ presets_import()
     [ -n "$name" ] || name=$(sed -n 's/^# vkPost preset:[ \t]*//p' "$file" | head -n 1 | tr -d '\r')
     [ -n "$name" ] || { name="${file##*/}"; name="${name%.conf}"; }
     case "$name" in *"]"* | *"["*) fail "a preset's name can't have [ or ] in it: $name" ;; esac
+    # a new line or another control character would break the config's [section] line
+    case "$name" in *[[:cntrl:]]*) fail "a preset's name can't have a new line, a tab or another control character in it" ;; esac
     options=$(preset_options "$file" "")
     [ -n "$options" ] || fail "$file has no settings"
 
@@ -659,7 +663,8 @@ presets_import()
     preset_sections "$user_config" | grep -qxF "$name" && replaced=1
     {
         # the config without the section of that name, then the section anew
-        awk -v want="$name" '
+        want="$name" awk '
+            BEGIN { want = ENVIRON["want"] }
             /^[ \t]*\[/ { n = $0; sub(/^[ \t]*\[[ \t]*/, "", n); sub(/[ \t]*\][ \t\r]*$/, "", n); skip = (n == want) }
             !skip' "$user_config"
         echo

@@ -147,6 +147,12 @@ namespace reshadefx
 		reshadefx::location _output_location;
 
 		unsigned short _recursion_count = 0;
+		// vkPost: the macro expansions so far and the text they added, against macros that expand to others several times
+		// each (each level doubling it: 40 lines made 2^40 tokens and never finished); at the limit preprocessing stops
+		// with an error
+		size_t _expanded_size = 0;
+		size_t _expansion_count = 0;
+		bool _expansion_limit_reached = false;
 		std::unordered_set<std::string> _used_macros;
 		std::unordered_set<std::string> _end_hidden_macros; // vkPost: of the last token's level, after the end of the input
 		std::unordered_map<std::string, macro> _macros;
