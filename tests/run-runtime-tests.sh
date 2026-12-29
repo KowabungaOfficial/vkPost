@@ -9,6 +9,8 @@
 # optional: RESHADE_SHADERS=/path/to/reshade-shaders[:/path/to/more-shaders] runs every .fx file as an effect.
 
 set -u
+# a crash in vkPost ends the program here, instead of being caught (tests/run-crash-tests.sh tests that)
+export VKPOST_CRASH_GUARD=0
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="$(cd "${1:-$SRC_DIR/build}" && pwd)"

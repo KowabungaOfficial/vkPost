@@ -7,6 +7,8 @@
 #   STRESS_ONLY=<regular expression>  runs only the cases whose names match
 
 set -u
+# a crash in vkPost ends the program here, instead of being caught (tests/run-crash-tests.sh tests that)
+export VKPOST_CRASH_GUARD=0
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="$(cd "${1:-$SRC_DIR/build}" && pwd)"

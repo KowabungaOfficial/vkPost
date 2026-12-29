@@ -64,23 +64,60 @@ namespace vkPost
 
     void Logger::emitMsg(LogLevel level, const std::string& message)
     {
-        if (level >= m_minLevel)
+        const bool shown = level >= m_minLevel && m_minLevel != LogLevel::None;
+        if (!shown && level < LogLevel::Info)
+            return;
+
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
+
+        static std::array<const char*, 5> s_prefixes = {{"vkPost trace: ", "vkPost debug: ", "vkPost info:  ", "vkPost warn:  ", "vkPost err:   "}};
+
+        const char* prefix = s_prefixes.at(static_cast<uint32_t>(level));
+
+        std::stringstream stream(message);
+        std::string       line;
+
+        while (std::getline(stream, line, '\n'))
         {
-            std::lock_guard<std::mutex> lock(m_mutex);
-
-            static std::array<const char*, 5> s_prefixes = {
-                {"vkPost trace: ", "vkPost debug: ", "vkPost info:  ", "vkPost warn:  ", "vkPost err:   "}};
-
-            const char* prefix = s_prefixes.at(static_cast<uint32_t>(level));
-
-            std::stringstream stream(message);
-            std::string       line;
-
-            while (std::getline(stream, line, '\n'))
-            {
+            if (shown)
                 *m_outStream << prefix << line << std::endl;
-            }
+            if (level >= LogLevel::Info)
+                keep(prefix + line);
         }
+    }
+
+    void Logger::keep(const std::string& line)
+    {
+        if (m_first.size() < 100)
+        {
+            m_first.push_back(line);
+            return;
+        }
+        m_latest.push_back(line);
+        if (m_latest.size() > 200)
+        {
+            m_latest.pop_front();
+            m_dropped++;
+        }
+    }
+
+    void Logger::remember(const std::string& message)
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_instance.m_mutex);
+        s_instance.keep(message);
+    }
+
+    std::string Logger::remembered()
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_instance.m_mutex);
+        std::string                           text;
+        for (const std::string& line : s_instance.m_first)
+            text += line + "\n";
+        if (s_instance.m_dropped)
+            text += "... " + std::to_string(s_instance.m_dropped) + " more ...\n";
+        for (const std::string& line : s_instance.m_latest)
+            text += line + "\n";
+        return text;
     }
 
     LogLevel Logger::getMinLogLevel()

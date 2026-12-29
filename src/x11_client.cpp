@@ -734,7 +734,17 @@ namespace vkPost::x11
         clipboard.c         = c;
         clipboard.owner     = owner;
         clipboard.selection = selection;
-        std::thread(serveClipboard, x, connection, owner).detach();
+        std::thread([x, connection, owner]() {
+            // an exception that leaves a thread ends the game
+            try
+            {
+                serveClipboard(x, connection, owner);
+            }
+            catch (const std::exception& e)
+            {
+                Logger::err(std::string("the clipboard failed: ") + e.what());
+            }
+        }).detach();
         return true;
     }
 } // namespace vkPost::x11

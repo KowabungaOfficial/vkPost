@@ -8,6 +8,8 @@
 # Needs Wine (WINE=<wine binary>, default: wine), x86_64-w64-mingw32-gcc, Xvfb, xdotool, ImageMagick's import,
 # python3 with PIL, and a Vulkan driver (lavapipe). The build folder's layer is registered for the tests only.
 set -uo pipefail
+# a crash in vkPost ends the program here, instead of being caught (tests/run-crash-tests.sh tests that)
+export VKPOST_CRASH_GUARD=0
 
 BUILD_DIR="$(realpath "${1:?usage: DXVK_DIR=... VKD3D_DIR=... $0 <build folder>}")"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

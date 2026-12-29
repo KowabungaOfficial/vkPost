@@ -88,7 +88,7 @@ namespace vkPost
         };
 
         LogicalSwapchain* pLogicalSwapchain;
-        LogicalDevice*    pLogicalDevice;
+        LogicalDevice*    pLogicalDevice = nullptr;
         bool              canReadBack;
         uint32_t          bytesPerPixel;
         uint32_t          originalBytesPerPixel; // of the game's images (the swapchain's can be another with Auto HDR)

@@ -58,7 +58,7 @@ namespace vkPost
         void recordSetup(uint32_t imageIndex, VkCommandBuffer commandBuffer) override;
 
     private:
-        LogicalDevice*                       pLogicalDevice;
+        LogicalDevice*                       pLogicalDevice = nullptr;
         std::shared_ptr<Effect>              before;
         std::vector<std::shared_ptr<Effect>> passes;
         std::vector<VkImage>                 fullImages; // FSR: EASU's result before RCAS

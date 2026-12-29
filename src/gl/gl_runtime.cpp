@@ -23,6 +23,7 @@
 
 #include "config.hpp"
 #include "config_paths.hpp"
+#include "guarded.hpp"
 #include "logger.hpp"
 #include "pixels.hpp"
 #include "runtime_control.hpp"
@@ -118,7 +119,7 @@ void main()
 
         std::mutex                                               mutex;
         std::shared_ptr<Config>                                  config;
-        bool                                                     bypassed = false;
+        std::atomic<bool>                                        bypassed{false}; // in the config, or vkPost failed
         RuntimeControl                                           control;
         std::unordered_map<void*, std::unique_ptr<ContextState>> contexts;
 
@@ -127,6 +128,7 @@ void main()
             static std::once_flag once;
             std::call_once(once, []() {
                 config   = std::make_shared<Config>();
+                setUpCrashGuard(config.get());
                 bypassed = isBypassed(config.get());
                 Logger::info("OpenGL application: " + config->getAppName());
                 if (bypassed)
@@ -673,14 +675,7 @@ void main()
             }
             state.state.capture(gl, state.device.compatibility, textureUnitsUsed, imageUnits);
             state.state.setDefaults(gl);
-            try
-            {
-                renderWithState(state, width, height);
-            }
-            catch (const std::exception& e)
-            {
-                Logger::err(std::string("vkPost: ") + e.what());
-            }
+            contained([&]() { renderWithState(state, width, height); }, [](const std::string& what) { turnOff("drawing a frame", what); });
             GLenum error = gl.GetError();
             if (error != GL_NO_ERROR)
             {
@@ -940,6 +935,17 @@ void main()
 
             handleControls(state);
 
+#if VKPOST_TESTS
+            // tests/run-crash-tests.sh: a crash in the frame of that number
+            static const long crashAt = std::getenv("VKPOST_TEST_GL_CRASH_AT") ? std::atol(std::getenv("VKPOST_TEST_GL_CRASH_AT")) : 0;
+            static long       drawn   = 0;
+            if (crashAt && ++drawn == crashAt)
+            {
+                int* volatile nowhere = reinterpret_cast<int*>(uintptr_t(8));
+                *nowhere              = 1;
+            }
+#endif
+
             const bool        effectsActive = control.effectsActive();
             const bool        split         = control.splitView && effectsActive;
             const bool        screenshot    = control.screenshotRequested;
@@ -1114,26 +1120,37 @@ void main()
         if (!slot)
         {
             slot         = std::make_unique<ContextState>();
-            slot->usable = initContext(*slot, getProcAddress);
+            slot->usable = contained([&]() { return initContext(*slot, getProcAddress); },
+                                     [&](const std::string& what) {
+                                         turnOff("setting up an OpenGL context", what);
+                                         slot->unusableReason = what;
+                                         return false;
+                                     });
             if (slot->usable)
             {
                 // the context's own objects, created with its state saved like everything vkPost does in it
                 Functions& gl = *slot->device;
                 slot->state.capture(gl, slot->device.compatibility, textureUnits);
                 slot->state.setDefaults(gl);
-                try
-                {
-                    createContextObjects(*slot);
-                }
-                catch (const std::exception& e)
-                {
-                    slot->usable         = false;
-                    slot->unusableReason = e.what();
-                }
+                contained([&]() { createContextObjects(*slot); },
+                          [&](const std::string& what) {
+                              slot->usable         = false;
+                              slot->unusableReason = what;
+                              if (crashHappened())
+                                  turnOff("setting up an OpenGL context", what);
+                          });
                 slot->state.restore(gl);
                 while (gl.GetError() != GL_NO_ERROR)
                 {
                 }
+            }
+            if (!bypassed && slot->device->GetString)
+            {
+                auto text = [&](GLenum name) {
+                    const GLubyte* value = slot->device->GetString(name);
+                    return std::string(value ? reinterpret_cast<const char*>(value) : "?");
+                };
+                Logger::remember("GPU: " + text(GL_RENDERER) + ", OpenGL " + text(GL_VERSION) + ", window " + std::to_string(width) + "x" + std::to_string(height));
             }
             if (!slot->usable && !slot->skipReason.empty())
             {
@@ -1144,11 +1161,15 @@ void main()
                 Logger::err("vkPost can't apply effects in this OpenGL context: " + slot->unusableReason);
             }
         }
-        if (!slot->usable)
+        if (!slot->usable || bypassed)
         {
             return nullptr;
         }
         render(*slot, width, height);
+        if (bypassed) // it failed
+        {
+            return nullptr;
+        }
 
         // maxFrameLatency: a fence after this frame; the game goes on once the GPU finished the frame of maxFrameLatency - 1
         // swaps ago (1: this one), so that no frames wait in a queue and add input lag
@@ -1222,15 +1243,35 @@ void main()
     void contextDestroyed(void* context)
     {
         std::lock_guard<std::mutex> lock(mutex);
-        contexts.erase(context);
+        auto found = contexts.find(context);
+        if (found == contexts.end())
+            return;
+        // after a crash nobody knows what state its objects are in: they are left alone
+        if (crashHappened())
+            (void) found->second.release();
+        contexts.erase(found);
     }
 
     void useWaylandDisplay(wl_display* display)
     {
 #if VKPOST_WAYLAND
-        setWaylandDisplay(display);
+        // called from eglGetDisplay, before the config is read
+        if (!crashHappened())
+            contained([&]() { setWaylandDisplay(display); }, [](const std::string& what) { turnOff("listening to the window's keyboard", what); });
 #else
         (void) display;
 #endif
     }
 } // namespace vkPost::gl
+
+namespace vkPost
+{
+    void turnOff(const char* where, const std::string& why)
+    {
+        if (gl::bypassed.exchange(true))
+            return;
+        Logger::err(std::string("vkPost failed in ") + where + ": " + why);
+        const std::string log = writeCrashLog(where, why);
+        Logger::err("vkPost turned itself off, the game goes on without effects" + (log.empty() ? std::string() : ". The crash log is " + log));
+    }
+} // namespace vkPost

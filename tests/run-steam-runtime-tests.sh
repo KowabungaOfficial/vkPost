@@ -8,6 +8,8 @@
 # below the home folder (the container sees the home folder), an X server or Xvfb, and the runtime unpacked:
 #   tests/run-steam-runtime-tests.sh <path of SteamLinuxRuntime_sniper> <build folder>
 set -uo pipefail
+# a crash in vkPost ends the program here, instead of being caught (tests/run-crash-tests.sh tests that)
+export VKPOST_CRASH_GUARD=0
 
 RUNTIME="$(realpath "${1:?usage: $0 <SteamLinuxRuntime_sniper folder> <build folder>}")"
 BUILD_DIR="$(realpath "${2:?usage: $0 <SteamLinuxRuntime_sniper folder> <build folder>}")"

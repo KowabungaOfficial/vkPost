@@ -120,8 +120,9 @@ namespace vkPost
         allocInfo.commandPool        = pLogicalDevice->commandPool;
         allocInfo.commandBufferCount = 1;
 
-        VkCommandBuffer commandBuffer;
-        pLogicalDevice->vkd.AllocateCommandBuffers(pLogicalDevice->device, &allocInfo, &commandBuffer);
+        VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+        result                        = pLogicalDevice->vkd.AllocateCommandBuffers(pLogicalDevice->device, &allocInfo, &commandBuffer);
+        ASSERT_VULKAN(result);
         // initialize dispatch table for commandBuffer since it is a dispatchable object
         initializeDispatchTable(commandBuffer, pLogicalDevice->device);
 
@@ -130,7 +131,8 @@ namespace vkPost
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
-        pLogicalDevice->vkd.BeginCommandBuffer(commandBuffer, &beginInfo);
+        result = pLogicalDevice->vkd.BeginCommandBuffer(commandBuffer, &beginInfo);
+        ASSERT_VULKAN(result);
 
         VkImageMemoryBarrier memoryBarrier;
         memoryBarrier.sType                           = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -174,7 +176,8 @@ namespace vkPost
 
         generateMipMaps(pLogicalDevice, commandBuffer, image, extent, mipLevels);
 
-        pLogicalDevice->vkd.EndCommandBuffer(commandBuffer);
+        result = pLogicalDevice->vkd.EndCommandBuffer(commandBuffer);
+        ASSERT_VULKAN(result);
 
         VkSubmitInfo submitInfo = {};
 
@@ -198,8 +201,9 @@ namespace vkPost
         allocInfo.commandPool        = pLogicalDevice->commandPool;
         allocInfo.commandBufferCount = 1;
 
-        VkCommandBuffer commandBuffer;
-        pLogicalDevice->vkd.AllocateCommandBuffers(pLogicalDevice->device, &allocInfo, &commandBuffer);
+        VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+        VkResult        result        = pLogicalDevice->vkd.AllocateCommandBuffers(pLogicalDevice->device, &allocInfo, &commandBuffer);
+        ASSERT_VULKAN(result);
         // initialize dispatch table for commandBuffer since it is a dispatchable object
         initializeDispatchTable(commandBuffer, pLogicalDevice->device);
 
@@ -208,7 +212,8 @@ namespace vkPost
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
-        pLogicalDevice->vkd.BeginCommandBuffer(commandBuffer, &beginInfo);
+        result = pLogicalDevice->vkd.BeginCommandBuffer(commandBuffer, &beginInfo);
+        ASSERT_VULKAN(result);
 
         // the textures start cleared to zero, as in ReShade: shaders that keep something from frame to frame (the
         // history of temporal effects, accumulated values) read them before they first write them
@@ -248,7 +253,8 @@ namespace vkPost
                 commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &memoryBarrier);
         }
 
-        pLogicalDevice->vkd.EndCommandBuffer(commandBuffer);
+        result = pLogicalDevice->vkd.EndCommandBuffer(commandBuffer);
+        ASSERT_VULKAN(result);
 
         VkSubmitInfo submitInfo       = {};
         submitInfo.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;

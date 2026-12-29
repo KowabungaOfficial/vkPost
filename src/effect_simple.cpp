@@ -182,12 +182,12 @@ namespace vkPost
         pLogicalDevice->vkd.DestroyShaderModule(pLogicalDevice->device, fragmentModule, nullptr);
 
         pLogicalDevice->vkd.DestroyDescriptorPool(pLogicalDevice->device, descriptorPool, nullptr);
-        for (unsigned int i = 0; i < framebuffers.size(); i++)
-        {
-            pLogicalDevice->vkd.DestroyFramebuffer(pLogicalDevice->device, framebuffers[i], nullptr);
-            pLogicalDevice->vkd.DestroyImageView(pLogicalDevice->device, inputImageViews[i], nullptr);
-            pLogicalDevice->vkd.DestroyImageView(pLogicalDevice->device, outputImageViews[i], nullptr);
-        }
+        // init() can have ended halfway: what it didn't get to is empty or VK_NULL_HANDLE
+        for (VkFramebuffer framebuffer : framebuffers)
+            pLogicalDevice->vkd.DestroyFramebuffer(pLogicalDevice->device, framebuffer, nullptr);
+        for (const auto* views : {&inputImageViews, &outputImageViews})
+            for (VkImageView view : *views)
+                pLogicalDevice->vkd.DestroyImageView(pLogicalDevice->device, view, nullptr);
         Logger::debug("after DestroyImageView");
         pLogicalDevice->vkd.DestroySampler(pLogicalDevice->device, sampler, nullptr);
     }

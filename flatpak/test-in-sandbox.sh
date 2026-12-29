@@ -6,6 +6,8 @@
 # Needs DISPLAY, ImageMagick and xwininfo.
 #   flatpak/test-in-sandbox.sh <app id>
 set -uo pipefail
+# a crash in vkPost ends the program here, instead of being caught (tests/run-crash-tests.sh tests that)
+export VKPOST_CRASH_GUARD=0
 
 APP="${1:?usage: $0 <id of an installed Flatpak app that contains vkcube>}"
 EXT_DIR=/usr/lib/extensions/vulkan/vkPost

@@ -3,7 +3,11 @@
 // D3D11) or VKD3D-Proton (D3D12), it presents with Vulkan, so vkPost's layer applies its effects to it.
 //
 //   x86_64-w64-mingw32-gcc -O2 -o dxtest.exe dxtest.c -ld3d9 -ld3d11 -ld3d12 -ldxgi
-//   dxtest.exe --api d3d9|d3d11|d3d12 [--frames N]
+//   dxtest.exe --api d3d9|d3d11|d3d12 [--frames N] [--faults 1]
+//
+// --faults 1: another thread makes invalid memory accesses all the time and handles them, as games and their copy
+// protection do (Wine makes them Windows exceptions with the signals that vkPost's crash guard uses too); prints "faults
+// handled: N" or "faults wrong"
 //
 // Prints "10 frames drawn" after the tenth frame (the test script takes its screenshot after that) and "frames done"
 // at the end; failures are printed with their HRESULT and end the program with exit code 1.
@@ -249,16 +253,44 @@ static void runD3D12(HWND window, int frames)
     ID3D12Device_Release(device);
 }
 
+static volatile LONG faultsStop, faultsHandled, faultsWrong;
+static DWORD WINAPI faultThread(void* unused)
+{
+    (void) unused;
+    // a page that isn't there, one that can't be written, and one with a write watch: Wine protects it, notes the write
+    // that fails and lets it through
+    char* page    = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READONLY);
+    char* watched = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE);
+    char  value   = 0;
+    while (!faultsStop)
+    {
+        if (!IsBadReadPtr((void*) 8, 1) || !IsBadWritePtr(page, 1) || IsBadReadPtr(page, 1))
+            InterlockedIncrement(&faultsWrong);
+        void*     written[1];
+        ULONG_PTR count = 1;
+        DWORD     size  = 0;
+        ResetWriteWatch(watched, 4096);
+        *(volatile char*) watched = ++value;
+        if (GetWriteWatch(0, watched, 4096, written, &count, &size) != 0 || count != 1 || watched[0] != value)
+            InterlockedIncrement(&faultsWrong);
+        InterlockedIncrement(&faultsHandled);
+    }
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     const char* api    = "d3d11";
     int         frames = 300;
+    int         faults = 0;
     for (int i = 1; i + 1 < argc; i += 2)
     {
         if (!strcmp(argv[i], "--api"))
             api = argv[i + 1];
         else if (!strcmp(argv[i], "--frames"))
             frames = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--faults"))
+            faults = atoi(argv[i + 1]);
     }
 
     WNDCLASSA windowClass     = {0};
@@ -269,6 +301,7 @@ int main(int argc, char** argv)
     HWND window = CreateWindowA("dxtest", "dxtest", WS_POPUP | WS_VISIBLE, 0, 0, WIDTH, HEIGHT, NULL, NULL, windowClass.hInstance, NULL);
     printf("api: %s\n", api);
     fflush(stdout);
+    HANDLE thread = faults ? CreateThread(NULL, 0, faultThread, NULL, 0, NULL) : NULL;
 
     if (!strcmp(api, "d3d9"))
         runD3D9(window, frames);
@@ -280,6 +313,15 @@ int main(int argc, char** argv)
     {
         printf("unknown api %s\n", api);
         return 1;
+    }
+    if (thread)
+    {
+        faultsStop = 1;
+        WaitForSingleObject(thread, 10000);
+        if (faultsWrong || !faultsHandled)
+            printf("faults wrong: %ld of %ld\n", (long) faultsWrong, (long) faultsHandled);
+        else
+            printf("faults handled: %ld\n", (long) faultsHandled);
     }
     DestroyWindow(window);
     printf("frames done\n");
