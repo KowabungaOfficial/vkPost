@@ -1089,6 +1089,67 @@ jobs:
           publish AUR vkpost
           publish AUR/32bit lib32-vkpost
 
+  pictures:
+    # every effect on a picture, in a Vulkan and in an OpenGL program: each does what it is for, and the same in both
+    name: Every effect on a picture (Vulkan and OpenGL)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build g++ pkg-config glslang-tools spirv-headers libvulkan-dev vulkan-validationlayers mesa-vulkan-drivers \
+            libx11-dev libwayland-dev libxkbcommon-dev libgl-dev libegl-dev libgl1-mesa-dri libegl-mesa0 xvfb xauth \
+            python3-numpy python3-pil
+
+      - name: Build
+        run: |
+          meson setup -Dtests=true build
+          ninja -C build
+
+      - name: Get ReShade shaders
+        run: sh build/src/vkpost shaders install --dir /tmp/shaders
+
+      - name: librashader, from the cache
+        # for the RetroArch shader tests; built from a pinned commit, kept in the cache per commit and architecture
+        id: librashader
+        uses: actions/cache@v6
+        with:
+          path: /tmp/librashader
+          key: librashader-9d0116f86aadb866b0275b19a9fe48ee29b165e7-${{ runner.arch }}-ubuntu-26.04
+
+      - name: Build librashader
+        if: steps.librashader.outputs.cache-hit != 'true'
+        run: |
+          command -v cargo >/dev/null || { curl --proto '=https' -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; . "$HOME/.cargo/env"; }
+          git clone --filter=blob:none https://github.com/SnowflakePowered/librashader /tmp/librashader-src
+          git -C /tmp/librashader-src checkout --detach 9d0116f86aadb866b0275b19a9fe48ee29b165e7
+          (cd /tmp/librashader-src && cargo run -p librashader-build-script -- --profile release)
+          mkdir -p /tmp/librashader
+          cp /tmp/librashader-src/target/release/librashader.so /tmp/librashader/
+
+      - name: Get RetroArch's slang shaders (the folders of the presets the tests run)
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/libretro/slang-shaders /tmp/slang-shaders
+          git -C /tmp/slang-shaders sparse-checkout set crt include misc ntsc blurs
+          git -C /tmp/slang-shaders checkout --detach 16d0b66f03744185bdeb674e068f7702047942e6
+
+      - name: Run them
+        env:
+          RESHADE_SHADERS: /tmp/shaders/reshade-shaders:/tmp/shaders/reshade-legacy:/tmp/shaders/SweetFX:/tmp/shaders/prod80:/tmp/shaders/qUINT:/tmp/shaders/FXShaders:/tmp/shaders/AstrayFX:/tmp/shaders/iMMERSE:/tmp/shaders/LiliumHDR:/tmp/shaders/crt-royale
+          RETROARCH_SLANG_SHADERS: /tmp/slang-shaders
+          LD_LIBRARY_PATH: /tmp/librashader
+        run: xvfb-run -a -s "-screen 0 1024x768x24" python3 tests/picture_test.py build --keep /tmp/pictures
+
+      - name: Upload the pictures
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pictures
+          path: /tmp/pictures/shots
+
   settings-app:
     # the settings app (app/) with the GTK 4 and libadwaita of each distribution, from the oldest ones it works with
     name: Settings app (${{ matrix.image }})

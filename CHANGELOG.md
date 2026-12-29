@@ -17,9 +17,19 @@
 
 ### Fixed
 - Adding the first effect in the settings menu without a config took `cas` away, which is on by default
+- ReShade shaders in Vulkan games (native and Direct3D), found by comparing every shader of ten collections with the OpenGL version, most of it as old as vkBasalt:
+  - A technique that only prepares textures and never writes the picture (iMMERSE's Launchpad, SweetFX's Splitscreen, prod80's Luma Fade) made the game black
+  - Without a depth buffer (`depthCapture = off`, or none found) a depth effect took the picture's red for the depth; it is 0 now, as in ReShade, and `bufready_depth` tells the shader whether there is one
+  - A pass that draws only a part of the screen (Lilium's HDR and SDR analysis its texts) or writes only some channels left the rest from an older frame
+  - Passes after the last one that writes the picture didn't see the result, which bloom and eye adaptation (MagicBloom) and everything else that keeps the last frame work with
+- The values vkPost gives ReShade shaders:
+  - They are written as what the shader declares them as. A shader with `float` for the frame count or a random number (SweetFX's ASCII, FXShaders' Pong) got next to 0 all the time, a `bool` frame count wasn't every other frame, and a value with more parts than the shader has room for wrote over the next one
+  - `pingpong` ones went back and forth faster and faster the longer a game ran
+  - `random` ones used the C library's `rand()`, which is the game's too, and were always 0 without a `max`
 - A ReShade shader that asks for more mip levels than a texture of a small window can have made an invalid Vulkan image (and no texture in OpenGL)
 
 ### Tests
+- `tests/picture_test.py`: every built-in effect, every shader of the ReShade collections and RetroArch presets on a picture, in a Vulkan and in an OpenGL program. The built-in ones do what they are for, and all of them the same in both
 - `tests/settings_app_test.py`: the settings app has vkPost's options, ranges and defaults and writes configs exactly as vkPost does (300 random ones), and its window with GTK 4 and libadwaita of Ubuntu 22.04, Debian 12, Fedora, openSUSE and Arch
 - `tests/run-doctor-tests.sh`, in CI
 - `hud` on moving scenes with a HUD, with one that disappears and on still pictures, in SDR, HDR10 and scRGB, alone and before frame generation and temporal upscaling

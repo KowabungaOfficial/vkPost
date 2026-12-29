@@ -378,6 +378,7 @@ namespace vkPost::gl
                 {
                     for (auto& uniform : uniforms)
                     {
+                        uniform->setDepthReady(depthTexture != 0);
                         uniform->update(uniformData.data());
                     }
                     gl.BindBuffer(GL_UNIFORM_BUFFER, uniformBuffer);

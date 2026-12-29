@@ -7,6 +7,7 @@
 #include <sys/shm.h>
 
 #include <algorithm>
+#include <atomic>
 #include <locale>
 #include <sstream>
 #include <variant>
@@ -17,6 +18,32 @@ const std::string defaultRuntimePathnamePrefix = "/tmp/shader_runtime_";
 
 namespace vkPost
 {
+    namespace
+    {
+        // for tests that compare the pictures of two runs (VKPOST_TEST_FRAME_MS): each frame takes this long for the
+        // shaders, whatever it really took; 0 otherwise
+        float testFrameMs()
+        {
+            static const float ms = [] {
+                const char* value = std::getenv("VKPOST_TEST_FRAME_MS");
+                return value ? std::max(0.0f, std::strtof(value, nullptr)) : 0.0f;
+            }();
+            return ms;
+        }
+
+        // the shaders' random numbers, one sequence for all of them (two uniforms of a shader have to differ). Not std::rand(),
+        // whose sequence is the game's: one that depends on it would play differently with vkPost
+        uint32_t randomNumber()
+        {
+            static std::atomic<uint64_t> count{0};
+            // splitmix64
+            uint64_t value = (count.fetch_add(1, std::memory_order_relaxed) + 1) * 0x9e3779b97f4a7c15ull;
+            value          = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ull;
+            value          = (value ^ (value >> 27)) * 0x94d049bb133111ebull;
+            return static_cast<uint32_t>((value ^ (value >> 31)) >> 32);
+        }
+    } // namespace
+
     std::string getUniformSource(const reshadefx::effect::uniform& uniformInfo)
     {
         auto source =
@@ -106,16 +133,15 @@ namespace vkPost
             Logger::err("Tried to create a FrameTimeUniform from a non frametime uniform_info");
         }
         lastFrame = std::chrono::high_resolution_clock::now();
-        offset    = uniformInfo.offset;
-        size      = uniformInfo.size;
+        setTarget(uniformInfo);
     }
     void FrameTimeUniform::update(void* mapedBuffer)
     {
         auto                                     currentFrame = std::chrono::high_resolution_clock::now();
         std::chrono::duration<float, std::milli> duration     = currentFrame - lastFrame;
         lastFrame                                             = currentFrame;
-        float frametime                                       = duration.count();
-        std::memcpy((uint8_t*) mapedBuffer + offset, &(frametime), sizeof(float));
+        float frametime                                       = testFrameMs() > 0.0f ? testFrameMs() : duration.count();
+        write(mapedBuffer, {frametime});
     }
     FrameTimeUniform::~FrameTimeUniform()
     {
@@ -129,12 +155,12 @@ namespace vkPost
         {
             Logger::err("Tried to create a FrameCountUniform from a non framecount uniform_info");
         }
-        offset = uniformInfo.offset;
-        size   = uniformInfo.size;
+        setTarget(uniformInfo);
     }
     void FrameCountUniform::update(void* mapedBuffer)
     {
-        std::memcpy((uint8_t*) mapedBuffer + offset, &(count), sizeof(int32_t));
+        // (as in ReShade: a bool is every other frame)
+        write(mapedBuffer, {type.is_boolean() ? uint32_t(count % 2 == 0) : count});
         count++;
     }
     FrameCountUniform::~FrameCountUniform()
@@ -149,8 +175,7 @@ namespace vkPost
         {
             Logger::err("Tried to create a DateUniform from a non date uniform_info");
         }
-        offset = uniformInfo.offset;
-        size   = uniformInfo.size;
+        setTarget(uniformInfo);
     }
     void DateUniform::update(void* mapedBuffer)
     {
@@ -163,8 +188,7 @@ namespace vkPost
         float       month       = 1.0f + static_cast<float>(currentTime->tm_mon);
         float       day         = static_cast<float>(currentTime->tm_mday);
         float       seconds     = static_cast<float>((currentTime->tm_hour * 60 + currentTime->tm_min) * 60 + currentTime->tm_sec);
-        float       date[]      = {year, month, day, seconds};
-        std::memcpy((uint8_t*) mapedBuffer + offset, date, sizeof(float) * 4);
+        write(mapedBuffer, {year, month, day, seconds});
     }
     DateUniform::~DateUniform()
     {
@@ -179,15 +203,14 @@ namespace vkPost
             Logger::err("Tried to create a TimerUniform from a non timer uniform_info");
         }
         start  = std::chrono::high_resolution_clock::now();
-        offset = uniformInfo.offset;
-        size   = uniformInfo.size;
+        setTarget(uniformInfo);
     }
     void TimerUniform::update(void* mapedBuffer)
     {
         auto                                     currentFrame = std::chrono::high_resolution_clock::now();
         std::chrono::duration<float, std::milli> duration     = currentFrame - start;
-        float                                    timer        = duration.count();
-        std::memcpy((uint8_t*) mapedBuffer + offset, &(timer), sizeof(float));
+        float                                    timer        = testFrameMs() > 0.0f ? testFrameMs() * float(++frames) : duration.count();
+        write(mapedBuffer, {timer});
     }
     TimerUniform::~TimerUniform()
     {
@@ -232,16 +255,19 @@ namespace vkPost
 
         lastFrame = std::chrono::high_resolution_clock::now();
 
-        offset = uniformInfo.offset;
-        size   = uniformInfo.size;
+        setTarget(uniformInfo);
     }
     void PingPongUniform::update(void* mapedBuffer)
     {
         auto currentFrame = std::chrono::high_resolution_clock::now();
 
         std::chrono::duration<float, std::ratio<1>> frameTime = currentFrame - lastFrame;
+        // (it was the time since the start before, so that the value went back and forth faster and faster)
+        lastFrame = currentFrame;
+        if (testFrameMs() > 0.0f)
+            frameTime = std::chrono::duration<float, std::ratio<1>>(testFrameMs() / 1000.0f);
 
-        float increment = stepMax == 0 ? stepMin : (stepMin + std::fmod(static_cast<float>(std::rand()), stepMax - stepMin + 1.0f));
+        float increment = stepMax == 0 ? stepMin : (stepMin + std::fmod(static_cast<float>(randomNumber()), stepMax - stepMin + 1.0f));
         if (currentValue[1] >= 0)
         {
             increment = std::max(increment - std::max(0.0f, smoothing - (max - currentValue[0])), 0.05f);
@@ -262,7 +288,7 @@ namespace vkPost
                 currentValue[0] = min, currentValue[1] = 1.0f;
             }
         }
-        std::memcpy((uint8_t*) mapedBuffer + offset, currentValue, sizeof(float) * 2);
+        write(mapedBuffer, {currentValue[0], currentValue[1]});
     }
     PingPongUniform::~PingPongUniform()
     {
@@ -288,13 +314,14 @@ namespace vkPost
         {
             max = maxAnnotation->type.is_integral() ? maxAnnotation->value.as_int[0] : static_cast<int>(maxAnnotation->value.as_float[0]);
         }
-        offset = uniformInfo.offset;
-        size   = uniformInfo.size;
+        setTarget(uniformInfo);
     }
     void RandomUniform::update(void* mapedBuffer)
     {
-        int32_t value = min + (std::rand() % (max - min + 1));
-        std::memcpy((uint8_t*) mapedBuffer + offset, &(value), sizeof(int32_t));
+        // (a shader may have min and max the wrong way round)
+        const int64_t low = std::min(min, max), high = std::max(min, max);
+        int32_t       value = static_cast<int32_t>(low + int64_t(randomNumber()) % (high - low + 1));
+        write(mapedBuffer, {value});
     }
     RandomUniform::~RandomUniform()
     {
@@ -308,13 +335,11 @@ namespace vkPost
         {
             Logger::err("Tried to create a KeyUniform from a non key uniform_info");
         }
-        offset = uniformInfo.offset;
-        size   = uniformInfo.size;
+        setTarget(uniformInfo);
     }
     void KeyUniform::update(void* mapedBuffer)
     {
-        VkBool32 keyDown = VK_FALSE; // TODO
-        std::memcpy((uint8_t*) mapedBuffer + offset, &(keyDown), sizeof(VkBool32));
+        write(mapedBuffer, {0}); // TODO
     }
     KeyUniform::~KeyUniform()
     {
@@ -328,13 +353,11 @@ namespace vkPost
         {
             Logger::err("Tried to create a MouseButtonUniform from a non mousebutton uniform_info");
         }
-        offset = uniformInfo.offset;
-        size   = uniformInfo.size;
+        setTarget(uniformInfo);
     }
     void MouseButtonUniform::update(void* mapedBuffer)
     {
-        VkBool32 keyDown = VK_FALSE; // TODO
-        std::memcpy((uint8_t*) mapedBuffer + offset, &(keyDown), sizeof(VkBool32));
+        write(mapedBuffer, {0}); // TODO
     }
     MouseButtonUniform::~MouseButtonUniform()
     {
@@ -348,13 +371,11 @@ namespace vkPost
         {
             Logger::err("Tried to create a MousePointUniform from a non mousepoint uniform_info");
         }
-        offset = uniformInfo.offset;
-        size   = uniformInfo.size;
+        setTarget(uniformInfo);
     }
     void MousePointUniform::update(void* mapedBuffer)
     {
-        float point[2] = {0.0f, 0.0f}; // TODO
-        std::memcpy((uint8_t*) mapedBuffer + offset, point, sizeof(float) * 2);
+        write(mapedBuffer, {0.0f, 0.0f}); // TODO
     }
     MousePointUniform::~MousePointUniform()
     {
@@ -368,13 +389,11 @@ namespace vkPost
         {
             Logger::err("Tried to create a MouseDeltaUniform from a non mousedelta uniform_info");
         }
-        offset = uniformInfo.offset;
-        size   = uniformInfo.size;
+        setTarget(uniformInfo);
     }
     void MouseDeltaUniform::update(void* mapedBuffer)
     {
-        float delta[2] = {0.0f, 0.0f}; // TODO
-        std::memcpy((uint8_t*) mapedBuffer + offset, delta, sizeof(float) * 2);
+        write(mapedBuffer, {0.0f, 0.0f}); // TODO
     }
     MouseDeltaUniform::~MouseDeltaUniform()
     {
@@ -388,13 +407,11 @@ namespace vkPost
         {
             Logger::err("Tried to create a DepthUniform from a non bufready_depth uniform_info");
         }
-        offset = uniformInfo.offset;
-        size   = uniformInfo.size;
+        setTarget(uniformInfo);
     }
     void DepthUniform::update(void* mapedBuffer)
     {
-        VkBool32 hasDepth = VK_FALSE; // TODO
-        std::memcpy((uint8_t*) mapedBuffer + offset, &(hasDepth), sizeof(VkBool32));
+        write(mapedBuffer, {uint32_t(ready)});
     }
     DepthUniform::~DepthUniform()
     {
@@ -403,9 +420,7 @@ namespace vkPost
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
     RuntimeUniform::RuntimeUniform(reshadefx::effect::uniform uniformInfo)
     {
-        offset = uniformInfo.offset;
-        size   = uniformInfo.size;
-        type   = uniformInfo.type;
+        setTarget(uniformInfo);
         auto source = std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "source"; });
         if (auto pathnameAnnotation =
                 std::find_if(uniformInfo.annotations.begin(), uniformInfo.annotations.end(), [](const auto& a) { return a.name == "pathname"; });
@@ -507,8 +522,7 @@ namespace vkPost
     //////////////////////////////////////////////////////////////////////////////////////////////////////////
     StaticUniform::StaticUniform(reshadefx::effect::uniform uniformInfo, Config* pConfig)
     {
-        offset = uniformInfo.offset;
-        size   = uniformInfo.size;
+        setTarget(uniformInfo);
         data   = std::vector<uint8_t>(size, 0);
 
         const reshadefx::type& type        = uniformInfo.type;

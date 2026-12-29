@@ -15,6 +15,7 @@
 #include "retroarch_common.hpp"
 #include "remote_control.hpp"
 #include "reshade_preset.hpp"
+#include "reshade_uniforms.hpp"
 #include "performance_mode.hpp"
 #include "run_record.hpp"
 #include "runtime_control.hpp"
@@ -46,6 +47,7 @@
 #include <functional>
 #include <iostream>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -1517,6 +1519,121 @@ namespace
     }
 
     // the performance mode with a game that takes gameMs for a frame, on a screen that shows vsyncMs (0: no vsync)
+    void testReshadeUniforms()
+    {
+        // the values vkPost gives shaders, as what the shader declares them as
+        const auto module = compileReshade(R"(
+            uniform int count < source = "framecount"; >;
+            uniform float countFloat < source = "framecount"; >;
+            uniform bool everyOther < source = "framecount"; >;
+            uniform float frametime < source = "frametime"; >;
+            uniform float timer < source = "timer"; >;
+            uniform int timerInt < source = "timer"; >;
+            uniform int dice < source = "random"; min = 1; max = 6; >;
+            uniform float diceFloat < source = "random"; min = 1; max = 6; >;
+            uniform int turned < source = "random"; min = 6; max = 1; >;
+            uniform int any < source = "random"; >;
+            uniform float2 swing < source = "pingpong"; min = 2.0; max = 5.0; step = 1000.0; >;
+            uniform float3 mouse < source = "mousedelta"; >;
+            uniform float4 date < source = "date"; >;
+            uniform bool depth < source = "bufready_depth"; >;
+            uniform float last < source = "mousepoint"; >;
+            void VS(uint id : SV_VertexID, out float4 p : SV_Position) { p = 0.0; }
+            float4 PS(float4 p : SV_Position) : SV_Target
+            {
+                return count + countFloat + everyOther + frametime + timer + timerInt + dice + diceFloat + turned + any + swing.x + mouse.x
+                       + date.x + depth + last;
+            }
+            technique T { pass { VertexShader = VS; PixelShader = PS; } }
+        )");
+        CHECK(module.uniforms.size() == 15);
+        const auto uniforms = createReshadeUniforms(module, nullptr);
+        CHECK(uniforms.size() == module.uniforms.size());
+        // what comes after the buffer stays: 0xee
+        std::vector<uint8_t> buffer(module.total_uniform_size + 64, 0xee);
+        auto                 word = [&](const char* name, uint32_t component = 0) {
+            uint32_t bits = 0xdeadbeef;
+            for (const auto& uniform : module.uniforms)
+                if (uniform.name == name)
+                    std::memcpy(&bits, buffer.data() + uniform.offset + component * 4, sizeof(bits));
+            return bits;
+        };
+        auto number = [&](const char* name, uint32_t component = 0) {
+            const uint32_t bits = word(name, component);
+            float          value;
+            std::memcpy(&value, &bits, sizeof(value));
+            return value;
+        };
+
+        // the game's own random numbers stay the ones it would get without vkPost
+        std::srand(1234);
+        const int first = std::rand(), second = std::rand();
+        std::srand(1234);
+        CHECK(std::rand() == first);
+        bool             counts = true, dices = true, differ = false, up = false, down = false, range = true;
+        std::set<int>    seen;
+        std::vector<int> anything;
+        for (uint32_t frame = 0; frame < 600; frame++)
+        {
+            for (const auto& uniform : uniforms)
+                uniform->update(buffer.data());
+            counts = counts && word("count") == frame && number("countFloat") == float(frame) && word("everyOther") == (frame % 2 == 0 ? 1u : 0u);
+            const int   dice = int(word("dice")), turned = int(word("turned"));
+            const float diceFloat = number("diceFloat");
+            seen.insert(dice);
+            dices  = dices && dice >= 1 && dice <= 6 && turned >= 1 && turned <= 6 && diceFloat >= 1 && diceFloat <= 6 && diceFloat == std::floor(diceFloat);
+            differ = differ || float(dice) != diceFloat;
+            anything.push_back(int(word("any")));
+            // (from 0 up to the minimum on the first frames, as ReShade)
+            range = range && number("swing") <= 5.0f && (number("swing") >= 2.0f || !down);
+            up    = up || number("swing", 1) > 0.0f;
+            down  = down || number("swing", 1) < 0.0f;
+            if (frame % 20 == 0)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(std::rand() == second);
+        CHECK(counts);
+        CHECK(dices);
+        CHECK(seen.size() == 6);
+        CHECK(differ); // two uniforms don't get the same number
+        CHECK(std::set<int>(anything.begin(), anything.end()).size() > 590 && *std::min_element(anything.begin(), anything.end()) >= 0);
+        CHECK(range && up && down);
+        CHECK(number("frametime") >= 0.0f && number("frametime") < 5000.0f);
+        CHECK(number("timer") >= 29.0f && number("timer") < 60000.0f);
+        CHECK(int(word("timerInt")) >= 29 && int(word("timerInt")) < 60000);
+        CHECK(number("mouse", 0) == 0.0f && number("mouse", 1) == 0.0f);
+        CHECK(number("date", 0) >= 2024.0f && number("date", 1) >= 1.0f && number("date", 1) <= 12.0f && number("date", 3) < 86401.0f);
+        CHECK(word("depth") == 0);
+        for (const auto& uniform : uniforms)
+        {
+            uniform->setDepthReady(true);
+            uniform->update(buffer.data());
+        }
+        CHECK(word("depth") == 1);
+        // a value with more components than the uniform doesn't write over what comes after it
+        CHECK(number("last") == 0.0f);
+        CHECK(std::all_of(buffer.begin() + module.total_uniform_size, buffer.end(), [](uint8_t byte) { return byte == 0xee; }));
+
+        // the speed doesn't change over time: 1 per second, 100 frames of 1 ms are about 0.1, not the sum of the times since the start
+        const auto slow = compileReshade(R"(
+            uniform float2 swing < source = "pingpong"; min = 0.0; max = 1000.0; step = 1.0; >;
+            void VS(uint id : SV_VertexID, out float4 p : SV_Position) { p = 0.0; }
+            float4 PS(float4 p : SV_Position) : SV_Target { return swing.x; }
+            technique T { pass { VertexShader = VS; PixelShader = PS; } }
+        )");
+        const auto  swing = createReshadeUniforms(slow, nullptr);
+        const auto  start = std::chrono::steady_clock::now();
+        float       values[4] = {};
+        CHECK(slow.total_uniform_size <= sizeof(values));
+        for (int frame = 0; frame < 100; frame++)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            swing[0]->update(values);
+        }
+        const float seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
+        CHECK(values[0] >= 0.09f && values[0] <= seconds + 0.02f);
+    }
+
     void testPerformanceMode()
     {
         struct Game
@@ -3357,6 +3474,7 @@ int main(int argc, char** argv)
     testMenuEffects();
     testDepthTracker();
     testReshadeWindowsIncludes();
+    testReshadeUniforms();
     testReshadePreprocessorEdges();
     testFrameGeneration();
     testHdrCalibration();

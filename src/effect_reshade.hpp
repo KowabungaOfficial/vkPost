@@ -118,9 +118,16 @@ namespace vkPost
         // how often the shader writes to the reshade back buffer
         // we need to flip the "backbuffer" after each write if there is a next one
         int                      outputWrites = 0;
+        // passes after the last write read the back buffer (what they see has to be the result, as in ReShade: they keep it
+        // for the next frame, say): the last write goes to an image that can be read, which is copied to the output then
+        bool                     copyToOutput = false;
         std::vector<VkImage>     backBufferImages;
         std::vector<VkImageView> backBufferImageViewsUNORM;
         std::vector<VkImageView> backBufferImageViewsSRGB;
+        // what a shader's DEPTH texture is without a depth buffer: 0, as in ReShade
+        VkImage        noDepthImage     = VK_NULL_HANDLE;
+        VkDeviceMemory noDepthMemory    = VK_NULL_HANDLE;
+        VkImageView    noDepthImageView = VK_NULL_HANDLE;
         // one uniform buffer per swapchain image: the CPU writes the buffer of a frame while earlier frames still run
         std::vector<VkBuffer>        uniformBuffers;
         std::vector<VkDeviceMemory>  uniformBufferMemory;
@@ -134,6 +141,7 @@ namespace vkPost
         // records passes [begin, end) of passList
         void          recordPasses(size_t begin, size_t end, uint32_t imageIndex, VkCommandBuffer commandBuffer);
         void          recordBackBufferCopy(size_t pass, uint32_t imageIndex, VkCommandBuffer commandBuffer);
+        void          recordImageCopy(VkImage source, VkImage target, VkCommandBuffer commandBuffer);
         void          checkStorageFormat(const reshadefx::effect::texture& texture); // throws if compute shaders can't write it
         void          recordComputePass(VkCommandBuffer                  commandBuffer,
                                         const reshadefx::effect::pass& pass,

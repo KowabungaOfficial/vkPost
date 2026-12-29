@@ -175,14 +175,25 @@ namespace vkPost
             }
             if (module.textures[i].semantic == "DEPTH")
             {
-                textureImageViewsUNORM[module.textures[i].unique_name] = inputImageViewsUNORM;
-                renderImageViewsUNORM[module.textures[i].unique_name]  = inputImageViewsUNORM;
-
-                textureImageViewsSRGB[module.textures[i].unique_name] = inputImageViewsSRGB;
-                renderImageViewsSRGB[module.textures[i].unique_name]  = inputImageViewsSRGB;
-
-                textureFormatsUNORM[module.textures[i].unique_name] = inputOutputFormatUNORM;
-                textureFormatsSRGB[module.textures[i].unique_name]  = inputOutputFormatSRGB;
+                if (!noDepthImageView)
+                {
+                    const VkExtent3D    one   = {1, 1, 1};
+                    const unsigned char zero  = 0;
+                    noDepthImage              = createImages(pLogicalDevice,
+                                                1,
+                                                one,
+                                                VK_FORMAT_R8_UNORM,
+                                                VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                                noDepthMemory)[0];
+                    uploadToImage(pLogicalDevice, noDepthImage, one, 1, &zero);
+                    noDepthImageView = createImageViews(pLogicalDevice, VK_FORMAT_R8_UNORM, std::vector<VkImage>(1, noDepthImage))[0];
+                }
+                const std::vector<VkImageView> views(inputImages.size(), noDepthImageView);
+                textureImageViewsUNORM[module.textures[i].unique_name] = views;
+                textureImageViewsSRGB[module.textures[i].unique_name]  = views;
+                textureFormatsUNORM[module.textures[i].unique_name]    = VK_FORMAT_R8_UNORM;
+                textureFormatsSRGB[module.textures[i].unique_name]     = VK_FORMAT_R8_UNORM;
                 continue;
             }
             VkExtent3D textureExtent = {module.textures[i].width, module.textures[i].height, depth};
@@ -481,8 +492,21 @@ namespace vkPost
             if (pass->cs_entry_point.empty() && pass->render_target_names[0] == "")
             {
                 outputWrites++;
+                copyToOutput = false;
+            }
+            else if (outputWrites > 0)
+            {
+                copyToOutput = copyToOutput || std::any_of(pass->sampler_bindings.begin(), pass->sampler_bindings.end(), [&](const auto& binding) {
+                                   const std::string& name = module.samplers[binding.index].texture_name;
+                                   return std::any_of(module.textures.begin(), module.textures.end(), [&](const auto& texture) {
+                                       return texture.unique_name == name && texture.semantic == "COLOR";
+                                   });
+                               });
             }
         }
+        // the copy at the end counts as a write
+        if (copyToOutput)
+            outputWrites++;
 
         // if there is only one outputWrite, we can directly write to outputImages
         if (outputWrites > 1)
@@ -768,9 +792,13 @@ namespace vkPost
             {
                 // pixels the pass doesn't write must show the back buffer as it is
                 const std::vector<VkImage>& target = outputToBackBuffer ? backBufferImages : outputImages;
-                const bool drawsTriangles = pass.topology == reshadefx::effect::primitive_topology::triangle_list
-                                            || pass.topology == reshadefx::effect::primitive_topology::triangle_strip;
-                if (pass.blend_enable[0] || pass.stencil_enable || !drawsTriangles || spirvEntryPointDiscards(spirvCode, pass.ps_entry_point))
+                // (one triangle covers the screen, as ReShade's own vertex shader draws it; more vertices are letters, sprites
+                // or other parts of it)
+                const bool coversScreen = pass.num_vertices == 3
+                                          && (pass.topology == reshadefx::effect::primitive_topology::triangle_list
+                                              || pass.topology == reshadefx::effect::primitive_topology::triangle_strip);
+                if (pass.blend_enable[0] || pass.stencil_enable || !coversScreen || (pass.render_target_write_mask[0] & 0xf) != 0xf
+                    || spirvEntryPointDiscards(spirvCode, pass.ps_entry_point))
                 {
                     if (currentBackBuffer == outputImages && !outputCopyable)
                     {
@@ -976,6 +1004,9 @@ namespace vkPost
 
     void ReshadeEffect::useDepthImage(VkImageView depthImageView)
     {
+        for (auto& uniform : uniforms)
+            uniform->setDepthReady(depthImageView != VK_NULL_HANDLE);
+
         std::vector<std::string> depthTextureNames;
 
         for (auto& texture : module.textures)
@@ -997,8 +1028,7 @@ namespace vkPost
                     {
                         VkDescriptorImageInfo imageInfo;
                         imageInfo.sampler = samplers[i];
-                        // Use a input image if there is no depth image to prevent a crash
-                        imageInfo.imageView   = depthImageView ? depthImageView : inputImageViewsUNORM[j];
+                        imageInfo.imageView   = depthImageView ? depthImageView : noDepthImageView;
                         imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
                         VkWriteDescriptorSet writeDescriptorSet = {};
@@ -1134,6 +1164,12 @@ namespace vkPost
         }
 
         recordPasses(passList.setupCount, passList.passes.size(), imageIndex, commandBuffer);
+        // no pass writes the back buffer (a technique that only fills textures, for a later one or a shared one like iMMERSE's
+        // Launchpad): the picture goes on as it is
+        if (outputWrites == 0)
+            recordImageCopy(inputImages[imageIndex], outputImages[imageIndex], commandBuffer);
+        else if (copyToOutput)
+            recordImageCopy(backBufferImages[imageIndex], outputImages[imageIndex], commandBuffer);
         pLogicalDevice->vkd.CmdPipelineBarrier(commandBuffer,
                                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -1307,6 +1343,12 @@ namespace vkPost
 
     void ReshadeEffect::recordBackBufferCopy(size_t pass, uint32_t imageIndex, VkCommandBuffer commandBuffer)
     {
+        recordImageCopy(keepSources[pass][imageIndex], keepTargets[pass][imageIndex], commandBuffer);
+    }
+
+    // a copy of a back buffer image to another one, both for sampling before and after it
+    void ReshadeEffect::recordImageCopy(VkImage source, VkImage target, VkCommandBuffer commandBuffer)
+    {
         VkImageMemoryBarrier barriers[2] = {};
         for (auto& barrier : barriers)
         {
@@ -1315,13 +1357,13 @@ namespace vkPost
             barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             barrier.subresourceRange    = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         }
-        barriers[0].image         = keepSources[pass][imageIndex];
+        barriers[0].image         = source;
         barriers[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
         barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         barriers[0].oldLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         barriers[0].newLayout     = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         // the old contents of the target don't matter, earlier passes may still read them
-        barriers[1].image         = keepTargets[pass][imageIndex];
+        barriers[1].image         = target;
         barriers[1].srcAccessMask = 0;
         barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         barriers[1].oldLayout     = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -1335,9 +1377,9 @@ namespace vkPost
         copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         copy.extent         = {imageExtent.width, imageExtent.height, 1};
         pLogicalDevice->vkd.CmdCopyImage(commandBuffer,
-                                         keepSources[pass][imageIndex],
+                                         source,
                                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                         keepTargets[pass][imageIndex],
+                                         target,
                                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                          1,
                                          &copy);
@@ -1564,6 +1606,8 @@ namespace vkPost
         }
 
         pLogicalDevice->vkd.DestroyImage(pLogicalDevice->device, stencilImage, nullptr);
+        pLogicalDevice->vkd.DestroyImage(pLogicalDevice->device, noDepthImage, nullptr);
+        pLogicalDevice->vkd.FreeMemory(pLogicalDevice->device, noDepthMemory, nullptr);
 
         for (auto& sampler : samplers)
         {
@@ -1711,6 +1755,14 @@ namespace vkPost
             if (texture.type != reshadefx::effect::texture_type::texture_2d && !texture.semantic.empty())
             {
                 throw std::runtime_error("shader " + shaderFile + " uses the " + texture.semantic + " texture as 1D or 3D texture " + texture.name);
+            }
+            if (texture.semantic == "DEPTH"
+                && std::any_of(passList.passes.begin(), passList.passes.end(), [&](const auto* pass) {
+                       return std::find(std::begin(pass->render_target_names), std::end(pass->render_target_names), texture.unique_name)
+                              != std::end(pass->render_target_names);
+                   }))
+            {
+                throw std::runtime_error("shader " + shaderFile + " renders to the depth buffer (" + texture.name + "), which only the game does");
             }
             if (texture.semantic.empty() && convertReshadeFormat(texture.format) == VK_FORMAT_UNDEFINED)
             {

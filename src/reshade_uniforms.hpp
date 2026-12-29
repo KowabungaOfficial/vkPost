@@ -6,6 +6,9 @@
 #include <iostream>
 #include <vector>
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <variant>
 
@@ -22,11 +25,45 @@ namespace vkPost
     {
     public:
         void virtual update(void* mapedBuffer) = 0;
+        // whether the shader's DEPTH texture is the game's depth buffer
+        virtual void setDepthReady(bool /*ready*/) {}
         virtual ~ReshadeUniform(){};
 
     protected:
-        uint32_t offset;
-        uint32_t size;
+        void setTarget(const reshadefx::effect::uniform& uniformInfo)
+        {
+            offset = uniformInfo.offset;
+            size   = uniformInfo.size;
+            type   = uniformInfo.type;
+        }
+        // writes the values as what the shader declares the uniform as, and no more of them than it has room for
+        // (a float for the frame count, one float for a mouse position)
+        template<typename T>
+        void write(void* buffer, std::initializer_list<T> values) const
+        {
+            uint32_t at = 0;
+            for (const T value : values)
+            {
+                if ((at + 1) * sizeof(uint32_t) > size || at >= type.components())
+                    return;
+                uint32_t bits;
+                if (type.is_floating_point())
+                {
+                    const float f = static_cast<float>(value);
+                    std::memcpy(&bits, &f, sizeof(bits));
+                }
+                else if (type.is_boolean())
+                    bits = value != T(0) ? 1 : 0;
+                else
+                    bits = static_cast<uint32_t>(static_cast<int64_t>(value));
+                std::memcpy(static_cast<uint8_t*>(buffer) + offset + at * sizeof(uint32_t), &bits, sizeof(bits));
+                at++;
+            }
+        }
+
+        uint32_t        offset = 0;
+        uint32_t        size   = 0;
+        reshadefx::type type   = {};
     };
 
     // pConfig: uniforms without a source annotation can be set in the config under their name
@@ -67,7 +104,7 @@ namespace vkPost
         virtual ~FrameCountUniform();
 
     private:
-        int32_t count = 0;
+        uint32_t count = 0;
     };
 
     class DateUniform : public ReshadeUniform
@@ -87,6 +124,7 @@ namespace vkPost
 
     private:
         std::chrono::time_point<std::chrono::high_resolution_clock> start;
+        uint32_t                                                    frames = 0;
     };
 
     class PingPongUniform : public ReshadeUniform
@@ -100,7 +138,7 @@ namespace vkPost
         std::chrono::time_point<std::chrono::high_resolution_clock> lastFrame;
 
         float min             = 0.0f;
-        float max             = 0.0f;
+        float max             = 1.0f;
         float stepMin         = 0.0f;
         float stepMax         = 0.0f;
         float smoothing       = 0.0f;
@@ -115,7 +153,7 @@ namespace vkPost
         virtual ~RandomUniform();
 
     private:
-        int max = 0;
+        int max = RAND_MAX;
         int min = 0;
     };
 
@@ -156,7 +194,11 @@ namespace vkPost
     public:
         DepthUniform(reshadefx::effect::uniform uniformInfo);
         void virtual update(void* mapedBuffer) override;
+        void setDepthReady(bool isReady) override { ready = isReady; }
         virtual ~DepthUniform();
+
+    private:
+        bool ready = false;
     };
 
     class RuntimeUniform : public ReshadeUniform
@@ -167,7 +209,6 @@ namespace vkPost
         virtual ~RuntimeUniform();
 
     private:
-        reshadefx::type type;
         std::variant<std::monostate, std::vector<float>, std::vector<int32_t>, std::vector<uint32_t>, bool> defaultValue;
         std::string pathname;
         int projId;

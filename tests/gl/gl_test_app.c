@@ -13,6 +13,7 @@
 //     --weapon clear|buffer|corner|query   with --depth: draws 3000 vertices with that depth, clears the depth to 1.0
 //                            (with glClear, glClearBufferfv, only in a corner, or glClear in a query) and draws 6, like a
 //                            game its weapon
+//     --picture FILE.ppm     draws this picture (binary PPM) instead, at its size: --size is what it should be
 //     --resize-at N          make the window larger at frame N
 //     --wait-ms N            wait after every frame (for screenshots and keys from outside)
 //     --debug                a debug context: OpenGL errors that vkPost causes are printed as "GL DEBUG ERROR: ..."
@@ -55,6 +56,7 @@ static int         resizeAt = -1;
 static int         waitMs  = 0;
 static int         debug   = 0;
 static int         partial = 0;
+static const char* pictureFile = "";
 
 typedef void (*SwapGlx)(Display*, GLXDrawable);
 typedef EGLBoolean (*SwapEgl)(EGLDisplay, EGLSurface);
@@ -252,6 +254,56 @@ static void drawNothing(int vertices)
     p_glBindVertexArray(0);
 }
 
+// the picture of --picture into the framebuffer that is bound for drawing; its first row is the top one
+static void drawPictureFile(int h)
+{
+    static GLuint pictureFbo, pictureTexture;
+    static int    pictureWidth, pictureHeight;
+    GLint         target = 0;
+    p_glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &target);
+    if (!pictureFbo)
+    {
+        FILE* file = fopen(pictureFile, "rb");
+        if (!file || fscanf(file, "P6 %d %d 255", &pictureWidth, &pictureHeight) != 2 || pictureWidth < 1 || pictureHeight < 1
+            || pictureWidth > 16384 || pictureHeight > 16384)
+        {
+            fprintf(stderr, "can't read the picture %s\n", pictureFile);
+            exit(2);
+        }
+        fgetc(file);
+        const size_t   pixels = (size_t) pictureWidth * (size_t) pictureHeight;
+        unsigned char* rgb    = malloc(pixels * 3);
+        unsigned char* rgba   = malloc(pixels * 4);
+        if (!rgb || !rgba || fread(rgb, 3, pixels, file) != pixels)
+        {
+            fprintf(stderr, "the picture %s is too short\n", pictureFile);
+            exit(2);
+        }
+        fclose(file);
+        for (size_t i = 0; i < pixels; i++)
+        {
+            memcpy(rgba + i * 4, rgb + i * 3, 3);
+            rgba[i * 4 + 3] = 255;
+        }
+        p_glGenTextures(1, &pictureTexture);
+        p_glBindTexture(GL_TEXTURE_2D, pictureTexture);
+        p_glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        p_glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, pictureWidth, pictureHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        p_glGenFramebuffers(1, &pictureFbo);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, pictureFbo);
+        p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pictureTexture, 0);
+        free(rgb);
+        free(rgba);
+    }
+    p_glDisable(GL_SCISSOR_TEST);
+    p_glBindFramebuffer(GL_READ_FRAMEBUFFER, pictureFbo);
+    p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint) target);
+    p_glBlitFramebuffer(0, 0, pictureWidth, pictureHeight, 0, h, pictureWidth, h - pictureHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    p_glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint) target);
+    p_glEnable(GL_SCISSOR_TEST);
+}
+
 static void drawPicture(int w, int h)
 {
     const int toScene = !strcmp(depthMode, "fbo");
@@ -296,15 +348,22 @@ static void drawPicture(int w, int h)
         if (inQuery)
             p_glEndQuery(GL_ANY_SAMPLES_PASSED);
     }
-    p_glScissor(0, h / 2, w, h - h / 2);
-    p_glClearColor(0.8f, 0.2f, 0.2f, 1.0f);
-    p_glClear(GL_COLOR_BUFFER_BIT);
-    p_glScissor(0, 0, w, h / 2);
-    p_glClearColor(0.2f, 0.2f, 0.8f, 1.0f);
-    p_glClear(GL_COLOR_BUFFER_BIT);
-    p_glScissor(0, h - 16, 16, 16);
-    p_glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
-    p_glClear(GL_COLOR_BUFFER_BIT);
+    if (*pictureFile)
+    {
+        drawPictureFile(h);
+    }
+    else
+    {
+        p_glScissor(0, h / 2, w, h - h / 2);
+        p_glClearColor(0.8f, 0.2f, 0.2f, 1.0f);
+        p_glClear(GL_COLOR_BUFFER_BIT);
+        p_glScissor(0, 0, w, h / 2);
+        p_glClearColor(0.2f, 0.2f, 0.8f, 1.0f);
+        p_glClear(GL_COLOR_BUFFER_BIT);
+        p_glScissor(0, h - 16, 16, 16);
+        p_glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
+        p_glClear(GL_COLOR_BUFFER_BIT);
+    }
     if (toScene)
     {
         // into the window, like a game's last pass
@@ -520,6 +579,8 @@ int main(int argc, char** argv)
             debug = 1;
         else if (!strcmp(argv[i], "--partial"))
             partial = 1;
+        else if (!strcmp(argv[i], "--picture"))
+            pictureFile = next, i++;
     }
 
     Display* display = XOpenDisplay(NULL);
