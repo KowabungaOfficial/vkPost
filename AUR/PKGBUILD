@@ -12,7 +12,7 @@ pkgdesc='A Vulkan and OpenGL Post Processing Layer For Linux. Next Gen vkBasalt.
 arch=('x86_64')
 url='https://github.com/KowabungaOfficial/vkPost'
 license=('Zlib')
-depends=('glibc' 'gcc-libs' 'libx11')
+depends=('glibc' 'libgcc' 'libstdc++' 'libx11')
 makedepends=('glslang' 'meson' 'ninja' 'spirv-headers' 'vulkan-headers' 'wayland' 'libxkbcommon')
 optdepends=('reshade-shaders-git: collection of shaders to use with vkPost'
             'lib32-vkpost: 32-bit games'

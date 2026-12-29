@@ -12,6 +12,10 @@ on:
         description: Publish this release to the AUR again, e.g. v0.6.2 (the Arch job builds and publishes it; leave empty for a normal CI run)
         required: false
         default: ''
+      aur_pkgrel:
+        description: The pkgrel for publishing a release to the AUR again, e.g. 2 when its package has to change (with aur_tag)
+        required: false
+        default: '1'
 
 permissions:
   contents: read
@@ -899,6 +903,7 @@ jobs:
       contents: write
     env:
       TAG: ${{ github.event.release.tag_name || inputs.aur_tag }}
+      PKGREL: ${{ inputs.aur_pkgrel || '1' }}
       GH_TOKEN: ${{ github.token }}
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
     steps:
@@ -919,9 +924,12 @@ jobs:
         run: |
           VERSION="${TAG#v}"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          case "$PKGREL" in [1-9]|[1-9][0-9]) ;; *) echo "::error::aur_pkgrel is a number, not $PKGREL"; exit 1 ;; esac
           for dir in AUR AUR/32bit; do
-            sed -i "s/^pkgver=.*/pkgver=$VERSION/; s/^pkgrel=.*/pkgrel=1/" "$dir/PKGBUILD"
+            sed -i "s/^pkgver=.*/pkgver=$VERSION/; s/^pkgrel=.*/pkgrel=$PKGREL/" "$dir/PKGBUILD"
           done
+          # releases up to 1.2.0 depend on gcc-libs, which Arch split into libgcc, libstdc++ and others (December 2026)
+          sed -i "s/'gcc-libs'/'libgcc' 'libstdc++'/" AUR/PKGBUILD
           chown -R builder: AUR
           # no -debug packages in the release, they are big and nobody installs them from there
           sed -i -E 's/^(OPTIONS=\(.*[( ])debug([ )])/\1!debug\2/' /etc/makepkg.conf
