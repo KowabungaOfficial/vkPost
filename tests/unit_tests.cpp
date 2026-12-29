@@ -25,6 +25,7 @@
 #include "translations.hpp"
 #include "icc_profile.hpp"
 #include "screenshot.hpp"
+#include "presentation.hpp"
 
 #include <chrono>
 #include <clocale>
@@ -2288,6 +2289,71 @@ namespace
     }
 
     // the HDR calibration: its pattern, the options it sets and that it is never in the config file
+    void testFrameGeneration()
+    {
+        auto mode = [](const std::string& options, std::vector<std::string>* errors = nullptr) {
+            Sandbox sandbox;
+            sandbox.write("vkPost.conf", options);
+            Config config;
+            return configuredPresentation(&config, errors);
+        };
+        // on, 2, 3, 4 and the ways of writing on
+        for (const char* on : {"on", "true", "yes", "1", "2", "2x", "ON"})
+        {
+            const PresentationMode m = mode(std::string("frameGeneration = ") + on + "\n");
+            CHECK(m.kind == PresentationMode::FrameGeneration && m.extraFrames == 1 && !m.adaptive);
+        }
+        CHECK(mode("frameGeneration = 3\n").extraFrames == 2 && mode("frameGeneration = 3x\n").extraFrames == 2);
+        CHECK(mode("frameGeneration = 4\n").extraFrames == 3);
+        CHECK(mode("frameGeneration = 4\n").rate() == "4x" && mode("frameGeneration = 4\n").name() == "frame generation");
+        // adaptive: up to frameGenerationMax (2 to 4)
+        const PresentationMode adaptive = mode("frameGeneration = adaptive\n");
+        CHECK(adaptive.kind == PresentationMode::FrameGeneration && adaptive.adaptive && adaptive.extraFrames == 3);
+        CHECK(adaptive.name() == "adaptive frame generation" && adaptive.rate() == "up to 4x");
+        CHECK(mode("frameGeneration = auto\nframeGenerationMax = 3\n").extraFrames == 2);
+        std::vector<std::string> errors;
+        CHECK(mode("frameGeneration = adaptive\nframeGenerationMax = 9\n", &errors).extraFrames == 3 && errors.size() == 1);
+        // a new mode is another swapchain: 2x and adaptive, 3x and 4x differ
+        CHECK(mode("frameGeneration = on\n") != adaptive && mode("frameGeneration = 3\n") != mode("frameGeneration = 4\n"));
+        // off, and what isn't a value
+        for (const char* off : {"off", "false", "no", "0"})
+            CHECK(mode(std::string("frameGeneration = ") + off + "\n").kind == PresentationMode::None);
+        errors.clear();
+        CHECK(mode("frameGeneration = 5\n", &errors).kind == PresentationMode::None && errors.size() == 1);
+        CHECK(mode("frameGeneration = 4\ncrtBeam = on\n").kind == PresentationMode::FrameGeneration);
+
+        // adaptive: the frames per game frame that fill the refresh rate
+        const double ms = 1e6;
+        CHECK(adaptiveFrameRate(1000.0 / 60 * ms, 60.0, 4, 1) == 1);  // the game at the refresh rate: none generated
+        CHECK(adaptiveFrameRate(1000.0 / 30 * ms, 60.0, 4, 1) == 2);  // half the refresh rate: 2x
+        CHECK(adaptiveFrameRate(1000.0 / 40 * ms, 144.0, 4, 2) == 3); // 40 on 144 Hz: 3x (120), 4x doesn't fit
+        CHECK(adaptiveFrameRate(1000.0 / 30 * ms, 240.0, 4, 1) == 4); // more than fits: the most
+        CHECK(adaptiveFrameRate(1000.0 / 30 * ms, 240.0, 3, 1) == 3);
+        CHECK(adaptiveFrameRate(1000.0 / 200 * ms, 60.0, 4, 3) == 1); // faster than the screen
+        // a game at about the refreshes of a number gets it (vsync slows it by the little that is missing), a game just
+        // below gets the number below
+        CHECK(adaptiveFrameRate(1.96 / 120.0 * 1e9, 120.0, 4, 1) == 2);
+        CHECK(adaptiveFrameRate(1.93 / 120.0 * 1e9, 120.0, 4, 1) == 1);
+        CHECK(adaptiveFrameRate(4.2 / 144.0 * 1e9, 144.0, 4, 3) == 4);
+        // the margin: fewer only once clearly below the current number
+        CHECK(adaptiveFrameRate(3.9 / 144.0 * 1e9, 144.0, 4, 4) == 4);
+        CHECK(adaptiveFrameRate(1.93 / 120.0 * 1e9, 120.0, 4, 2) == 2);
+        CHECK(adaptiveFrameRate(3.85 / 144.0 * 1e9, 144.0, 4, 4) == 3);
+        CHECK(adaptiveFrameRate(1.5 / 120.0 * 1e9, 120.0, 4, 2) == 1);
+        // nothing measured yet: as it is
+        CHECK(adaptiveFrameRate(0.0, 144.0, 4, 2) == 2 && adaptiveFrameRate(5e6, 0.0, 4, 3) == 3 && adaptiveFrameRate(0.0, 0.0, 4, 0) == 1);
+
+        // the passes' names carry their arguments
+        CHECK(frameGenerationEffectName(1, 3) == frameGenerationEffect + ":1:3");
+        CHECK(temporalUpscaleEffectName(1280, 720, 50) == temporalUpscaleEffect + ":1280:720:50");
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf", "effects = cas\n");
+        Config config;
+        CHECK(resolveReshadeEffect(&config, frameGenerationEffectName(2, 4)).embedded != nullptr);
+        CHECK(resolveReshadeEffect(&config, frameGenerationEffect).embedded != nullptr);
+        CHECK(resolveReshadeEffect(&config, temporalUpscaleEffectName(640, 360, 0)).embedded != nullptr);
+    }
+
     void testHdrCalibration()
     {
         auto pq = [](float nits) {
@@ -2675,6 +2741,7 @@ int main()
     testDepthTracker();
     testReshadeWindowsIncludes();
     testReshadePreprocessorEdges();
+    testFrameGeneration();
     testHdrCalibration();
     testMenuMouse();
     testTranslations();

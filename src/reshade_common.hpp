@@ -18,6 +18,12 @@ namespace vkPost
 {
     // the name of frame generation's ReShade effect (shader/fx/FrameGen.fx), made by vkPost for frameGeneration = on
     inline const std::string frameGenerationEffect = "vkpost_framegen";
+    // the frame generation's pass for the frame at k/n of the way from the last frame to this one: vkpost_framegen:k:n
+    std::string frameGenerationEffectName(uint32_t k, uint32_t n);
+    // temporal upscaling's pass (upscale = temporal) from the game's size, with sharpness 0 to 100:
+    // vkpost_temporal:WIDTH:HEIGHT:SHARPNESS
+    inline const std::string temporalUpscaleEffect = "vkpost_temporal";
+    std::string temporalUpscaleEffectName(uint32_t inputWidth, uint32_t inputHeight, int sharpness);
 
     class Config;
     struct ReshadePreset;

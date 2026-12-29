@@ -10,6 +10,7 @@
 #include <string>
 #include <memory>
 #include <cstring>
+#include <cmath>
 #include <chrono>
 #include <algorithm>
 #include <stdexcept>
@@ -797,17 +798,28 @@ namespace vkPost
         }
         else if (presentation.kind == PresentationMode::FrameGeneration)
         {
-            // the frame in between (shown first), then the frame itself into the swapchain image
+            // the frames in between (shown first, at k / (generated + 1) of the way), each into its set of images, then the
+            // frame itself into the swapchain image; adaptive: as many as it chose
+            const uint32_t generated = presentation.adaptive ? std::min(pLogicalSwapchain->adaptiveFrames ? pLogicalSwapchain->adaptiveFrames - 1 : 1u,
+                                                                        presentation.extraFrames)
+                                                             : presentation.extraFrames;
+            pLogicalSwapchain->generatedFrames = 0;
             try
             {
-                pLogicalSwapchain->effects.push_back(std::make_shared<ReshadeEffect>(pLogicalDevice,
-                                                                                     pLogicalSwapchain->outputFormat,
-                                                                                     pLogicalSwapchain->outputExtent,
-                                                                                     pLogicalSwapchain->presentSource,
-                                                                                     pLogicalSwapchain->generatedImages,
-                                                                                     pConfig.get(),
-                                                                                     frameGenerationEffect,
-                                                                                     pLogicalSwapchain->outputColorSpace));
+                for (uint32_t k = 0; k < generated; k++)
+                {
+                    const std::vector<VkImage> set(pLogicalSwapchain->generatedImages.begin() + size_t(k) * imageCount,
+                                                   pLogicalSwapchain->generatedImages.begin() + size_t(k + 1) * imageCount);
+                    pLogicalSwapchain->effects.push_back(std::make_shared<ReshadeEffect>(pLogicalDevice,
+                                                                                         pLogicalSwapchain->outputFormat,
+                                                                                         pLogicalSwapchain->outputExtent,
+                                                                                         pLogicalSwapchain->presentSource,
+                                                                                         set,
+                                                                                         pConfig.get(),
+                                                                                         frameGenerationEffectName(k + 1, generated + 1),
+                                                                                         pLogicalSwapchain->outputColorSpace));
+                }
+                pLogicalSwapchain->generatedFrames = generated;
             }
             catch (const std::exception& e)
             {
@@ -1709,7 +1721,8 @@ namespace vkPost
             info.imageUsage                   = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
             pLogicalSwapchain->presentSource  = createFakeSwapchainImages(pLogicalDevice, info, pLogicalSwapchain->imageCount, pLogicalSwapchain->presentSourceMemory);
             if (presentation.kind == PresentationMode::FrameGeneration)
-                pLogicalSwapchain->generatedImages = createFakeSwapchainImages(pLogicalDevice, info, pLogicalSwapchain->imageCount, pLogicalSwapchain->generatedMemory);
+                pLogicalSwapchain->generatedImages = createFakeSwapchainImages(
+                    pLogicalDevice, info, pLogicalSwapchain->imageCount * presentation.extraFrames, pLogicalSwapchain->generatedMemory);
         }
         if (presentation.kind != PresentationMode::None)
         {
@@ -1886,7 +1899,10 @@ namespace vkPost
             }
             case PresentationMode::FrameGeneration:
             {
-                VkImage generated = pLogicalSwapchain->generatedImages[gameIndex];
+                const size_t at = size_t(e) * pLogicalSwapchain->imageCount + gameIndex;
+                if (at >= pLogicalSwapchain->generatedImages.size())
+                    break;
+                VkImage generated = pLogicalSwapchain->generatedImages[at];
                 transition(generated, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
                 transition(target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
                 VkImageCopy copy    = {};
@@ -1905,10 +1921,12 @@ namespace vkPost
         ASSERT_VULKAN(result);
     }
 
-    // Presents count frames of vkPost's own (black frames, CRT subframes, the generated frame) of the game's frame in
+    // Presents count frames of vkPost's own (black frames, CRT subframes, the generated frames) of the game's frame in
     // gameIndex, each in a swapchain image vkPost acquires, in the game's call of vkQueuePresentKHR (the swapchain is
-    // the game's to use there) and without globalLock but to record them. Returns the worst result.
-    VkResult presentExtraFrames(LogicalDevice* pLogicalDevice, VkQueue queue, VkSwapchainKHR swapchain, uint32_t gameIndex, uint32_t count)
+    // the game's to use there) and without globalLock but to record them; spacingNs: the time after each (frame
+    // generation without vsync). Returns the worst result.
+    VkResult presentExtraFrames(
+        LogicalDevice* pLogicalDevice, VkQueue queue, VkSwapchainKHR swapchain, uint32_t gameIndex, uint32_t count, uint64_t spacingNs = 0)
     {
         const uint64_t second = 1000000000ull;
         VkResult       worst  = VK_SUCCESS;
@@ -1976,8 +1994,43 @@ namespace vkPost
                 return presented == VK_ERROR_OUT_OF_DATE_KHR ? VK_SUBOPTIMAL_KHR : presented;
             if (presented == VK_SUBOPTIMAL_KHR)
                 worst = VK_SUBOPTIMAL_KHR;
+            if (spacingNs)
+                std::this_thread::sleep_for(std::chrono::nanoseconds(spacingNs));
         }
         return worst;
+    }
+
+    // the refresh rate of the swapchain's screen for adaptive frame generation: refreshRate, else the monitor's (X11 and
+    // XWayland: the one the window is on; Wayland: the fastest screen), else 60. With globalLock.
+    double refreshRateFor(LogicalSwapchain* pLogicalSwapchain, uint64_t now)
+    {
+        const double configured = pConfig->getOption<float>("refreshRate", 0.0f);
+        if (configured > 0.0)
+            return std::clamp(configured, 24.0, 1000.0);
+        if (pLogicalSwapchain->refreshHz > 0.0 && now - pLogicalSwapchain->refreshCheckNs < 10000000000ull)
+            return pLogicalSwapchain->refreshHz;
+        pLogicalSwapchain->refreshCheckNs = now;
+        double found                      = 0.0;
+#if VKPOST_XCB
+        if (pLogicalSwapchain->x11Window)
+            found = x11::refreshRateOf(pLogicalSwapchain->x11Window);
+#endif
+#if VKPOST_WAYLAND
+        if (found <= 0.0)
+            found = waylandRefreshRate();
+#endif
+        if (found <= 0.0)
+        {
+            static bool told = false;
+            if (!told)
+                Logger::info("frame generation: the screen's refresh rate is unknown, 60 Hz is taken (refreshRate = 144 sets it)");
+            told = true;
+            found = 60.0;
+        }
+        if (std::fabs(found - pLogicalSwapchain->refreshHz) > 0.5)
+            Logger::info("frame generation: the screen shows " + std::to_string(int(std::lround(found))) + " frames a second");
+        pLogicalSwapchain->refreshHz = found;
+        return found;
     }
 
     // depthCapture, see below
@@ -2306,7 +2359,8 @@ namespace vkPost
         VkSwapchainKHR   extraSwapchain = VK_NULL_HANDLE;
         PresentationMode extraMode;
         uint32_t         gameIndex  = 0;
-        uint64_t         halfFrame  = 0; // frame generation without vsync: the time between its frame and the game's
+        uint64_t         halfFrame  = 0; // frame generation without vsync: the time between its frames and the game's
+        uint32_t         extraCount = 0;
         // (frame generation: not on the frame of a screenshot, which is shown without a frame before it; none while the HDR
         // calibration's pattern is shown)
         if (logicalSwapchains.size() == 1 && pPresentInfo->swapchainCount == 1 && control.effectsActive() && !control.hdrCalibration
@@ -2318,15 +2372,46 @@ namespace vkPost
             extraMode                           = pLogicalSwapchain->presentation;
             gameIndex                           = imageIndices[0];
             const uint64_t now                  = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            pLogicalSwapchain->lastIntervalNs = 0.0;
             if (pLogicalSwapchain->lastPresentNs)
             {
-                const double interval      = double(now - pLogicalSwapchain->lastPresentNs);
+                const double interval             = double(now - pLogicalSwapchain->lastPresentNs);
+                pLogicalSwapchain->lastIntervalNs = interval;
                 pLogicalSwapchain->frameNs = pLogicalSwapchain->frameNs > 0.0 ? 0.9 * pLogicalSwapchain->frameNs + 0.1 * interval : interval;
             }
             pLogicalSwapchain->lastPresentNs = now;
             const bool vsync = pLogicalSwapchain->presentMode == VK_PRESENT_MODE_FIFO_KHR || pLogicalSwapchain->presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+            extraCount       = extraMode.kind == PresentationMode::FrameGeneration ? pLogicalSwapchain->generatedFrames : extraMode.extraFrames;
             if (extraMode.kind == PresentationMode::FrameGeneration && !vsync)
-                halfFrame = uint64_t(std::min(pLogicalSwapchain->frameNs * 0.5, 50e6));
+                halfFrame = uint64_t(std::min(pLogicalSwapchain->frameNs / double(extraCount + 1), 50e6));
+            // adaptive frame generation: the game's own time for a frame (the time between its presents without what vkPost's
+            // presents took, the fps limiter's waits count as the game's) against the screen's refresh rate, looked at every
+            // second; another number of frames builds its passes again
+            if (extraMode.kind == PresentationMode::FrameGeneration && extraMode.adaptive)
+            {
+                if (pLogicalSwapchain->lastIntervalNs > 0.0)
+                {
+                    const double game              = std::max(pLogicalSwapchain->lastIntervalNs - double(pLogicalSwapchain->ownPresentNs), 5e5);
+                    pLogicalSwapchain->gameFrameNs = pLogicalSwapchain->gameFrameNs > 0.0 ? 0.9 * pLogicalSwapchain->gameFrameNs + 0.1 * game : game;
+                }
+                if (now - pLogicalSwapchain->adaptiveCheckNs > 1000000000ull && pLogicalSwapchain->gameFrameNs > 0.0)
+                {
+                    pLogicalSwapchain->adaptiveCheckNs = now;
+                    const double   refresh             = refreshRateFor(pLogicalSwapchain, now);
+                    const uint32_t current             = pLogicalSwapchain->generatedFrames + 1;
+                    const uint32_t wanted = adaptiveFrameRate(pLogicalSwapchain->gameFrameNs, refresh, extraMode.extraFrames + 1, current);
+                    Logger::debug("adaptive frame generation: the game's frame " + std::to_string(pLogicalSwapchain->gameFrameNs / 1e6) + " ms, "
+                                  + std::to_string(refresh) + " Hz, " + std::to_string(current) + "x now, " + std::to_string(wanted) + "x fits");
+                    if (wanted != current)
+                    {
+                        Logger::info("adaptive frame generation: " + std::to_string(wanted) + "x (the game makes "
+                                     + std::to_string(int(std::lround(1e9 / pLogicalSwapchain->gameFrameNs))) + " frames a second, the screen shows "
+                                     + std::to_string(int(std::lround(refresh))) + ")");
+                        pLogicalSwapchain->adaptiveFrames = wanted;
+                        pLogicalSwapchain->rebuildPending = true;
+                    }
+                }
+            }
         }
 
         // vkQueuePresentKHR can block for a long time with vsync, don't keep other threads waiting meanwhile
@@ -2339,19 +2424,23 @@ namespace vkPost
         if (!early)
             control.limiter.wait(window);
         // frame generation: its frame first, the game's half a frame later (with vsync, the next refresh)
-        VkResult extraResult = VK_SUCCESS;
-        if (extraSwapchain != VK_NULL_HANDLE && extraMode.kind == PresentationMode::FrameGeneration)
-        {
-            extraResult = presentExtraFrames(pLogicalDevice, queue, extraSwapchain, gameIndex, extraMode.extraFrames);
-            if (halfFrame)
-                std::this_thread::sleep_for(std::chrono::nanoseconds(halfFrame));
-        }
+        VkResult       extraResult = VK_SUCCESS;
+        const uint64_t ownStart    = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (extraSwapchain != VK_NULL_HANDLE && extraMode.kind == PresentationMode::FrameGeneration && extraCount)
+            extraResult = presentExtraFrames(pLogicalDevice, queue, extraSwapchain, gameIndex, extraCount, halfFrame);
         VkResult presented = pLogicalDevice->vkd.QueuePresentKHR(queue, &presentInfo);
         // black frames and CRT subframes after the game's frame
         if (extraSwapchain != VK_NULL_HANDLE && extraMode.kind != PresentationMode::FrameGeneration && presented >= 0)
-            extraResult = presentExtraFrames(pLogicalDevice, queue, extraSwapchain, gameIndex, extraMode.extraFrames);
+            extraResult = presentExtraFrames(pLogicalDevice, queue, extraSwapchain, gameIndex, extraCount);
         if (presented == VK_SUCCESS && extraResult != VK_SUCCESS)
             presented = extraResult;
+        if (extraSwapchain != VK_NULL_HANDLE && extraMode.adaptive)
+        {
+            const uint64_t              ownEnd = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            std::lock_guard<std::mutex> relock(globalLock);
+            if (LogicalSwapchain* pLogicalSwapchain = findSwapchain(extraSwapchain))
+                pLogicalSwapchain->ownPresentNs = ownEnd - ownStart;
+        }
         if (latencyFence != VK_NULL_HANDLE)
             pLogicalDevice->vkd.WaitForFences(pLogicalDevice->device, 1, &latencyFence, VK_TRUE, 1000000000);
         if (early)

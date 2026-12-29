@@ -5,6 +5,8 @@
 #include <cstdio>
 
 #include "descriptor_set.hpp"
+#include "effect_reshade.hpp"
+#include "reshade_common.hpp"
 #include "effect_params.hpp"
 #include "effect_simple.hpp"
 #include "fake_swapchain.hpp"
@@ -28,6 +30,8 @@ namespace vkPost
             return UpscaleMode::Fsr;
         if (lower == "nis")
             return UpscaleMode::Nis;
+        if (lower == "temporal" || lower == "taau")
+            return UpscaleMode::Temporal;
         if (lower == "sharp" || lower == "sharp-bilinear" || lower == "sharpbilinear")
             return UpscaleMode::Sharp;
         if (lower == "integer" || lower == "int" || lower == "nearest")
@@ -35,7 +39,7 @@ namespace vkPost
         if (lower == "bilinear" || lower == "linear")
             return UpscaleMode::Bilinear;
         if (error)
-            *error = "upscale: unknown upscaler \"" + value + "\" (fsr, nis, sharp, integer, bilinear or off)";
+            *error = "upscale: unknown upscaler \"" + value + "\" (fsr, nis, temporal, sharp, integer, bilinear or off)";
         return UpscaleMode::Off;
     }
 
@@ -199,6 +203,22 @@ namespace vkPost
                     std::make_shared<FragmentEffect>(pLogicalDevice, format, outputExtent, fullImages, outputImages, pConfig, rcas_frag, rcas));
             }
         }
+        else if (mode == UpscaleMode::Temporal)
+        {
+            // a ReShade FX effect of the window's size reading the game's picture of its size (sampled by coordinates)
+            const int sharpness = int(std::lround(std::clamp(pConfig->getOption<float>("upscaleSharpness", 0.5f), 0.0f, 1.0f) * 100.0f));
+            passes.push_back(std::make_shared<ReshadeEffect>(pLogicalDevice,
+                                                             format,
+                                                             outputExtent,
+                                                             inputImages,
+                                                             outputImages,
+                                                             pConfig,
+                                                             temporalUpscaleEffectName(inputExtent.width, inputExtent.height, sharpness),
+                                                             encoding == 1   ? VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
+                                                             : encoding == 2 ? VK_COLOR_SPACE_HDR10_ST2084_EXT
+                                                                             : VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+                                                             false));
+        }
         else if (mode == UpscaleMode::Nis)
         {
             SpecConstants constants = nisConstantsFor(pConfig->getOption<float>("upscaleSharpness", 0.5f), encoding);
@@ -243,5 +263,24 @@ namespace vkPost
     {
         if (before)
             before->updateEffect(imageIndex);
+        for (auto& pass : passes)
+            pass->updateEffect(imageIndex);
+    }
+
+    bool UpscaleEffect::needsSetup()
+    {
+        bool needed = before && before->needsSetup();
+        for (auto& pass : passes)
+            needed = needed || pass->needsSetup();
+        return needed;
+    }
+
+    void UpscaleEffect::recordSetup(uint32_t imageIndex, VkCommandBuffer commandBuffer)
+    {
+        if (before && before->needsSetup())
+            before->recordSetup(imageIndex, commandBuffer);
+        for (auto& pass : passes)
+            if (pass->needsSetup())
+                pass->recordSetup(imageIndex, commandBuffer);
     }
 } // namespace vkPost

@@ -54,6 +54,16 @@ namespace vkPost
         size_t                 nextExtraSlot = 0;
         uint64_t               lastPresentNs = 0;   // frame generation's pacing without vsync
         double                 frameNs       = 0.0; // the time between the game's frames, averaged
+        // frame generation: the frames generated per game frame by the passes built now (generatedImages holds a set of
+        // imageCount images for each of presentation.extraFrames); adaptive: the frames per game frame it chose (0: none yet)
+        uint32_t generatedFrames = 0;
+        uint32_t adaptiveFrames  = 0;
+        uint64_t ownPresentNs    = 0;   // the time the last present took in vkPost (its frames, the waits between them)
+        double   lastIntervalNs  = 0.0; // the time between the game's last two presents
+        double   gameFrameNs     = 0.0; // the game's time for a frame, without vkPost's presents, averaged
+        uint64_t adaptiveCheckNs = 0;
+        double   refreshHz       = 0.0; // the screen's, for adaptive frame generation
+        uint64_t refreshCheckNs  = 0;
         std::string            recreateMessage;     // shown when the game is asked for a new swapchain
         // with Auto HDR and upscaling: Auto HDR's pass writes these (the window's HDR format, the game's size)
         std::vector<VkImage> upscaleInputs;

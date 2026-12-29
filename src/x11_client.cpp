@@ -54,6 +54,49 @@ namespace vkPost::x11
             uint32_t        nOutputs;
             uint8_t         pad1[12];
         };
+        struct RandrCookie
+        {
+            unsigned int sequence;
+        };
+        struct RandrScreenResourcesReply
+        {
+            uint8_t         response_type;
+            uint8_t         pad0;
+            uint16_t        sequence;
+            uint32_t        length;
+            xcb_timestamp_t timestamp;
+            xcb_timestamp_t config_timestamp;
+            uint16_t        num_crtcs;
+            uint16_t        num_outputs;
+            uint16_t        num_modes;
+            uint16_t        names_len;
+            uint8_t         pad1[8];
+        };
+        struct RandrModeInfo
+        {
+            uint32_t id;
+            uint16_t width, height;
+            uint32_t dot_clock;
+            uint16_t hsync_start, hsync_end, htotal, hskew;
+            uint16_t vsync_start, vsync_end, vtotal;
+            uint16_t name_len;
+            uint32_t mode_flags;
+        };
+        struct RandrCrtcInfoReply
+        {
+            uint8_t         response_type;
+            uint8_t         status;
+            uint16_t        sequence;
+            uint32_t        length;
+            xcb_timestamp_t timestamp;
+            int16_t         x, y;
+            uint16_t        width, height;
+            uint32_t        mode;
+            uint16_t        rotation, rotations;
+            uint16_t        num_outputs, num_possible_outputs;
+        };
+        constexpr uint32_t RandrModeInterlace  = 16;
+        constexpr uint32_t RandrModeDoubleScan = 32;
         struct XiQueryVersionCookie
         {
             unsigned int sequence;
@@ -117,11 +160,17 @@ namespace vkPost::x11
             decltype(&xcb_get_selection_owner_reply)   get_selection_owner_reply   = nullptr;
             decltype(&xcb_send_event)                  send_event                  = nullptr;
 
-            xcb_extension_t* randr_id                                                                                            = nullptr;
-            RandrGetMonitorsCookie (*randr_get_monitors)(xcb_connection_t*, xcb_window_t, uint8_t)                               = nullptr;
-            RandrGetMonitorsReply* (*randr_get_monitors_reply)(xcb_connection_t*, RandrGetMonitorsCookie, xcb_generic_error_t**) = nullptr;
-            RandrMonitorIterator (*randr_get_monitors_monitors_iterator)(const RandrGetMonitorsReply*)                           = nullptr;
-            void (*randr_monitor_info_next)(RandrMonitorIterator*)                                                               = nullptr;
+            xcb_extension_t* randr_id                                                                                                     = nullptr;
+            RandrGetMonitorsCookie (*randr_get_monitors)(xcb_connection_t*, xcb_window_t, uint8_t)                                        = nullptr;
+            RandrGetMonitorsReply* (*randr_get_monitors_reply)(xcb_connection_t*, RandrGetMonitorsCookie, xcb_generic_error_t**)          = nullptr;
+            RandrMonitorIterator (*randr_get_monitors_monitors_iterator)(const RandrGetMonitorsReply*)                                    = nullptr;
+            void (*randr_monitor_info_next)(RandrMonitorIterator*)                                                                        = nullptr;
+            RandrCookie (*randr_get_screen_resources_current)(xcb_connection_t*, xcb_window_t)                                            = nullptr;
+            RandrScreenResourcesReply* (*randr_get_screen_resources_current_reply)(xcb_connection_t*, RandrCookie, xcb_generic_error_t**) = nullptr;
+            uint32_t* (*randr_get_screen_resources_current_crtcs)(const RandrScreenResourcesReply*)                                       = nullptr;
+            RandrModeInfo* (*randr_get_screen_resources_current_modes)(const RandrScreenResourcesReply*)                                  = nullptr;
+            RandrCookie (*randr_get_crtc_info)(xcb_connection_t*, uint32_t, xcb_timestamp_t)                                              = nullptr;
+            RandrCrtcInfoReply* (*randr_get_crtc_info_reply)(xcb_connection_t*, RandrCookie, xcb_generic_error_t**)                       = nullptr;
 
             xcb_extension_t* input_id                                                                                            = nullptr;
             XiQueryVersionCookie (*input_xi_query_version)(xcb_connection_t*, uint16_t, uint16_t)                                = nullptr;
@@ -193,6 +242,14 @@ namespace vkPost::x11
                       && load(lib.randr, "xcb_randr_get_monitors_monitors_iterator", lib.randr_get_monitors_monitors_iterator)
                       && load(lib.randr, "xcb_randr_monitor_info_next", lib.randr_monitor_info_next)))
                     lib.randr_id = nullptr;
+                // the refresh rate (optional)
+                if (!(load(lib.randr, "xcb_randr_get_screen_resources_current", lib.randr_get_screen_resources_current)
+                      && load(lib.randr, "xcb_randr_get_screen_resources_current_reply", lib.randr_get_screen_resources_current_reply)
+                      && load(lib.randr, "xcb_randr_get_screen_resources_current_crtcs", lib.randr_get_screen_resources_current_crtcs)
+                      && load(lib.randr, "xcb_randr_get_screen_resources_current_modes", lib.randr_get_screen_resources_current_modes)
+                      && load(lib.randr, "xcb_randr_get_crtc_info", lib.randr_get_crtc_info)
+                      && load(lib.randr, "xcb_randr_get_crtc_info_reply", lib.randr_get_crtc_info_reply)))
+                    lib.randr_get_screen_resources_current = nullptr;
                 lib.xinput = dlopen("libxcb-xinput.so.0", RTLD_NOW | RTLD_LOCAL);
                 if (!(load(lib.xinput, "xcb_input_id", lib.input_id) && load(lib.xinput, "xcb_input_xi_query_version", lib.input_xi_query_version)
                       && load(lib.xinput, "xcb_input_xi_query_version_reply", lib.input_xi_query_version_reply)
@@ -442,6 +499,54 @@ namespace vkPost::x11
         std::string result(x->get_atom_name_name(atom), size_t(x->get_atom_name_name_length(atom)));
         std::free(atom);
         return result;
+    }
+
+    double refreshRateOf(uint32_t window)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const Library*              x = mainConnection();
+        if (!x || !x->randr_id || !x->randr_get_screen_resources_current)
+            return 0.0;
+        const xcb_query_extension_reply_t* extension = x->get_extension_data(main.c, x->randr_id);
+        if (!extension || !extension->present)
+            return 0.0;
+        int32_t                    winX = 0, winY = 0;
+        uint32_t                   width = 0, height = 0;
+        const bool                 known   = window && geometry(x, window, winX, winY, width, height);
+        const int32_t              middleX = winX + int32_t(width / 2), middleY = winY + int32_t(height / 2);
+        RandrScreenResourcesReply* resources =
+            x->randr_get_screen_resources_current_reply(main.c, x->randr_get_screen_resources_current(main.c, main.root), nullptr);
+        if (!resources)
+            return 0.0;
+        const uint32_t*      crtcs = x->randr_get_screen_resources_current_crtcs(resources);
+        const RandrModeInfo* modes = x->randr_get_screen_resources_current_modes(resources);
+        // the CRTC the window's middle is on (without a window: the fastest one)
+        double found = 0.0, fastest = 0.0;
+        for (uint16_t i = 0; i < resources->num_crtcs; i++)
+        {
+            RandrCrtcInfoReply* crtc =
+                x->randr_get_crtc_info_reply(main.c, x->randr_get_crtc_info(main.c, crtcs[i], resources->config_timestamp), nullptr);
+            if (!crtc)
+                continue;
+            for (uint16_t m = 0; crtc->mode && m < resources->num_modes; m++)
+            {
+                const RandrModeInfo& mode = modes[m];
+                if (mode.id != crtc->mode || !mode.htotal || !mode.vtotal)
+                    continue;
+                double refresh = double(mode.dot_clock) / (double(mode.htotal) * double(mode.vtotal));
+                if (mode.mode_flags & RandrModeDoubleScan)
+                    refresh /= 2.0;
+                if (mode.mode_flags & RandrModeInterlace)
+                    refresh *= 2.0;
+                fastest = std::max(fastest, refresh);
+                if (known && middleX >= crtc->x && middleY >= crtc->y && middleX < crtc->x + int32_t(crtc->width)
+                    && middleY < crtc->y + int32_t(crtc->height))
+                    found = refresh;
+            }
+            std::free(crtc);
+        }
+        std::free(resources);
+        return found > 0.0 ? found : fastest;
     }
 
     // ---- the clipboard: a thread with a connection and a window of its own owns the CLIPBOARD selection and gives the

@@ -394,6 +394,9 @@ EOF
     }
     run_upscale "upscale-fsr" "effects=cas;upscale=fsr;renderScale=0.5;screenshotAtFrame=50" 640x480 frames 60
     run_upscale "upscale-nis" "effects=cas;upscale=nis;renderScale=0.6;upscaleSharpness=0.7;screenshotAtFrame=50" 640x480 frames 60
+    run_upscale "upscale-temporal" "effects=cas;upscale=temporal;renderScale=0.5;screenshotAtFrame=50" 640x480 frames 60
+    run_upscale "upscale-temporal-resize" "effects=smaa;upscale=temporal;renderScale=0.67;upscaleSharpness=0" "" resize
+    run_upscale "upscale-temporal-formats" "effects=color;upscale=temporal;renderScale=0.5" "" formats
     run_upscale "upscale-fsr-no-rcas" "effects=smaa;upscale=fsr;upscaleSharpness=0;renderScale=0.67;screenshotAtFrame=50" 640x480 frames 60
     run_upscale "upscale-integer" "effects=cas;upscale=integer;renderResolution=300x200;screenshotAtFrame=50" 640x480:black-corner frames 60
     run_upscale "upscale-sharp-overlay" "effects=none;upscale=sharp;renderScale=0.4;screenshotAtFrame=50;screenshotOriginal=on;splitViewOnLaunch=on;osdOnLaunch=on" \
@@ -429,7 +432,8 @@ fi
 
 # frames vkPost presents between the game's: black frames, CRT subframes and generated frames, each in a swapchain image
 # vkPost acquires itself, under the validation layers (synchronization of its own submissions and presents)
-for mode in "bfi=on" "bfi=on;bfiFrames=3" "crtBeam=on" "crtBeam=on;crtBeamFrames=8" "frameGeneration=on"; do
+for mode in "bfi=on" "bfi=on;bfiFrames=3" "crtBeam=on" "crtBeam=on;crtBeamFrames=8" "frameGeneration=on" "frameGeneration=3" "frameGeneration=4" \
+    "frameGeneration=adaptive" "frameGeneration=adaptive;frameGenerationMax=3;refreshRate=144"; do
     tag="$(tr -c 'a-zA-Z0-9' '-' <<<"$mode" | sed 's/-*$//')"
     run "extra-$tag-frames" "effects=cas;$mode" frames 60
     run "extra-$tag-none" "effects=none;$mode" frames 30
@@ -441,12 +445,19 @@ done
 # with upscaling and the HDR formats (the subframes and generated frames in the window's size and format)
 run_upscale "extra-crt-upscale" "effects=cas;crtBeam=on;crtBeamFrames=3;upscale=fsr;renderScale=0.5" "" frames 40
 run_upscale "extra-framegen-upscale" "effects=cas;frameGeneration=on;upscale=sharp;renderScale=0.5" "" frames 40
+run_upscale "extra-framegen4-temporal" "effects=cas;frameGeneration=4;upscale=temporal;renderScale=0.5" "" frames 40
+run "extra-framegen4-formats" "effects=color;frameGeneration=4" formats
 run "extra-crt-formats" "effects=color;crtBeam=on" formats
 run "extra-framegen-formats" "effects=color;frameGeneration=on" formats
 # switched while running: the program makes its swapchain again when vkPost asks (a new image count and present mode)
 STRESS_EXPECTED_ERRORS='only one of frameGeneration|config reloaded: |some effects could not be loaded|crtBeamFrames: ' \
     VKPOST_STRESS_CHAINS=$'cas\nbfi = on|cas\ncrtBeam = on\ncrtBeamFrames = 4|none\nframeGeneration = on|smaa\nbfi = on\ncrtBeam = on|cas|cas\ncrtBeam = on\ncrtBeamFrames = 12' \
     run "extra-reload" "" reload
+# adaptive frame generation switching between none and 4x while presenting (the screen's refresh rate set to 24 and
+# 1000 Hz in turn): its passes are built again each time, the swapchain stays
+STRESS_EXPECTED_ERRORS='config reloaded: ' \
+    VKPOST_STRESS_CHAINS=$'cas\nframeGeneration = adaptive\nrefreshRate = 1000|cas\nframeGeneration = adaptive\nrefreshRate = 24' \
+    run "extra-adaptive-reload" "" reload
 
 # depth capture: the scene's depth buffer of several, in the layouts games leave it in, turned on and off while running
 if [ -f "$DEPTH_TEST" ] && python3 -c 'import PIL' 2>/dev/null; then
