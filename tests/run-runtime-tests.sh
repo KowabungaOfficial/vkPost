@@ -279,8 +279,8 @@ if [ -f "$BUILD_DIR/src/vkpost" ]; then
         said 127 "vkpost: sttaus is no command of vkpost" sttaus
         said 127 "vkpost: no-such-game is no command of vkpost" --zink no-such-game
         # a game still gets its own options, its status is the launcher's, and a path is run as it is
-        said 0 "--version and --help" printf '%s and %s\n' --version --help
-        said 0 "1" -- printf 1
+        said 0 "game got --version and --help" sh -c 'echo "game got $1 and $2"' game --version --help
+        said 0 "game after --" -- sh -c 'echo "game after --"'
         said 3 "" sh -c "exit 3"
         said 0 "ENABLE_VKPOST=1" /usr/bin/env
         [ "$("$shell" "$BUILD_DIR/src/vkpost" --version 2>/dev/null)" = "vkpost $version" ] || problems+="$shell: --version isn't alone on stdout; "
