@@ -1,10 +1,13 @@
-// vkPost's frame generation (frameGeneration = on): a frame between the last one and this one, presented before this
-// one, for twice the frame rate on the screen. Part of the presentation, not an effect of the chain.
+// vkPost's frame generation (frameGeneration = on, 3, 4 or adaptive): a frame between the last one and this one,
+// presented before this one, for twice (or three or four times) the frame rate on the screen. Part of the presentation,
+// not an effect of the chain. VKPOST_FG_PHASE: where between the last frame (0) and this one (1) the frame is, 0.5 for
+// twice the frames; one of these runs for each frame in between (1/3 and 2/3 for three times).
 //
 // A game gives a post-processing layer no motion vectors, so they are estimated from the frames, with the block matching
 // of vkPost's TAA (blocks of 16 pixels on a quarter size image, then of 8 pixels on a half size image, to a fraction of a
-// pixel). The frame in between takes each pixel half way along the motion from both frames: for a pixel p with motion m
-// (where this frame's content was in the last one), the average of this frame at p - m/2 and the last one at p + m/2.
+// pixel). The frame in between takes each pixel along the motion from both frames: for a pixel p with motion m (where
+// this frame's content was in the last one) and the phase t, this frame at p - (1 - t) m and the last one at p + t m,
+// weighted t and 1 - t (for t = 1/2 the average of this frame at p - m/2 and the last one at p + m/2).
 // Of the motion of its block and of the blocks around it, the one whose two samples match best is taken (the border of a
 // moving object, where the block's motion is the background's or the other way round). Where none match (something
 // appears or disappears), the sample of this frame is taken. After a pause or on the first frame, it is this frame.
@@ -15,6 +18,10 @@
 
 // milliseconds since the effect was made
 uniform float fgTimer < source = "timer"; >;
+
+#ifndef VKPOST_FG_PHASE
+#define VKPOST_FG_PHASE 0.5
+#endif
 
 #ifndef BUFFER_COLOR_SPACE
 #define BUFFER_COLOR_SPACE 1
@@ -294,14 +301,13 @@ float4 PS_Interpolate(float4 vpos : SV_Position, float2 uv : TEXCOORD) : SV_Targ
     {
         const float2 at     = uv + float2((i == 1) ? -1.0 : ((i == 2) ? 1.0 : 0.0), (i == 3) ? -1.0 : ((i == 4) ? 1.0 : 0.0)) / MOTION_SIZE;
         const float2 motion = tex2Dlod(Motion, float4(at, 0.0, 0.0)).xy; // pixels: this frame's p was at p + motion
-        const float2 halfway = 0.5 * motion * texel;
-        const float3 now    = tex2Dlod(Current, float4(uv - halfway, 0.0, 0.0)).rgb;
-        const float3 before = tex2Dlod(Previous, float4(uv + halfway, 0.0, 0.0)).rgb;
+        const float3 now    = tex2Dlod(Current, float4(uv - (1.0 - VKPOST_FG_PHASE) * motion * texel, 0.0, 0.0)).rgb;
+        const float3 before = tex2Dlod(Previous, float4(uv + VKPOST_FG_PHASE * motion * texel, 0.0, 0.0)).rgb;
         const float  error  = Difference(now, before) + 0.0005 * length(motion);
         if (error < bestError)
         {
             bestError = error;
-            best      = 0.5 * (now + before);
+            best      = lerp(before, now, VKPOST_FG_PHASE);
         }
     }
     // nothing matches: something appeared or disappeared, this frame's is the one that is there now

@@ -3,7 +3,7 @@ subdir('reshade')
 
 # the built-in effects written as ReShade FX shaders (see shader/fx/embed_fx.py)
 builtin_fx = custom_target('builtin_fx',
-    input: files('shader/fx/TAA.fx', 'shader/fx/CMAA2.fx', 'shader/fx/FrameGen.fx'),
+    input: files('shader/fx/TAA.fx', 'shader/fx/CMAA2.fx', 'shader/fx/FrameGen.fx', 'shader/fx/TemporalUpscale.fx'),
     output: 'builtin_fx.hpp',
     command: [find_program('python3'), files('shader/fx/embed_fx.py'), '@OUTPUT@', '@INPUT@'])
 

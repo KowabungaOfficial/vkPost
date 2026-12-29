@@ -57,6 +57,10 @@ namespace
         if (ok)
         {
             passed++;
+            // VKPOST_TEST_VERBOSE=1: the numbers of the checks that pass too
+            static const bool verbose = std::getenv("VKPOST_TEST_VERBOSE") != nullptr;
+            if (verbose)
+                std::printf("ok    %s%s%s\n", name.c_str(), detail.empty() ? "" : ": ", detail.c_str());
         }
         else
         {
@@ -1023,6 +1027,51 @@ int main(int argc, char** argv)
             check(difference(resumed.back(), panning[5]) < 0.5 * sdr.step, "frame generation SDR after a pause is the frame itself", "");
             const auto pq = gpu.runFrames(reshadeFactory(frameGenerationEffect, VK_COLOR_SPACE_HDR10_ST2084_EXT), hdr10, texture(0, 0, 0.5f, 0.75f), still.get(), 3);
             check(maxDifference(texture(0, 0, 0.5f, 0.75f), pq.back(), false) < 2.0f / 1023.0f, "frame generation HDR10 keeps a still image", "");
+        }
+
+        // 3x and 4x: each generated frame is its part of the way (k / n) between the last frame and this one
+        for (const auto& phase : std::vector<std::pair<uint32_t, uint32_t>>{{1, 3}, {2, 3}, {1, 4}, {3, 4}})
+        {
+            const auto         framegen = reshadeFactory(frameGenerationEffectName(phase.first, phase.second));
+            std::vector<Image> panning;
+            for (int f = 0; f < 6; f++)
+                panning.push_back(texture(6.0f * f, 4.0f * f, 0.2f, 0.8f));
+            const auto   generated = gpu.runSequence(framegen, sdr, panning, still.get());
+            const float  t         = 4.0f + float(phase.first) / float(phase.second);
+            const double toPhase   = difference(generated.back(), texture(6.0f * t, 4.0f * t, 0.2f, 0.8f));
+            const double toHalfway = difference(generated.back(), texture(6.0f * 4.5f, 4.0f * 4.5f, 0.2f, 0.8f));
+            const std::string name = "frame generation SDR " + std::to_string(phase.first) + "/" + std::to_string(phase.second) + " of the way";
+            check(toPhase < 2.5 * sdr.step && toPhase < 0.75 * toHalfway, name,
+                  "difference to the frame " + std::to_string(phase.first) + "/" + std::to_string(phase.second) + " of the way "
+                      + std::to_string(toPhase * 255) + " steps, to the one half way " + std::to_string(toHalfway * 255));
+        }
+
+        // temporal upscaling (shader/fx/TemporalUpscale.fx), here from the same size: like taa it keeps a still image,
+        // steadies noise and follows moving content
+        {
+            const auto   temporal = reshadeFactory(temporalUpscaleEffectName(size, size, 0));
+            const auto   kept     = gpu.runFrames(temporal, sdr, image, still.get(), 6);
+            const double keptBy   = difference(kept.back(), image);
+            check(difference(kept[0], image) < 1.0 * sdr.step && keptBy < 1.5 * sdr.step, "temporal upscaling SDR keeps a still image",
+                  "difference " + std::to_string(keptBy * 255) + " steps");
+            const auto   calmed      = gpu.runSequence(temporal, sdr, noisy, still.get());
+            const double calmedAfter = difference(calmed.back(), image);
+            check(calmedAfter < 0.75 * before, "temporal upscaling SDR steadies noise that changes every frame",
+                  "difference to the clean image " + std::to_string(before * 255) + " steps in, " + std::to_string(calmedAfter * 255) + " out");
+            const auto   tracked = gpu.runSequence(temporal, sdr, moving, still.get());
+            const double off     = difference(tracked.back(), moving.back());
+            check(off < 3.0 * sdr.step, "temporal upscaling SDR follows moving content", "difference to the frame " + std::to_string(off * 255) + " steps");
+            const auto pq = gpu.runFrames(reshadeFactory(temporalUpscaleEffectName(size, size, 0), VK_COLOR_SPACE_HDR10_ST2084_EXT), hdr10,
+                                          texture(0, 0, 0.5f, 0.75f), still.get(), 4);
+            check(difference(pq.back(), texture(0, 0, 0.5f, 0.75f)) < 2.0 * hdr10.step, "temporal upscaling HDR10 keeps a still image",
+                  std::to_string(difference(pq.back(), texture(0, 0, 0.5f, 0.75f)) * 1023) + " steps");
+            const auto hdr = gpu.runFrames(temporal, scrgb, texture(0, 0, 4.0f, 12.0f), still.get(), 4);
+            float      top = 0.0f;
+            for (const Color& c : hdr.back())
+                top = std::max(top, c.r);
+            const float apart = maxDifference(texture(0, 0, 4.0f, 12.0f), hdr.back(), true);
+            check(finite(hdr.back()) && top > 11.0f && apart < 0.03f, "temporal upscaling scRGB keeps highlights",
+                  "brightest " + std::to_string(top) + ", difference " + std::to_string(apart));
         }
 
         // frames from before a pause (the effects were off, the game stopped) are another picture: none of them is used

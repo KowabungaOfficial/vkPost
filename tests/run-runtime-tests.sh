@@ -117,9 +117,12 @@ VKPOST_LOG_LEVEL=info run_cube smaa-depth "effects=smaa;smaaEdgeDetection=depth;
 VKPOST_LOG_LEVEL=info run_cube extra-bfi "effects=cas;bfi=on" "black frame insertion (2x"
 VKPOST_LOG_LEVEL=info run_cube extra-crt "effects=cas;crtBeam=on;crtBeamFrames=3" "the CRT beam simulator (3x"
 VKPOST_LOG_LEVEL=info run_cube extra-framegen "effects=cas;frameGeneration=on" "frame generation (2x"
+VKPOST_LOG_LEVEL=info run_cube extra-framegen4 "effects=cas;frameGeneration=4" "frame generation (4x"
+# adaptive: vkcube makes far more frames than a 24 Hz screen shows, so none are generated
+VKPOST_LOG_LEVEL=info run_cube extra-framegen-adaptive "effects=cas;frameGeneration=adaptive;refreshRate=24" "adaptive frame generation: 1x"
 
 # upscaling: vkcube takes the smaller window size vkPost tells it (X11), the screenshot has the window's size
-for mode in fsr nis sharp integer bilinear; do
+for mode in fsr nis temporal sharp integer bilinear; do
     VKPOST_LOG_LEVEL=info run_cube "upscale-$mode" "effects=cas;upscale=$mode;renderScale=0.5;screenshotAtFrame=10;screenshotDir=$WORK/upscale-$mode" \
         "upscale: the game renders at"
     size="$(python3 -c 'import sys,os; from PIL import Image; d=sys.argv[1]; f=sorted(os.listdir(d)); print("%dx%d" % Image.open(os.path.join(d, f[-1])).size if f else "none")' "$WORK/upscale-$mode" 2>/dev/null)"
@@ -775,6 +778,8 @@ FX
         live_step "crtBeam=off bfi=on" "black frame insertion (2x the game's frames)"
         live_step "bfi=off upscale=fsr renderScale=0.5" "upscale: the game renders at 100x80, upscaled to 200x160"
         live_step "frameGeneration=on" "frame generation (2x the game's frames)"
+        live_step "frameGeneration=4" "frame generation (4x the game's frames)"
+        live_step "frameGeneration=adaptive upscale=temporal" "adaptive frame generation (up to 4x the game's frames)"
         live_step "frameGeneration=off" "frame generation off"
         live_step "renderScale=0.75" "upscale: the game renders at 150x120, upscaled to 200x160"
         live_step "upscale=off" "upscale off"

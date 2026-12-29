@@ -101,10 +101,10 @@ namespace vkPost
                 {generalSettingsGroup, "fpsLimitMethod", T::Choice, 0, 0, 1, 1, {"late", "early"}},
                 {generalSettingsGroup, "maxFrameLatency", T::Int, 0, 0, 3, 1, {}},
                 {generalSettingsGroup, "depthCapture", T::Bool, 0, 0, 1, 1, {}},
-                {generalSettingsGroup, "upscale", T::Choice, 0, 0, 5, 1, {"off", "fsr", "nis", "sharp", "integer", "bilinear"}},
+                {generalSettingsGroup, "upscale", T::Choice, 0, 0, 6, 1, {"off", "fsr", "nis", "temporal", "sharp", "integer", "bilinear"}},
                 {generalSettingsGroup, "renderScale", T::Float, 0.75, 0.25, 1.0, 0.05, {}},
                 {generalSettingsGroup, "upscaleSharpness", T::Float, 0.8, 0.0, 1.0, 0.05, {}},
-                {generalSettingsGroup, "frameGeneration", T::Bool, 0, 0, 1, 1, {}},
+                {generalSettingsGroup, "frameGeneration", T::Choice, 0, 0, 4, 1, {"off", "on", "3", "4", "adaptive"}},
                 {generalSettingsGroup, "bfi", T::Bool, 0, 0, 1, 1, {}},
                 {generalSettingsGroup, "crtBeam", T::Bool, 0, 0, 1, 1, {}},
                 {generalSettingsGroup, "hdrCalibration", T::Choice, 0, 0, 2, 1, {"off", "peak", "paperwhite"}},
@@ -260,6 +260,14 @@ namespace vkPost
                 case Type::Choice:
                 {
                     auto found = std::find_if(choices.begin(), choices.end(), [&](const std::string& c) { return lower(c) == lower(p); });
+                    // a choice of off and on (frameGeneration = off, on, 3, ...) also takes true, false and the like
+                    const std::string l = lower(p);
+                    const bool        onOff =
+                        std::find(choices.begin(), choices.end(), "on") != choices.end() && std::find(choices.begin(), choices.end(), "off") != choices.end();
+                    if (found == choices.end() && onOff && (l == "true" || l == "yes" || l == "2" || l == "2x"))
+                        found = std::find(choices.begin(), choices.end(), "on");
+                    else if (found == choices.end() && onOff && (l == "false" || l == "no" || l == "0"))
+                        found = std::find(choices.begin(), choices.end(), "off");
                     if (found != choices.end())
                         value = static_cast<double>(found - choices.begin());
                     else if (!parseNumber(p, value) || value < 0 || value >= static_cast<double>(std::max<size_t>(1, choices.size())))

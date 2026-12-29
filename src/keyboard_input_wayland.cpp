@@ -30,6 +30,7 @@
 #define wl_data_device_manager_interface (*vkpost_wl_data_device_manager_interface)
 #define wl_data_device_interface (*vkpost_wl_data_device_interface)
 #define wl_data_source_interface (*vkpost_wl_data_source_interface)
+#define wl_output_interface (*vkpost_wl_output_interface)
 #define xkb_context_new (*vkpost_xkb_context_new)
 #define xkb_context_unref (*vkpost_xkb_context_unref)
 #define xkb_keymap_new_from_buffer (*vkpost_xkb_keymap_new_from_buffer)
@@ -46,6 +47,7 @@
 #pragma GCC diagnostic pop
 #endif
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <memory>
@@ -72,6 +74,7 @@ extern "C"
     const wl_interface* vkpost_wl_data_device_manager_interface = nullptr;
     const wl_interface* vkpost_wl_data_device_interface         = nullptr;
     const wl_interface* vkpost_wl_data_source_interface         = nullptr;
+    const wl_interface* vkpost_wl_output_interface              = nullptr;
 }
 
 namespace vkPost
@@ -140,6 +143,7 @@ namespace vkPost
             ok &= VKPOST_LOAD(wl, wl_data_device_manager_interface);
             ok &= VKPOST_LOAD(wl, wl_data_device_interface);
             ok &= VKPOST_LOAD(wl, wl_data_source_interface);
+            ok &= VKPOST_LOAD(wl, wl_output_interface);
             ok &= VKPOST_LOAD(xkb, xkb_context_new);
             ok &= VKPOST_LOAD(xkb, xkb_context_unref);
             ok &= VKPOST_LOAD(xkb, xkb_keymap_new_from_buffer);
@@ -184,6 +188,9 @@ namespace vkPost
             wl_data_source*                       source      = nullptr;
             std::shared_ptr<std::vector<uint8_t>> png;
             uint32_t                              serial = 0;
+
+            // the screens and the refresh rates of their current modes (mHz), for adaptive frame generation
+            std::vector<std::pair<wl_output*, int32_t>> outputs;
         };
 
         std::mutex      waylandMutex;
@@ -401,6 +408,39 @@ namespace vkPost
 
         const wl_data_source_listener sourceListener = {sourceTarget, sourceSend, sourceCancelled};
 
+        void outputGeometry(void*, wl_output*, int32_t, int32_t, int32_t, int32_t, int32_t, const char*, const char*, int32_t)
+        {
+        }
+
+        void outputMode(void*, wl_output* output, uint32_t flags, int32_t, int32_t, int32_t refresh)
+        {
+            if (!(flags & WL_OUTPUT_MODE_CURRENT))
+                return;
+            for (auto& entry : wayland.outputs)
+                if (entry.first == output)
+                    entry.second = refresh;
+        }
+
+        void outputDone(void*, wl_output*)
+        {
+        }
+
+        void outputScale(void*, wl_output*, int32_t)
+        {
+        }
+
+        // the events up to version 2 of wl_output, which is what is bound
+        wl_output_listener makeOutputListener()
+        {
+            wl_output_listener listener = {};
+            listener.geometry           = outputGeometry;
+            listener.mode               = outputMode;
+            listener.done               = outputDone;
+            listener.scale              = outputScale;
+            return listener;
+        }
+        const wl_output_listener outputListener = makeOutputListener();
+
         void seatCapabilities(void*, wl_seat* seat, uint32_t capabilities)
         {
             const bool hasPointer = capabilities & WL_SEAT_CAPABILITY_POINTER;
@@ -447,6 +487,12 @@ namespace vkPost
                 uint32_t bindVersion = version < 5 ? version : 5;
                 wayland.seat         = static_cast<wl_seat*>(wl_registry_bind(registry, name, &wl_seat_interface, bindVersion));
                 wl_seat_add_listener(wayland.seat, &seatListener, nullptr);
+            }
+            else if (std::string(interface) == wl_output_interface.name && wayland.outputs.size() < 16)
+            {
+                auto* output = static_cast<wl_output*>(wl_registry_bind(registry, name, &wl_output_interface, version < 2 ? version : 2));
+                wayland.outputs.push_back({output, 0});
+                wl_output_add_listener(output, &outputListener, nullptr);
             }
             else if (!wayland.dataManager && std::string(interface) == wl_data_device_manager_interface.name)
             {
@@ -537,6 +583,8 @@ namespace vkPost
             wl_data_device_destroy(wayland.dataDevice);
         if (wayland.dataManager)
             wl_data_device_manager_destroy(wayland.dataManager);
+        for (auto& entry : wayland.outputs)
+            wl_output_destroy(entry.first);
         if (wayland.seat)
             wl_seat_destroy(wayland.seat);
         if (wayland.registry)
@@ -561,6 +609,15 @@ namespace vkPost
         wayland.tappedKeyCodes.clear();
         readEvents();
         return true;
+    }
+
+    double waylandRefreshRate()
+    {
+        std::lock_guard<std::mutex> lock(waylandMutex);
+        int32_t                     fastest = 0;
+        for (const auto& entry : wayland.outputs)
+            fastest = std::max(fastest, entry.second);
+        return fastest / 1000.0;
     }
 
     bool hasWaylandDisplay()

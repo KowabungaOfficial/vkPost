@@ -254,15 +254,42 @@ namespace vkPost
         return nullptr;
     }
 
+    std::string frameGenerationEffectName(uint32_t k, uint32_t n)
+    {
+        return frameGenerationEffect + ":" + std::to_string(k) + ":" + std::to_string(n);
+    }
+
+    std::string temporalUpscaleEffectName(uint32_t inputWidth, uint32_t inputHeight, int sharpness)
+    {
+        return temporalUpscaleEffect + ":" + std::to_string(inputWidth) + ":" + std::to_string(inputHeight) + ":" + std::to_string(sharpness);
+    }
+
+    namespace
+    {
+        // vkpost_framegen:1:3 -> {"1", "3"}; nothing if the name isn't of that internal effect
+        std::vector<std::string> internalEffectArguments(const std::string& effectName, const std::string& internal)
+        {
+            std::vector<std::string> arguments;
+            if (effectName.rfind(internal + ":", 0) != 0)
+                return arguments;
+            std::stringstream stream(effectName.substr(internal.size() + 1));
+            for (std::string part; std::getline(stream, part, ':');)
+                arguments.push_back(part);
+            return arguments;
+        }
+    } // namespace
+
     ReshadeEffectSource resolveReshadeEffect(Config* config, const std::string& effectName)
     {
         ReshadeEffectSource source;
-        // frame generation's pass (not an effect of the chain)
-        if (effectName == frameGenerationEffect)
+        // frame generation's and temporal upscaling's passes (not effects of the chain)
+        const bool framegen = effectName == frameGenerationEffect || !internalEffectArguments(effectName, frameGenerationEffect).empty();
+        const bool temporal = !internalEffectArguments(effectName, temporalUpscaleEffect).empty();
+        if (framegen || temporal)
         {
             for (const auto& file : builtinfx::files)
             {
-                if (std::string(file.effect) == "framegen")
+                if (std::string(file.effect) == (framegen ? "framegen" : "temporalupscale"))
                 {
                     source.shaderFile = std::string("vkPost/") + file.name;
                     source.embedded   = file.source;
@@ -556,6 +583,17 @@ namespace vkPost
         // preprocessor definitions like ReShade's: of the config (reshadeDefines = NAME=VALUE,...), of the preset and of
         // the preset's section of this effect file; shaders define their defaults with #ifndef
         auto definitions = parseReshadeDefinitions(config->getOption<std::string>("reshadeDefines"));
+        // the internal effects' arguments, from their names
+        const auto framegenArguments = internalEffectArguments(effectName, frameGenerationEffect);
+        if (framegenArguments.size() == 2)
+            definitions.push_back({"VKPOST_FG_PHASE", "(" + framegenArguments[0] + ".0 / " + framegenArguments[1] + ".0)"});
+        const auto temporalArguments = internalEffectArguments(effectName, temporalUpscaleEffect);
+        if (temporalArguments.size() == 3)
+        {
+            definitions.push_back({"VKPOST_INPUT_WIDTH", temporalArguments[0]});
+            definitions.push_back({"VKPOST_INPUT_HEIGHT", temporalArguments[1]});
+            definitions.push_back({"VKPOST_SHARPNESS", temporalArguments[2]});
+        }
         if (source.preset)
         {
             auto presetDefinitions = source.preset->definitionsFor(source.presetFile);

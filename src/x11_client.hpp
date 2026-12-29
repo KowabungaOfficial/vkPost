@@ -27,6 +27,9 @@ namespace vkPost
         // the name of the monitor (RandR, e.g. "DP-1") the middle of the window is on, "" if unknown
         std::string monitorOf(uint32_t window);
 
+        // the refresh rate (Hz) of the monitor the window's middle is on (RandR), or the fastest one's; 0 if unknown
+        double refreshRateOf(uint32_t window);
+
         // Owns the clipboard with this PNG (image/png) until another application takes it. False with why not.
         bool copyPng(std::vector<uint8_t> png, std::string& error);
     } // namespace x11
