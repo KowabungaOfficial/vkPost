@@ -1153,7 +1153,7 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
     WL_RUNTIME="$WORK/wayland"
     mkdir -p "$WL_RUNTIME"
     chmod 700 "$WL_RUNTIME"
-    printf 'output HEADLESS-1 resolution 640x480\ndefault_border none\nxwayland disable\n' >"$WORK/sway.conf"
+    printf 'output HEADLESS-1 mode --custom 640x480@75Hz\ndefault_border none\nxwayland disable\n' >"$WORK/sway.conf"
     env -u DISPLAY XDG_RUNTIME_DIR="$WL_RUNTIME" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
         sway -c "$WORK/sway.conf" >"$WORK/sway.log" 2>&1 &
     SWAY_PID=$!
@@ -1226,6 +1226,24 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
         kill "$KEYS_PID" 2>/dev/null
         wait "$KEYS_PID" 2>/dev/null
     fi
+    # The game's Wayland connection: vkPost must not ask for the screens on it, the compositor would name vkPost's
+    # wl_output in the events of the game's surfaces, and GE-Proton's Wayland driver crashes on one that it doesn't know
+    # (issue #73). vkcube doesn't ask for them, so nothing may; only adaptive frame generation does, on a connection of its
+    # own (tests/run-proton-wayland-tests.sh checks that one). Nothing for the clipboard before a screenshot goes there.
+    for mode in default adaptive; do
+        [ -n "$WL_SOCKET" ] || break
+        config="effects=cas;osd=off"
+        [ "$mode" = adaptive ] && config="effects=;osd=off;frameGeneration=adaptive"
+        env -u DISPLAY XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" WAYLAND_DEBUG=1 VKPOST_LOG_LEVEL=info \
+            VKPOST_CONFIG="$config" timeout 60 "${WL_CUBE[@]}" --c 120 >"$WORK/wayland-objects-$mode.log" 2>&1
+        grep -q 'wl_data_device_manager[@#][0-9]*\.get_data_device' "$WORK/wayland-objects-$mode.log" && problems+="a clipboard object without a screenshot ($mode); "
+        grep -qE 'get_toplevel' "$WORK/wayland-objects-$mode.log" || problems+="WAYLAND_DEBUG shows nothing ($mode); "
+        if [ "$mode" = adaptive ]; then
+            grep -q 'the screen shows 75 frames a second' "$WORK/wayland-objects-$mode.log" || problems+="the refresh rate isn't the screen's 75 Hz; "
+        else
+            grep -q '"wl_output", [0-9]*, new id' "$WORK/wayland-objects-$mode.log" && problems+="the screens were asked for without a need; "
+        fi
+    done
     kill "$SWAY_PID" 2>/dev/null
     wait "$SWAY_PID" 2>/dev/null
     if [ -n "$problems" ]; then

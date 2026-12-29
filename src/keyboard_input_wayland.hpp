@@ -20,7 +20,8 @@ namespace vkPost
     // whether a native Wayland game's display is known (it made a Wayland surface)
     bool hasWaylandDisplay();
 
-    // the refresh rate (Hz) of the fastest screen of the compositor (the game's surface could be on any), 0 if unknown
+    // the refresh rate (Hz) of the fastest screen of the compositor (the game's surface could be on any), 0 if unknown.
+    // Asked for on a connection of vkPost's own, never on the game's: its surfaces would be told about vkPost's screens
     double waylandRefreshRate();
 
     // reads pending Wayland events, returns false if no Wayland display is known

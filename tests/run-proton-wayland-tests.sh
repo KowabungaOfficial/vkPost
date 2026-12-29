@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# Runs small Direct3D 9, 11 and 12 programs (tests/windows/dxtest.c) in GE-Proton's native Wayland mode
+# (PROTON_ENABLE_WAYLAND=1) under a headless sway, and checks what the screen shows: without vkPost, with the layer, with
+# adaptive frame generation (which asks for the screen's refresh rate), and a screenshot into the clipboard. Wine's Wayland
+# driver shares its connection to the compositor with vkPost, see issue #73.
+#
+#   PROTON_DIR=<unpacked GE-Proton release> tests/run-proton-wayland-tests.sh <build folder> [<32-bit build folder>]
+#
+# Needs sway 1.10 or newer, wtype, grim, wl-clipboard, python3 with PIL, x86_64-w64-mingw32-gcc (and i686-w64-mingw32-gcc
+# with a 32-bit build), lavapipe and the libraries GE-Proton takes from the Steam Runtime (FreeType, GnuTLS, libunwind).
+set -uo pipefail
+
+USAGE="usage: PROTON_DIR=... $0 <build folder> [<32-bit build folder>]"
+BUILD_DIR="$(realpath "${1:?$USAGE}")"
+BUILD32_DIR="${2:+$(realpath "$2")}"
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PROTON="$(realpath "${PROTON_DIR:?set PROTON_DIR to an unpacked GE-Proton release}")/files"
+[ -x "$PROTON/bin/wine" ] || { echo "no Wine in $PROTON"; exit 1; }
+
+WORK="$(mktemp -d /tmp/vkpost-proton-wayland-tests-XXXXXX)"
+SWAY_PID=""
+KEYS_PID=""
+PASSED=0
+FAILED=0
+cleanup() {
+    "$PROTON/bin/wineserver" -k 2>/dev/null
+    [ -n "$KEYS_PID" ] && kill "$KEYS_PID" 2>/dev/null
+    [ -n "$SWAY_PID" ] && kill "$SWAY_PID" 2>/dev/null
+    # wineserver may still be writing the prefix
+    wait 2>/dev/null
+    if [ "$FAILED" = 0 ]; then rm -rf "$WORK" 2>/dev/null; else echo "logs and screenshots are in $WORK (kept)"; fi
+}
+trap cleanup EXIT
+
+pass() { echo "PASS  $1"; PASSED=$((PASSED + 1)); }
+fail() {
+    echo "FAIL  $1: $2"
+    FAILED=$((FAILED + 1))
+    [ -f "$WORK/$1.log" ] && { echo "---- last lines of $1.log"; tail -n 25 "$WORK/$1.log" | sed 's/^/    /'; }
+}
+finish() { if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi; }
+
+# whether a PNG has at least 5000 pixels of the color r,g,b (within 3 per channel)
+has_color() {
+    python3 -I -c 'import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+want = [int(c) for c in sys.argv[2].split(",")]
+found = sum(n for n, color in image.getcolors(1 << 24) if all(abs(a - b) <= 3 for a, b in zip(color, want)))
+sys.exit(found < 5000)' "$1" "$2" 2>/dev/null
+}
+ORIGINAL_TOP="204,51,51"
+ORIGINAL_BOTTOM="51,51,204"
+GRAY="effects=color;colorSaturation=0;osd=off"
+GRAY_TOP="84,84,84"
+GRAY_BOTTOM="62,62,62"
+
+export XDG_RUNTIME_DIR="$WORK/runtime" HOME="$WORK/home" WINEPREFIX="$WORK/prefix"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+mkdir "$HOME"
+unset DISPLAY
+printf 'output HEADLESS-1 mode --custom 1280x720@75Hz\nxwayland disable\n' >"$WORK/sway.conf"
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway -c "$WORK/sway.conf" >"$WORK/sway.log" 2>&1 &
+SWAY_PID=$!
+for _ in $(seq 100); do
+    WAYLAND_DISPLAY="$(find "$XDG_RUNTIME_DIR" -name 'wayland-[0-9]' -printf '%f' -quit)"
+    [ -n "$WAYLAND_DISPLAY" ] && break
+    sleep 0.1
+done
+[ -n "$WAYLAND_DISPLAY" ] || { echo "sway did not start:"; tail -n 20 "$WORK/sway.log"; exit 1; }
+export WAYLAND_DISPLAY
+# a keyboard for the seat (virtual), with a key held that the programs don't use
+wtype -P Shift_L -s 3600000 &
+KEYS_PID=$!
+
+# what the proton script sets with PROTON_ENABLE_WAYLAND=1
+export WINE_GRAPHICS_DRIVER=wayland WINE_USE_EGL=1 WINE_DISABLE_FULLSCREEN_HACK=1
+export WINEDLLOVERRIDES="d3d8,d3d9,d3d10core,d3d11,dxgi,d3d12,d3d12core=n;winewayland.drv=b;mscoree,mshtml="
+export WINEDEBUG=-all,warn+seh DXVK_LOG_LEVEL=warn VKD3D_DEBUG=warn
+export LD_LIBRARY_PATH="$PROTON/lib/x86_64-linux-gnu:$PROTON/lib/i386-linux-gnu"
+VK_DRIVER_FILES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | paste -sd:)"
+export VK_DRIVER_FILES
+
+echo "== GE-Proton $(cat "$PROTON/../version" 2>/dev/null)"
+WINEDEBUG=-all timeout 300 "$PROTON/bin/wine" wineboot -i >"$WORK/wineboot.log" 2>&1 || { echo "wineboot failed:"; tail -n 20 "$WORK/wineboot.log"; exit 1; }
+
+# start <name> <bits> <api> <frames> [VARIABLE=value...]: starts the program ($APP_PID) and waits for 10 frames
+start() {
+    local name="$1" bits="$2" api="$3" frames="$4"
+    shift 4
+    (cd "$WORK/app$bits" && exec env XDG_DATA_HOME="$WORK/data$bits" "$@" timeout 120 "$PROTON/bin/wine" dxtest.exe --api "$api" --frames "$frames") \
+        >"$WORK/$name.log" 2>&1 &
+    APP_PID=$!
+    for _ in $(seq 1200); do
+        grep -qa '10 frames drawn' "$WORK/$name.log" && { sleep 0.5; return 0; }
+        kill -0 "$APP_PID" 2>/dev/null || return 1
+        sleep 0.1
+    done
+    return 1
+}
+# waits for the program and adds what went wrong to $problems
+finished() {
+    wait "$APP_PID"
+    local code=$?
+    [ "$code" = 0 ] || problems+="exit code $code; "
+    grep -qa '^frames done' "$WORK/$1.log" || problems+="the program didn't finish; "
+    grep -qa 'Exception 0xc0000005 at.*winewayland' "$WORK/$1.log" && problems+="Wine's Wayland driver crashed; "
+    grep -qa 'vkPost err' "$WORK/$1.log" && problems+="$(grep -am1 'vkPost err' "$WORK/$1.log"); "
+    # the desktop process has no window driver, or Wine chose another one
+    grep -qa 'no driver could be loaded' "$WORK/$1.log" && problems+="Wine's Wayland driver wasn't used; "
+}
+colors() {
+    grim "$WORK/$1.png" 2>/dev/null
+    has_color "$WORK/$1.png" "$2" || problems+="no $2 on the screen; "
+    has_color "$WORK/$1.png" "$3" || problems+="no $3 on the screen; "
+}
+
+for bits in 64 32; do
+    if [ "$bits" = 64 ]; then
+        layer="$BUILD_DIR/src/libvkpost.so" cc=x86_64-w64-mingw32-gcc arch=x86_64-windows
+    else
+        [ -n "$BUILD32_DIR" ] || continue
+        layer="$BUILD32_DIR/src/libvkpost.so" cc=i686-w64-mingw32-gcc arch=i386-windows
+    fi
+    mkdir -p "$WORK/app$bits" "$WORK/data$bits/vulkan/implicit_layer.d"
+    "$cc" -O2 -o "$WORK/app$bits/dxtest.exe" "$SRC/tests/windows/dxtest.c" -ld3d9 -ld3d11 -ld3d12 -ldxgi || { echo "can't build dxtest.exe"; exit 1; }
+    cp "$PROTON/lib/wine/dxvk/$arch"/*.dll "$PROTON/lib/wine/vkd3d-proton/$arch"/*.dll "$PROTON/lib/vkd3d/$arch"/*.dll "$WORK/app$bits/" ||
+        { echo "GE-Proton doesn't have DXVK or VKD3D-Proton where they are expected"; exit 1; }
+    sed "s|\"library_path\": \"[^\"]*\"|\"library_path\": \"$layer\"|" "$BUILD_DIR/config/vkPost.json" \
+        >"$WORK/data$bits/vulkan/implicit_layer.d/vkPost.json"
+
+    for api in d3d9 d3d11 d3d12; do
+        name="$api-$bits-without"
+        problems=""
+        if start "$name" "$bits" "$api" 200; then colors "$name" "$ORIGINAL_TOP" "$ORIGINAL_BOTTOM"; else problems+="no frames drawn; "; fi
+        finished "$name"
+        finish
+        [ -n "$problems" ] && continue
+
+        name="$api-$bits"
+        problems=""
+        if start "$name" "$bits" "$api" 200 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info VKPOST_CONFIG="$GRAY"; then
+            colors "$name" "$GRAY_TOP" "$GRAY_BOTTOM"
+        else
+            problems+="no frames drawn; "
+        fi
+        finished "$name"
+        grep -qa 'vkPost info:  using Wayland key input' "$WORK/$name.log" || problems+="vkPost didn't get the game's Wayland connection; "
+        finish
+    done
+
+    name="adaptive-$bits"
+    problems=""
+    start "$name" "$bits" d3d11 400 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info VKPOST_CONFIG="effects=;frameGeneration=adaptive;osd=off" || problems+="no frames drawn; "
+    finished "$name"
+    grep -qa 'the screen shows 75 frames a second' "$WORK/$name.log" ||
+        problems+="the refresh rate isn't the screen's 75 Hz ($(grep -am1 'the screen' "$WORK/$name.log")); "
+    finish
+
+    name="clipboard-$bits"
+    problems=""
+    if start "$name" "$bits" d3d11 2000 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info \
+        VKPOST_CONFIG="$GRAY;screenshotAtFrame=60;screenshotClipboard=on;screenshotDir=$WORK/$name;fpsLimit=60"; then
+        for _ in $(seq 100); do
+            grep -qa 'screenshot copied to the clipboard' "$WORK/$name.log" && break
+            sleep 0.1
+        done
+        timeout 10 wl-paste --type image/png >"$WORK/$name.png" 2>"$WORK/wl-paste.err"
+        has_color "$WORK/$name.png" "$GRAY_TOP" || problems+="the clipboard doesn't have the screenshot ($(grep -am1 clipboard "$WORK/$name.log"), wl-paste: $(tr '\n' ' ' <"$WORK/wl-paste.err")); "
+    else
+        problems+="no frames drawn; "
+    fi
+    finished "$name"
+    finish
+done
+
+echo "$PASSED passed, $FAILED failed"
+[ "$FAILED" = 0 ]

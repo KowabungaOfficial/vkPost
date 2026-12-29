@@ -696,6 +696,60 @@ jobs:
           path: /tmp/vkpost-dx-tests-*/
           if-no-files-found: ignore
 
+  proton-wayland-tests:
+    # the same programs in the real GE-Proton with its native Wayland mode (PROTON_ENABLE_WAYLAND=1), 64 and 32-bit:
+    # Wine's Wayland driver and vkPost share the connection to the compositor (tests/run-proton-wayland-tests.sh)
+    name: GE-Proton on Wayland (Direct3D 9, 11 and 12, 64 and 32-bit)
+    runs-on: ubuntu-26.04
+    env:
+      GE_PROTON_VERSION: GE-Proton11-20
+      GE_PROTON_SHA256: 7a5212a5ef8329daebd726afa45db6281f8e9d7d7b1f9da17db3020f8c22bff1
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build g++-multilib pkg-config glslang-tools libvulkan-dev spirv-headers \
+            libx11-dev libwayland-dev libxkbcommon-dev libx11-dev:i386 libwayland-dev:i386 libxkbcommon-dev:i386 \
+            sway wtype grim wl-clipboard python3-pil gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 curl \
+            mesa-vulkan-drivers mesa-vulkan-drivers:i386 libvulkan1 libvulkan1:i386 \
+            libwayland-egl1 libwayland-egl1:i386 libxkbregistry0 libxkbregistry0:i386 libegl1 libegl1:i386 \
+            libfreetype6 libfreetype6:i386 libgnutls30t64 libgnutls30t64:i386 libunwind8 libunwind8:i386 \
+            libxext6 libxext6:i386
+
+      - name: Build
+        run: |
+          meson setup build
+          ninja -C build
+          ASFLAGS=--32 CFLAGS=-m32 CXXFLAGS=-m32 LDFLAGS=-m32 PKG_CONFIG_PATH=/usr/lib/i386-linux-gnu/pkgconfig \
+            meson setup --libdir=lib/i386-linux-gnu -Dwith_json=false build32
+          ninja -C build32
+
+      - name: Download GE-Proton
+        run: |
+          curl -fsSL --retry 3 -o /tmp/proton.tar.gz \
+            "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/$GE_PROTON_VERSION/$GE_PROTON_VERSION-x86_64.tar.gz"
+          printf '%s  %s\n' "$GE_PROTON_SHA256" /tmp/proton.tar.gz | sha256sum -c
+          mkdir -p /tmp/proton
+          tar -xzf /tmp/proton.tar.gz -C /tmp/proton --strip-components=1
+          rm /tmp/proton.tar.gz
+
+      - name: Test
+        run: PROTON_DIR=/tmp/proton tests/run-proton-wayland-tests.sh build build32
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: proton-wayland-test-logs
+          path: |
+            /tmp/vkpost-proton-wayland-tests-*/*.log
+            /tmp/vkpost-proton-wayland-tests-*/*.png
+          if-no-files-found: ignore
+
   distro-packages-release:
     name: Attach the Fedora and Debian packages to the release
     needs: [distro-packages-test]
