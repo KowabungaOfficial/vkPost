@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 ### New
 - The HDR calibration: in the settings menu under "vkPost", `hdrCalibration = peak` replaces the game with a test pattern (a square at `hdrScreenPeak` with smaller squares at the brightest signal in it, which disappear once `hdrScreenPeak` is what the screen shows) and `paperwhite` with a white page and gray bars at `hdrScreenPaperWhite`. Auto HDR (`autoHdrPeakBrightness`, `autoHdrPaperWhite`, its HDR metadata) and `hdrtonemap` (`hdrPeakBrightness`) use the screen's values unless they have their own; the menu says when they do. The pattern is never saved and goes away with the menu, frame generation and the frames in between pause while it is shown. HDR10 and scRGB swapchains (an HDR game, or Auto HDR)
@@ -26,7 +26,7 @@
 - The X11 clipboard: a screenshot copied just after another application took the clipboard takes it back, before vkPost could think it still had it and the copy was lost
 - On-screen messages: a value with `%1` or `%2` in it (a folder's name) was filled in again; text with stray Latin-1 bytes (labels of shaders saved on Windows) is counted as the overlay draws it, one `?` per byte, so the menu's columns stay in line. Found by fuzzing
 - `vkpost presets import`: a name with a new line, a tab or another control character is refused (it broke the config's `[section]` line), names with backslashes are found again when exporting or replacing
-- The AUR package and the Arch packages depend on `libgcc` and `libstdc++`, which replaced Arch's `gcc-libs` (December 2026); the CI workflow can publish a release to the AUR again with a new pkgrel (`aur_pkgrel`), for 1.2.0's package
+- The AUR package and the Arch packages depend on `libgcc` and `libstdc++`, which replaced Arch's `gcc-libs` (December 2026); the CI workflow can publish a release to the AUR again with a new pkgrel (`aur_pkgrel`)
 
 ### Changed
 - `hdrPeakBrightness`, `autoHdrPeakBrightness` and `autoHdrPaperWhite` are commented out in the shipped vkPost.conf, so that the HDR calibration's values are used
