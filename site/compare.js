@@ -1,4 +1,4 @@
-// The before/after comparison and the install tabs. The pictures are made by tools/make-images.sh.
+// The before/after comparison, the install tabs and their Copy buttons. The pictures are made by tools/make-images.sh.
 (function () {
     "use strict";
 
@@ -6,8 +6,9 @@
         {
             id: "sharpen",
             name: "Sharpening",
-            text: "A picture softened the way a game's own TAA softens it, sharpened with Contrast Adaptive Sharpening: the letters, the mortar between the bricks and the joints of the tiles come back, without bright halos around them.",
-            config: "effects = cas\ncasSharpness = 0.6\ncasAntiHalo = 0.5",
+            text: "A picture softened the way a game's own TAA softens it, sharpened with Contrast Adaptive Sharpening: the small print, the leaves and the grain of the stones come back, without bright halos around them. Shown at twice the size, so that the difference is easy to see.",
+            config: "effects = cas\ncasSharpness = 2.0\ncasAntiHalo = 0.5",
+            pixels: true,
         },
         {
             id: "antialiasing",
@@ -19,8 +20,8 @@
         {
             id: "deband",
             name: "Debanding",
-            text: "A sky stored with too few shades shows bands; debanding blends them into a smooth gradient and leaves the edges of the hills alone.",
-            config: "effects = deband",
+            text: "A sky stored with far too few shades shows bands; debanding blends them into a smooth gradient and leaves the edges of the hills alone. The usual, weaker banding needs no settings at all, just effects = deband.",
+            config: "effects = deband\ndebandThreshold = 12\ndebandWeber = 0.5\ndebandRange = 48\ndebandIterations = 4",
         },
         {
             id: "vivid",
@@ -125,6 +126,32 @@
         frame.addEventListener("pointerup", stop);
         frame.addEventListener("pointercancel", stop);
     });
+
+    // a button next to each install command that copies it
+    for (const pre of document.querySelectorAll(".install pre")) {
+        const command = document.createElement("div");
+        command.className = "command";
+        pre.replaceWith(command);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "Copy";
+        button.setAttribute("aria-live", "polite");
+        let timer = 0;
+        button.addEventListener("click", async () => {
+            let copied = "Copied";
+            try {
+                await navigator.clipboard.writeText(pre.textContent);
+            } catch {
+                // no access to the clipboard: the command is selected, to copy it with the keyboard
+                getSelection().selectAllChildren(pre);
+                copied = "Selected";
+            }
+            button.textContent = copied;
+            clearTimeout(timer);
+            timer = setTimeout(() => { button.textContent = "Copy"; }, 2000);
+        });
+        command.append(pre, button);
+    }
 
     // the install tabs: arrow keys move between them
     const tabs = Array.from(document.querySelectorAll('[role="tab"]'));

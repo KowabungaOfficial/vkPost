@@ -257,6 +257,42 @@ if [ -f "$BUILD_DIR/src/vkpost" ]; then
         echo "PASS  presets-command"
         PASSED=$((PASSED + 1))
     fi
+
+    # the launcher's own options, and what it says to a mistyped one instead of running it as a game
+    problems=""
+    version="$(sed -n "s/^ *version: '\([^']*\)'.*/\1/p" "$SRC_DIR/meson.build" | head -n1)"
+    for shell in sh dash bash; do
+        command -v "$shell" >/dev/null || continue
+        # said <exit status> <text> <arguments...>: the launcher ends with the status and says the text
+        said() {
+            local status="$1" text="$2" out got=0
+            shift 2
+            out="$("$shell" "$BUILD_DIR/src/vkpost" "$@" 2>&1)" || got=$?
+            [ "$got" = "$status" ] && grep -qF -- "$text" <<<"$out" || problems+="$shell vkpost $*: status $got, $(head -n1 <<<"$out"); "
+        }
+        said 0 "vkpost $version" --version
+        said 0 "vkpost $version" -V
+        said 0 "usage: vkpost" --help
+        said 1 "usage: vkpost"
+        said 1 "vkpost: unknown option --versoin" --versoin
+        said 1 "vkpost: unknown option --fps" --zink --fps
+        said 127 "vkpost: sttaus is no command of vkpost" sttaus
+        said 127 "vkpost: no-such-game is no command of vkpost" --zink no-such-game
+        # a game still gets its own options, its status is the launcher's, and a path is run as it is
+        said 0 "--version and --help" printf '%s and %s\n' --version --help
+        said 0 "1" -- printf 1
+        said 3 "" sh -c "exit 3"
+        said 0 "ENABLE_VKPOST=1" /usr/bin/env
+        [ "$("$shell" "$BUILD_DIR/src/vkpost" --version 2>/dev/null)" = "vkpost $version" ] || problems+="$shell: --version isn't alone on stdout; "
+    done
+    if [ -n "$problems" ]; then
+        echo "FAIL  launcher-options: $problems"
+        FAILED=$((FAILED + 1))
+        FAILED_NAMES+=("launcher-options")
+    else
+        echo "PASS  launcher-options"
+        PASSED=$((PASSED + 1))
+    fi
 fi
 run_cube deband "effects=deband"
 run_cube color "effects=color;colorSaturation=0.5;colorVibrance=0.3;colorGamma=1.2;colorTemperature=0.4"

@@ -13,6 +13,9 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 
+TAA_BLUR = 0.75  # pixels: about what a game's temporal anti-aliasing softens a picture by
+
+
 def font(size):
     # Pillow's own font (Aileron), so that the pictures are the same everywhere
     return ImageFont.load_default(size=size)
@@ -108,53 +111,105 @@ def landscape(width=960, height=540):
     return image.resize((width, height), Image.LANCZOS)
 
 
-def bricks(width=960, height=540, blurred=True):
-    """a wall of bricks with a sign, a tiled floor and small text: fine detail, softened like a game's TAA does it"""
-    rng = random.Random(3)
-    image = Image.new("RGB", (width, height), (120, 116, 110))
+def ruins(width=480, height=270, blur=TAA_BLUR):
+    """a mossy stone wall with ivy, a carved sign across the middle and a gravel path, softened by blur pixels (like a
+    game's own TAA does it): fine detail everywhere, so that both sides of the page's divider have the same kind of it"""
+    scale = 3  # drawn larger and made smaller, like a game with good anti-aliasing
+    w, h = width * scale, height * scale
+    rng = random.Random(21)
+    image = Image.new("RGB", (w, h), (58, 56, 52))
     draw = ImageDraw.Draw(image)
-    brick_w, brick_h = 48, 18
-    wall_bottom = int(height * 0.70)
-    for row in range(wall_bottom // brick_h + 1):
-        offset = (row % 2) * brick_w // 2
-        for col in range(-1, width // brick_w + 2):
-            x, y = col * brick_w + offset, row * brick_h
-            shade = rng.randint(-22, 22)
-            base = (150 + shade, 74 + shade // 2, 54 + shade // 3)
-            draw.rectangle([x + 2, y + 2, x + brick_w - 2, y + brick_h - 2], fill=base)
-            for _ in range(10):
-                px, py = rng.randint(x + 3, x + brick_w - 3), rng.randint(y + 3, y + brick_h - 3)
-                spot = rng.randint(-30, 30)
-                draw.point((px, py), fill=(base[0] + spot, base[1] + spot // 2, base[2] + spot // 2))
-    # the sign
-    draw.rectangle([150, 90, 560, 250], fill=(24, 24, 28), outline=(164, 30, 34), width=6)
-    draw.text((180, 110), "vkPost", font=font(78), fill=(240, 240, 240))
-    draw.text((184, 205), "post-processing for Vulkan and OpenGL", font=font(20), fill=(200, 200, 200))
-    # a notice with small print
-    draw.rectangle([640, 70, 880, 330], fill=(232, 228, 214))
-    draw.text((656, 82), "NOTICE", font=font(26), fill=(30, 30, 30))
-    lines = ["Small text and thin lines", "show what sharpening does:", "the edges of letters, the", "mortar between bricks,", "the joints of the tiles", "and the wires above.", "", "1 2 3 4 5 6 7 8 9 0", "a b c d e f g h i j k l m"]
-    for i, line in enumerate(lines):
-        draw.text((656, 122 + i * 21), line, font=font(15), fill=(40, 40, 40))
-    # wires
-    for i in range(3):
-        y0 = 30 + i * 14
-        draw.line([(0, y0), (width, y0 + 40)], fill=(30, 30, 30), width=1)
-    # the tiled floor, in perspective
-    draw.rectangle([0, wall_bottom, width, height], fill=(176, 170, 160))
-    horizon_x = width / 2
-    for i in range(-24, 25):
-        x_bottom = horizon_x + i * 70
-        x_top = horizon_x + i * 70 * 0.45
-        draw.line([(x_top, wall_bottom), (x_bottom, height)], fill=(110, 104, 96), width=2)
-    y, gap = wall_bottom, 8.0
-    while y < height:
-        draw.line([(0, y), (width, y)], fill=(110, 104, 96), width=2)
-        y += gap
-        gap *= 1.22
-    if blurred:
-        image = image.filter(ImageFilter.GaussianBlur(1.3))
-    return image
+    # the wall: stones in uneven rows, lit from the top left, with speckles, cracks and moss
+    y = 0
+    wall_bottom = int(h * 0.80)
+    while y < wall_bottom:
+        row = rng.randint(60, 78)
+        x = -rng.randint(0, 90)
+        while x < w:
+            stone = rng.randint(96, 168)
+            shade = rng.randint(-20, 22)
+            base = (134 + shade, 128 + shade, 116 + shade)
+            box = [x + 4, y + 4, x + stone - 4, y + row - 4]
+            draw.rounded_rectangle(box, radius=11, fill=base)
+            draw.line([(box[0] + 9, box[1] + 2), (box[2] - 9, box[1] + 2)], fill=lerp(base, (255, 250, 235), 0.35), width=4)
+            draw.line([(box[0] + 9, box[3] - 2), (box[2] - 9, box[3] - 2)], fill=lerp(base, (20, 20, 24), 0.45), width=4)
+            for _ in range(stone * row // 70):
+                px, py = rng.randint(box[0] + 5, box[2] - 5), rng.randint(box[1] + 5, box[3] - 5)
+                r = rng.choice([1, 2, 2, 3])
+                spot = lerp(base, rng.choice([(30, 30, 32), (235, 230, 215)]), rng.uniform(0.15, 0.5))
+                draw.ellipse([px - r, py - r, px + r, py + r], fill=spot)
+            if rng.random() < 0.45:
+                cx, cy = rng.randint(box[0] + 12, box[2] - 12), box[1] + 4
+                while cy < box[3] - 6:
+                    nx, ny = cx + rng.randint(-9, 9), cy + rng.randint(5, 11)
+                    draw.line([(cx, cy), (nx, ny)], fill=(48, 46, 44), width=2)
+                    cx, cy = nx, ny
+            x += stone
+        y += row
+    # the path: gravel, smaller toward the wall
+    draw.rectangle([0, wall_bottom, w, h], fill=(92, 80, 64))
+    for i in range(5200):
+        t = i / 5200
+        py = wall_bottom + (h - wall_bottom) * t
+        px = rng.randint(0, w)
+        r = 2 + 5 * t
+        tone = rng.randint(-34, 44)
+        color = (122 + tone, 110 + tone, 92 + tone)
+        draw.ellipse([px - r * 1.4, py - r, px + r * 1.4, py + r], fill=color, outline=lerp(color, (20, 18, 16), 0.5))
+    # grass along the wall
+    for _ in range(1500):
+        px, tall = rng.randint(0, w), rng.randint(14, 46)
+        lean = rng.randint(-12, 12)
+        green = rng.randint(-24, 34)
+        draw.line([(px, wall_bottom + 10), (px + lean, wall_bottom + 10 - tall)], fill=(70 + green, 116 + green, 48 + green // 2), width=2)
+    # ivy hanging from the top, all along the wall
+    for _ in range(34):
+        x, y = rng.randint(0, w), 0
+        length = rng.randint(50, 190)
+        while y < length:
+            nx, ny = x + rng.randint(-7, 7), y + rng.randint(7, 13)
+            draw.line([(x, y), (nx, ny)], fill=(52, 66, 34), width=3)
+            for side in (-1, 1):
+                green = rng.randint(-22, 34)
+                lx, ly = nx + side * rng.randint(5, 13), ny + rng.randint(-4, 6)
+                leaf = (66 + green, 122 + green, 52 + green // 2)
+                draw.polygon([(lx - 8, ly), (lx, ly - 7), (lx + 8, ly), (lx, ly + 9)], fill=leaf)
+                draw.line([(lx - 6, ly), (lx + 6, ly)], fill=lerp(leaf, (235, 245, 200), 0.45), width=1)
+            x, y = nx, ny
+    # the sign: planks with their grain, and carved text over the whole width of it
+    left, right, top, bottom = int(w * 0.14), int(w * 0.86), int(h * 0.29), int(h * 0.71)
+    draw.rectangle([left + 8, top + 10, right + 8, bottom + 10], fill=(38, 36, 34))
+    plank = (bottom - top) // 4
+    for i in range(4):
+        y0 = top + i * plank
+        tone = rng.randint(-8, 8)
+        wood = (112 + tone, 78 + tone, 48 + tone)
+        draw.rectangle([left, y0, right, y0 + plank - 3], fill=wood)
+        for _ in range(26):
+            gy, gx = rng.randint(y0 + 3, y0 + plank - 7), rng.randint(left, right - 60)
+            line = [(gx + k * 24, gy + rng.randint(-1, 1)) for k in range(rng.randint(3, 14))]
+            line = [p for p in line if p[0] <= right] or [(left, gy), (left + 9, gy)]
+            draw.line(line, fill=lerp(wood, rng.choice([(40, 24, 12), (190, 150, 104)]), 0.45), width=2)
+        for nail in (left + 15, right - 15):
+            draw.ellipse([nail - 5, y0 + plank // 2 - 5, nail + 5, y0 + plank // 2 + 5], fill=(46, 44, 46), outline=(160, 156, 150))
+
+    def carved(y, text, size):
+        face = font(size)
+        x = (left + right) / 2 - draw.textlength(text, font=face) / 2
+        draw.text((x + 2, y + 3), text, font=face, fill=(48, 30, 18))
+        draw.text((x, y), text, font=face, fill=(240, 228, 200))
+
+    carved(top + 12, "THE OLD NORTH ROAD", 74)
+    carved(top + 122, "Millbrook 3 miles   ·   Stonegate 7 miles   ·   Harbour 12 miles", 34)
+    carved(top + 182, "Mind the loose stones after rain. Keep to the path,", 32)
+    carved(top + 230, "close the gate behind you and leave the ivy be.", 32)
+    # two ropes from the sign to the top
+    for x in (left + 60, right - 60):
+        draw.line([(x, 0), (x, top)], fill=(170, 146, 104), width=6)
+        for y in range(0, top, 9):
+            draw.line([(x - 3, y + 5), (x + 3, y)], fill=(96, 78, 50), width=2)
+    image = image.resize((width, height), Image.LANCZOS)
+    return image.filter(ImageFilter.GaussianBlur(blur)) if blur else image
 
 
 def city(width=480, height=270):
@@ -205,7 +260,7 @@ def sky(width=960, height=540):
             glow = max(0.0, 1.0 - d) ** 2
             r, g, b = pixels[x, y]
             r, g, b = r + 60 * glow, g + 40 * glow, b + 20 * glow
-            step = 6  # a step of 6 levels: the bands of a strongly compressed picture
+            step = 10  # a step of 10 levels: the bands of a strongly compressed picture
             pixels[x, y] = tuple(int(min(255, round(c / step) * step)) for c in (r, g, b))
     draw = ImageDraw.Draw(image)
     # a hill in front, so that it reads as a picture
@@ -304,8 +359,8 @@ def pixel_art(width=320, height=180):
 
 SCENES = {
     "landscape": landscape,
-    "bricks": bricks,
-    "bricks-sharp": lambda: bricks(blurred=False),
+    "ruins": ruins,
+    "ruins-sharp": lambda: ruins(blur=0),
     "city": city,
     "sky": sky,
     "chart": chart,

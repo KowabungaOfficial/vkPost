@@ -503,6 +503,35 @@ pre code {
     padding: 0;
 }
 
+/* an install command (compare.js puts the button next to it): long ones wrap, so that all of it can be seen */
+.command {
+    display: flex;
+    align-items: stretch;
+}
+
+.command pre {
+    flex: 1;
+    min-width: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.command button {
+    flex: none;
+    width: 5.6rem;
+    border: 1px solid var(--line);
+    border-left: 0;
+    background: var(--panel);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.9375rem;
+    cursor: pointer;
+}
+
+.command button:hover {
+    background: var(--red);
+}
+
 /* ---- the end of the page */
 
 .bottom {

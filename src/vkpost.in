@@ -27,6 +27,7 @@
 #   vkpost menu [on | off]                   the settings menu in the game
 #   vkpost shaders list | install [NAME...] | update | remove NAME...
 #   vkpost presets list | export [NAME] [FILE] | import FILE|NAME [--as NAME] [--install-shaders]
+#   vkpost --version | --help
 #
 # The control commands go to every game with vkPost, or with --app NAME to the one of that name (as `vkpost status`
 # shows it). Each game has a folder in <cache folder>/vkPost/control (also in a Flatpak app's cache folder) where
@@ -70,6 +71,8 @@ usage: vkpost [--zink] game [arguments...]
        vkpost presets import FILE | NAME [--as NAME] [--install-shaders]
                                            a preset file (or one that comes with vkPost, by name) into your
                                            config as a preset; --install-shaders downloads the shaders it needs
+
+       vkpost --version | --help
 EOF
     exit 1
 }
@@ -1301,12 +1304,28 @@ zink=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --zink) zink=1; shift ;;
-        --help|-h) usage ;;
+        --version|-V) echo "vkpost @version@"; exit 0 ;;
+        --help|-h) (usage) 2>&1 || exit 0 ;;
         --) shift; break ;;
+        -*)
+            echo "vkpost: unknown option $1 (vkpost --help shows them)" >&2
+            exit 1
+            ;;
         *) break ;;
     esac
 done
 [ $# -gt 0 ] || usage
+
+# a mistyped command would run as a game, and the shell's error for it says nothing about vkpost
+case "$1" in
+    */*) ;; # a path: the system's own error names it
+    *)
+        if ! command -v "$1" >/dev/null 2>&1; then
+            echo "vkpost: $1 is no command of vkpost and no installed program (vkpost --help shows the commands)" >&2
+            exit 127
+        fi
+        ;;
+esac
 
 export ENABLE_VKPOST=1
 

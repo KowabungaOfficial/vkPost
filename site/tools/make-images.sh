@@ -3,7 +3,8 @@
 # test program shows each one (tests/stress_test.cpp's image scenario) with vkPost as a layer, and vkPost's screenshots
 # with screenshotOriginal = on are the picture without the effect and with it.
 #
-# usage: site/tools/make-images.sh [build-dir]    (a build with -Dtests=true; a Vulkan driver, lavapipe is enough)
+# usage: site/tools/make-images.sh [build-dir [name...]]    (a build with -Dtests=true; a Vulkan driver, lavapipe is
+#   enough); with names (sharpen, crt, ...) only those pictures are made again
 #   RESHADE_SHADERS=/path/to/crt-royale[:/path/to/reshade-shaders]   for the CRT picture (skipped without crt-royale.fx)
 set -euo pipefail
 
@@ -13,6 +14,7 @@ BUILD_DIR="$(cd "${1:-$SRC_DIR/build}" && pwd)"
 TEST="$BUILD_DIR/tests/vkpost-stress-test"
 TEST_LAYER="$BUILD_DIR/tests/libvkpost-test-hdr-layer.so"
 OUT="$SITE/images"
+ONLY=" ${*:2} "
 [ -x "$TEST" ] || { echo "no $TEST: build with -Dtests=true" >&2; exit 1; }
 
 WORK="$(mktemp -d /tmp/vkpost-site-XXXXXX)"
@@ -57,31 +59,38 @@ shot() {
     [ -z "$original" ] || cp "$before" "$original"
 }
 
-# webp <png> <webp> [scale]: for the page (scale 2: pixels twice as large, to see the edges anti-aliasing smooths)
+# webp <png> <webp> [scale] [quality]: for the page (scale 2: pixels twice as large, to see the edges anti-aliasing
+# smooths)
 webp() {
-    python3 - "$1" "$2" "${3:-1}" <<'EOF'
+    python3 - "$1" "$2" "${3:-1}" "${4:-88}" <<'EOF'
 import sys
 from PIL import Image
 image = Image.open(sys.argv[1]).convert("RGB")
 scale = int(sys.argv[3])
 if scale > 1:
     image = image.resize((image.width * scale, image.height * scale), Image.NEAREST)
-image.save(sys.argv[2], "WEBP", quality=88, method=6)
+image.save(sys.argv[2], "WEBP", quality=int(sys.argv[4]), method=6)
 EOF
 }
 
-# pair <name> <scene> <config> [scale]
+# wanted <name>: is this picture to be made?
+wanted() { [[ "$ONLY" == "  " || "$ONLY" == *" $1 "* ]]; }
+
+# pair <name> <scene> <config> [scale] [quality]
 pair() {
-    local name="$1" scene="$2" config="$3" scale="${4:-1}"
+    local name="$1" scene="$2" config="$3" scale="${4:-1}" quality="${5:-88}"
+    wanted "$name" || return 0
     shot "$scene" "$config" "$WORK/$name-after.png" "$WORK/$name-before.png"
-    webp "$WORK/$name-before.png" "$OUT/$name-before.webp" "$scale"
-    webp "$WORK/$name-after.png" "$OUT/$name-after.webp" "$scale"
+    webp "$WORK/$name-before.png" "$OUT/$name-before.webp" "$scale" "$quality"
+    webp "$WORK/$name-after.png" "$OUT/$name-after.webp" "$scale" "$quality"
     echo "$name"
 }
 
-pair sharpen bricks "$(preset sharpen)"
+# strong enough to see at a glance: vkPost.conf's recommendation for sharpness above 1
+pair sharpen ruins "effects=cas;casSharpness=2.0;casAntiHalo=0.5" 2
 pair antialiasing city "effects=smaa" 2
-pair deband sky "effects=deband"
+# the threshold above the size of the sky's bands (10 levels); a high quality, for WebP makes bands of its own
+pair deband sky "effects=deband;debandThreshold=12;debandWeber=0.5;debandRange=48;debandIterations=4" 1 97
 pair vivid landscape "$(preset vivid)"
 pair cinematic landscape "$(preset cinematic)"
 pair colorblind chart "$(preset colorblind-deuteranopia)"
@@ -95,16 +104,20 @@ for root in "${roots[@]}"; do
     [ -z "$found" ] || crt="$found"
     includes+="${includes:+:}$root/**"
 done
-if [ -n "$crt" ]; then
+if ! wanted crt; then
+    :
+elif [ -n "$crt" ]; then
     SHOT_AT=80 pair crt pixels "effects=crtroyale;crtroyale=$crt;reshadeIncludePath=$includes;reshadeTexturePath=$includes"
 else
     echo "skipped crt (no crt-royale.fx in RESHADE_SHADERS)"
 fi
 
 # upscaling from half the window's size: bilinear (what a game's own stretch looks like) and FSR 1
-if [ -f "$TEST_LAYER" ]; then
+if ! wanted upscale; then
+    :
+elif [ -f "$TEST_LAYER" ]; then
     upscaled() {
-        shot bricks-sharp "effects=none;upscale=$1;renderScale=0.5" "$WORK/upscale-$1.png" "" \
+        shot ruins-sharp "effects=none;upscale=$1;renderScale=0.5" "$WORK/upscale-$1.png" "" \
             VK_ADD_LAYER_PATH="$WORK/test-layer" VK_INSTANCE_LAYERS=VK_LAYER_VKPOST_test_fake_hdr VKPOST_TEST_WINDOW_SIZE=960x540
     }
     upscaled bilinear

@@ -102,84 +102,85 @@ vkPost also fixes bugs inherited from vkBasalt: Vulkan synchronization (depth bu
 >
 > Already using vkBasalt? Your `vkBasalt.conf` works too, see [Switching From vkBasalt](#switching-from-vkbasalt).
 
+**Copy the command for your system and paste it into a terminal.** Each one installs the newest release, for 64 and 32-bit games, so there's no version to look up or file to download by hand. To update, run the same command again (the AUR, Nix and Gentoo have their own way, below).
+
+<!-- The "install-command" comments name the blocks that tests/test-install-commands.sh runs in each system's container
+     (.github/workflows/install-commands.yml). tests/check-readme-links.sh checks that they find the release's files, have
+     no version typed in, and are the same on the website (site/index.html). They ask for the list of releases and take
+     the first files that fit, not for the latest release: a release has no files yet while its workflow builds them. -->
+
 ### <img style="width: 30px; height: 30px;" src="misc/ArchLinuxLogo.svg"> Arch/Arch Based Distros:
-*It is recommended to install both the 32-bit and 64-bit versions*
+The 32-bit package needs the [multilib](https://wiki.archlinux.org/title/Official_repositories#multilib) repository, which Steam needs as well.
 
 #### AUR
-Both the [64-bit](https://aur.archlinux.org/packages/vkpost) and [32-bit](https://aur.archlinux.org/packages/lib32-vkpost) versions can be installed via the [AUR](https://aur.archlinux.org/packages/vkpost)
-
-64bit Version:
+<!-- install-command: aur -->
 ```sh
-yay -S vkpost
+yay -S vkpost lib32-vkpost
 ```
-
-32bit Version:
-```sh
-yay -S lib32-vkpost
-```
+From then on vkPost updates with the rest of your system (`yay`). Another AUR helper, like `paru`, takes the same options. The packages: [vkpost](https://aur.archlinux.org/packages/vkpost) (64-bit), [lib32-vkpost](https://aur.archlinux.org/packages/lib32-vkpost) (32-bit).
 
 The `vkpost` package installs the default config to `/etc/vkPost.conf`, with `reshadeIncludePath` and `reshadeTexturePath` already set for [reshade-shaders-git](https://aur.archlinux.org/packages/reshade-shaders-git). `lib32-vkpost` uses the same file.
 - Edit `/etc/vkPost.conf` (as root) to change the settings for all users. Pacman keeps your changes when updating and saves a newer default config next to it as `/etc/vkPost.conf.pacnew`.
 - Or copy it to `~/.config/vkPost/vkPost.conf` for settings of your own, that file is used instead and needs no root.
 
 #### Pacman from binary
-<!-- tests/check-readme-links.sh (in CI) checks that these links exist, or that a release being prepared will have them. -->
-64bit Version:
+The prebuilt packages of the release, without the AUR and without building anything:
+<!-- install-command: arch -->
 ```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v1.3.0/vkPost-1.3.0-Arch-64bit.pkg.tar.zst
-sudo pacman -U vkPost-1.3.0-Arch-64bit.pkg.tar.zst
+cd "$(mktemp -d)" &&
+curl -fL --remote-name-all $(curl -fsL https://api.github.com/repos/KowabungaOfficial/vkPost/releases | grep -om2 'https://[^"]*Arch[^"]*\.pkg\.tar\.zst') &&
+sudo pacman -U *.pkg.tar.zst
 ```
-
-32bit Version:
-```sh
-wget https://github.com/KowabungaOfficial/vkPost/releases/download/v1.3.0/vkPost-1.3.0-Arch-32bit.pkg.tar.zst
-sudo pacman -U vkPost-1.3.0-Arch-32bit.pkg.tar.zst
-```
-
 Like the AUR package, these install the default config to `/etc/vkPost.conf`.
 
 ### <img style="width: 30px; height: 30px;" src="misc/FedoraLogo.svg"> <img style="width: 30px; height: 30px;" src="misc/OpenSUSELogo.svg"> Fedora and openSUSE (.rpm)
-Download `vkPost-<version>-Fedora-openSUSE-64bit.rpm` and, for 32-bit games, `vkPost-<version>-Fedora-openSUSE-32bit.rpm` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) and install both (0.9.0 and earlier call them `vkpost-<version>-1.fc44.x86_64.rpm` and `vkpost-32bit-<version>-1.fc44.i686.rpm`).
-
 Fedora:
+<!-- install-command: fedora -->
 ```sh
-sudo dnf install ./vkPost-*-Fedora-openSUSE-*.rpm  # 0.9.0 and earlier: ./vkpost-*.rpm
+sudo dnf install $(curl -fsL https://api.github.com/repos/KowabungaOfficial/vkPost/releases | grep -om2 'https://[^"]*Fedora-openSUSE[^"]*\.rpm')
 ```
 openSUSE Tumbleweed:
+<!-- install-command: opensuse -->
 ```sh
-sudo zypper install --allow-unsigned-rpm ./vkPost-*-Fedora-openSUSE-*.rpm  # 0.9.0 and earlier: ./vkpost-*.rpm
+sudo zypper install --allow-unsigned-rpm $(curl -fsL https://api.github.com/repos/KowabungaOfficial/vkPost/releases | grep -om2 'https://[^"]*Fedora-openSUSE[^"]*\.rpm')
 ```
-They are built on Fedora 44 and tested on Fedora 44, the newest Fedora and openSUSE Tumbleweed. The default config is `/etc/vkPost.conf`; your changes to it are kept when updating. To remove vkPost: `sudo dnf remove vkpost vkpost-32bit` or `sudo zypper remove vkpost vkpost-32bit`.
+The packages are built on Fedora 44 and tested on Fedora 44, the newest Fedora and openSUSE Tumbleweed. On Fedora's atomic desktops (Bazzite, Silverblue, Kinoite) use the [installer](#-steam-deck-and-other-distros) below. The default config is `/etc/vkPost.conf`; your changes to it are kept when updating. To remove vkPost: `sudo dnf remove vkpost vkpost-32bit` or `sudo zypper remove vkpost vkpost-32bit`.
 
 ### <img style="width: 30px; height: 30px;" src="misc/DebianLogo.svg"> <img style="width: 30px; height: 30px;" src="misc/UbuntuLogo.svg"> Debian and Ubuntu (.deb)
-Download `vkPost-<version>-Debian-Ubuntu-64bit.deb` and, for 32-bit games, `vkPost-<version>-Debian-Ubuntu-32bit.deb` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) and install both (0.9.0 and earlier call them `vkpost_<version>-1_amd64.deb` and `vkpost_<version>-1_i386.deb`):
+Also for distributions based on them, like Linux Mint and Pop!_OS:
+<!-- install-command: debian -->
 ```sh
-sudo dpkg --add-architecture i386
-sudo apt update
-sudo apt install ./vkPost-*-Debian-Ubuntu-64bit.deb ./vkPost-*-Debian-Ubuntu-32bit.deb  # 0.9.0 and earlier: ./vkpost_*_amd64.deb ./vkpost_*_i386.deb
+sudo dpkg --add-architecture i386 && sudo apt update; cd "$(mktemp -d)" &&
+wget $(wget -qO- https://api.github.com/repos/KowabungaOfficial/vkPost/releases | grep -om2 'https://[^"]*Debian-Ubuntu[^"]*\.deb') &&
+sudo apt install ./*.deb
 ```
-They are built on Debian 12 and tested on Debian 12 and 13 and Ubuntu 22.04 and 24.04. The default config is `/etc/vkPost.conf`; apt asks before replacing your changes to it. To remove vkPost: `sudo apt remove vkpost vkpost:i386`.
+The packages are built on Debian 12 and tested on Debian 12 and 13 and Ubuntu 22.04 and 24.04. The default config is `/etc/vkPost.conf`; apt asks before replacing your changes to it. To remove vkPost: `sudo apt remove vkpost vkpost:i386`.
 
 ### <img style="width: 30px; height: 30px;" src="misc/SteamLogo.svg"> Steam Deck And Other Distros
-The installer puts vkPost into your home folder (`~/.local`), for both 32 and 64-bit games. It needs no root and survives SteamOS updates. On ARM64 (aarch64) computers it installs the ARM64 build (from 0.9.1 on), there for 64-bit programs. The release files need glibc 2.35 or newer: SteamOS 3, Ubuntu 22.04 and later (Linux Mint 21, Pop!_OS 22.04), Debian 12 and later, current Fedora, Arch and openSUSE Tumbleweed. The releases up to 0.9.1 needed glibc 2.36, so not Ubuntu 22.04. On older systems the installer stops and says so.
-
-On the Steam Deck switch to Desktop Mode, open Konsole and run:
+On the Steam Deck switch to Desktop Mode and open Konsole. On any other distribution open a terminal:
+<!-- install-command: installer -->
 ```sh
 curl -fsSL https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/install.sh | bash
 ```
-Or download `vkPost-<version>-SteamDeck-Linux.tar.gz` (on ARM64: `vkPost-<version>-Linux-ARM64.tar.gz`) from the [releases](https://github.com/KowabungaOfficial/vkPost/releases), extract it and run `./install.sh`. 0.9.0 and earlier call it `vkPost-v<version>-linux.tar.gz`.
+The installer puts vkPost into your home folder (`~/.local`), for both 32 and 64-bit games. It needs no root and survives SteamOS updates. On ARM64 (aarch64) computers it installs the ARM64 build, there for 64-bit programs. It needs glibc 2.35 or newer: SteamOS 3, Ubuntu 22.04 and later (Linux Mint 21, Pop!_OS 22.04), Debian 12 and later, current Fedora, Arch and openSUSE Tumbleweed. On older systems the installer stops and says so.
 
 Then add the launcher to the launch options of a game, with the full path the installer shows, e.g. `/home/deck/.local/bin/vkpost %command%` (see [Steam](#-steam) below). The config is in `~/.config/vkPost/vkPost.conf`. Running the installer again updates vkPost and keeps your config.
 
-To remove it again: `./install.sh --uninstall` (your config is kept, the compiled shaders in `~/.cache/vkPost` are removed).
+To remove it again (your config is kept, the compiled shaders in `~/.cache/vkPost` are removed):
+```sh
+curl -fsSL https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/install.sh | bash -s -- --uninstall
+```
+Without the network: `vkPost-<version>-SteamDeck-Linux.tar.gz` (on ARM64: `vkPost-<version>-Linux-ARM64.tar.gz`) from the [releases](https://github.com/KowabungaOfficial/vkPost/releases/latest) has the same `install.sh` with everything it installs.
 
 ### <img style="width: 45px; height: 45px;" src="misc/FlatpakLogo.svg">Flatpak (Flatpak Steam, Faugus Launcher and other Flatpak apps)
-Flatpak apps can't use a vkPost installed on the system, they need vkPost's Flatpak extension `org.freedesktop.Platform.VulkanLayer.vkPost`. It contains the 64 and the 32-bit layer and works with apps whose runtime is freedesktop 26.08 or based on it (like GNOME 51), such as Steam (`com.valvesoftware.Steam`) and Faugus Launcher (`io.github.Faugus.faugus-launcher`).
-
-Download `vkPost-<version>-Flatpak.flatpak` from the [releases](https://github.com/KowabungaOfficial/vkPost/releases) (0.9.0 and earlier: `vkPost-<version>.flatpak`) and install it:
+Flatpak apps can't use a vkPost installed on the system, they need vkPost's Flatpak extension `org.freedesktop.Platform.VulkanLayer.vkPost`:
+<!-- install-command: flatpak -->
 ```sh
-flatpak install --user vkPost-<version>-Flatpak.flatpak
+cd "$(mktemp -d)" &&
+curl -fLO $(curl -fsL https://api.github.com/repos/KowabungaOfficial/vkPost/releases | grep -om1 'https://[^"]*Flatpak\.flatpak') &&
+flatpak install --user --reinstall ./*.flatpak
 ```
+It contains the 64 and the 32-bit layer and works with apps whose runtime is freedesktop 26.08 or based on it (like GNOME 51), such as Steam (`com.valvesoftware.Steam`) and Faugus Launcher (`io.github.Faugus.faugus-launcher`).
 
 Enable it with the environment variable: for one game in Steam add `ENABLE_VKPOST=1 %command%` to the launch options, or enable it for every game an app starts (the `vkpost` launcher and OpenGL games aren't supported in Flatpak apps, the extension is the Vulkan layer):
 ```sh
@@ -202,10 +203,13 @@ Faugus Launcher can read your whole home folder.
 To remove it: `flatpak uninstall --user org.freedesktop.Platform.VulkanLayer.vkPost`.
 
 ### NixOS And Nix
-The repository is a Nix flake. Its `vkpost` package has the 64-bit and, on x86_64, the 32-bit layer, the OpenGL library and the launcher. Try it in a shell:
+The repository is a Nix flake. Its `vkpost` package has the 64-bit and, on x86_64, the 32-bit layer, the OpenGL library and the launcher. With Nix on any distribution, from the newest code:
+<!-- install-command: nix -->
 ```sh
-nix shell github:KowabungaOfficial/vkPost
+nix --extra-experimental-features 'nix-command flakes' profile install --refresh github:KowabungaOfficial/vkPost
 ```
+`nix profile upgrade vkpost` updates it. To only try it, in a shell: `nix shell github:KowabungaOfficial/vkPost`.
+
 On NixOS add the flake as an input of your configuration and the package to your system, and to Steam's runtime so that Steam's games see it:
 ```nix
 # flake.nix: inputs.vkpost.url = "github:KowabungaOfficial/vkPost";
@@ -215,28 +219,31 @@ programs.steam.extraPackages = [ inputs.vkpost.packages.${pkgs.stdenv.hostPlatfo
 The default config is in the package (`etc/vkPost.conf`), your own goes into `~/.config/vkPost/vkPost.conf`. For 32-bit OpenGL games point the launcher at the 32-bit library: `VKPOST_GL_LIBRARY=$(nix build --print-out-paths github:KowabungaOfficial/vkPost#vkpost-32bit)/lib/vkpost/libvkpost-gl.so`.
 
 ### Gentoo
-`packaging/gentoo` is a small overlay with the ebuild `media-libs/vkpost` (the release and `-9999` from git), for 64 and 32-bit games (`abi_x86_32`) and with the USE flags `wayland` and `opengl` (default on). Add it as a local repository:
+<!-- install-command: gentoo -->
 ```sh
-git clone https://github.com/KowabungaOfficial/vkPost.git ~/vkPost
-sudo mkdir -p /etc/portage/repos.conf
-printf '[vkpost]\nlocation = %s/vkPost/packaging/gentoo\n' "$HOME" | sudo tee /etc/portage/repos.conf/vkpost.conf
+sudo git clone --depth 1 https://github.com/KowabungaOfficial/vkPost.git /var/db/repos/vkpost
+sudo mkdir -p /etc/portage/repos.conf /etc/portage/package.accept_keywords /etc/portage/package.use
+printf '[vkpost]\nlocation = /var/db/repos/vkpost/packaging/gentoo\n' | sudo tee /etc/portage/repos.conf/vkpost.conf
 echo "media-libs/vkpost ~amd64" | sudo tee /etc/portage/package.accept_keywords/vkpost
 echo "media-libs/vkpost abi_x86_32 wayland" | sudo tee /etc/portage/package.use/vkpost
-sudo emerge --ask media-libs/vkpost
+sudo emerge --ask --autounmask-continue media-libs/vkpost
 ```
-The default config is `/etc/vkPost.conf`. `git pull` in `~/vkPost` brings new versions of the ebuild.
+That adds `packaging/gentoo`, a small overlay with the ebuild `media-libs/vkpost` (the release and `-9999` from git), for 64 and 32-bit games (`abi_x86_32`) and with the USE flags `wayland` and `opengl` (default on). The default config is `/etc/vkPost.conf`. To update:
+```sh
+sudo git -C /var/db/repos/vkpost pull && sudo emerge --ask --update media-libs/vkpost
+```
 
 ### Other Distros
 Use the [installer](#-steam-deck-and-other-distros) or build it [from source](#-building-from-source-and-debugging). Packagers for other distributions are very welcome: [packaging/README.md](packaging/README.md) has what the repository already has for them.
 
 ### Checking Downloads
-Every release (from 0.9.0 on) has a `SHA256SUMS` file, and every file of a release has a signed record from GitHub that it was built by this repository's release workflow from the release's commit. To check a download, put it in a folder with `SHA256SUMS` and run:
+Every release has a `SHA256SUMS` file, and every file of a release has a signed record from GitHub that it was built by this repository's release workflow from the release's commit. To check a download, put it in a folder with `SHA256SUMS` and run:
 ```ini
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 or check the signature with the [GitHub CLI](https://cli.github.com/):
 ```ini
-gh attestation verify vkPost-1.3.0-SteamDeck-Linux.tar.gz --repo KowabungaOfficial/vkPost
+gh attestation verify vkPost-*-SteamDeck-Linux.tar.gz --repo KowabungaOfficial/vkPost
 ```
 
 ---------------------------------------------------------
