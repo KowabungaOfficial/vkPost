@@ -113,7 +113,11 @@ if [ "$NAME" != gentoo ]; then
 fi
 
 # the newest release that has the files (the same question the commands ask)
-releases="$(as_player "$(command -v curl >/dev/null && echo "curl -fsSL" || echo "wget -qO-") $API")"
+if [ -f /opt/answers/releases.json ]; then
+    releases="$(cat /opt/answers/releases.json)"
+else
+    releases="$(as_player "$(command -v curl >/dev/null && echo "curl -fsSL" || echo "wget -qO-") $API")"
+fi
 version="$(grep -o 'releases/download/v[0-9.]*/vkPost-[^"]*-SteamDeck-Linux' <<<"$releases" | head -n1 | sed 's|.*/v\([0-9.]*\)/.*|\1|')"
 
 problems=""
