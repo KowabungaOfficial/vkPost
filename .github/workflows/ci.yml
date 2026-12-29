@@ -332,8 +332,10 @@ jobs:
         env:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
-          clang++ -g -O1 -std=c++20 -fsanitize=fuzzer,address,undefined -Isrc -Ibuild/src tests/fuzz/fuzz_text.cpp \
-            src/pixels.cpp src/settings.cpp src/config.cpp src/logger.cpp src/app_info.cpp -o fuzz_text
+          clang -g -O1 -fsanitize=address,undefined -Isrc/stb -c src/stb_image.c -o stb_image.o
+          clang++ -g -O1 -std=c++20 -fsanitize=fuzzer,address,undefined -Isrc -Isrc/stb -Ibuild/src tests/fuzz/fuzz_text.cpp \
+            src/pixels.cpp src/settings.cpp src/config.cpp src/logger.cpp src/app_info.cpp src/effect_params.cpp \
+            src/translations.cpp src/lut_cube.cpp stb_image.o -o fuzz_text
           mkdir -p corpus-text
           cp config/vkPost.conf corpus-text/
           printf '\001\040\001Hi\001Title\nx' >corpus-text/markup

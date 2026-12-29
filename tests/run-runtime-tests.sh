@@ -1120,9 +1120,11 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
         sleep 4
         s=$(wl_saturation); is_gray_wl() { awk -v s="$1" 'BEGIN { exit !(s < 0.01) }'; }
         is_gray_wl "$s" || problems+="color effect not applied (saturation $s); "
-        # wtype's first key gets evdev code 1, which vkcube treats as Escape: hold a harmless key in that slot
+        # wtype's first key gets evdev code 1, which vkcube treats as Escape: hold a harmless key in that slot, until vkcube
+        # is done (its release when wtype ends would close vkcube)
         XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" \
-            wtype -P a -s 1000 -P Home -s 300 -p Home -s 2500 -P Home -s 300 -p Home -s 3500 -P Home -p Home -s 3000 &
+            wtype -P a -s 1000 -P Home -s 300 -p Home -s 2500 -P Home -s 300 -p Home -s 3500 -P Home -p Home -s 40000 &
+        KEYS_PID=$!
         sleep 2.5
         s=$(wl_saturation)
         is_gray_wl "$s" && problems+="Wayland toggle key did not disable effects; "
@@ -1138,9 +1140,9 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
         # a screenshot into the Wayland clipboard (wl_data_device): what wl-paste gets is the PNG of the file (a is in the
         # slot of Escape again: it stays down until vkcube is done, its release when wtype ends would close vkcube)
         if command -v wl-paste >/dev/null; then
-            XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" wtype -P a -s 200 -P F9 -s 300 -p F9 -s 8000 &
+            XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" wtype -P a -s 200 -P F9 -s 300 -p F9 -s 20000 &
             WTYPE_PID=$!
-            for _ in $(seq 50); do
+            for _ in $(seq 150); do
                 grep -q 'screenshot copied to the clipboard' "$log" && break
                 sleep 0.1
             done
@@ -1154,6 +1156,8 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
         fi
         kill "$CUBE_PID" 2>/dev/null
         wait "$CUBE_PID" 2>/dev/null
+        kill "$KEYS_PID" 2>/dev/null
+        wait "$KEYS_PID" 2>/dev/null
     fi
     kill "$SWAY_PID" 2>/dev/null
     wait "$SWAY_PID" 2>/dev/null
