@@ -37,3 +37,5 @@ endif
 if get_option('with_json')
     subdir('config')
 endif
+
+subdir('app')

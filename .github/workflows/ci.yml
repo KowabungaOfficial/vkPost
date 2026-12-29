@@ -135,6 +135,9 @@ jobs:
       - name: vkpost doctor
         run: tests/run-doctor-tests.sh build
 
+      - name: The settings app has vkPost's options and writes configs as vkPost does
+        run: python3 tests/settings_app_test.py build
+
       - name: Desktop effects (Hyprland, KDE Plasma and GNOME with stand-ins, picom on X11)
         run: tests/run-desktop-tests.sh build
 
@@ -824,6 +827,9 @@ jobs:
           packaging/check-glibc.sh 2.35 "$DIR"/lib/*.so "$DIR"/lib32/*.so
           cp config/vkPost.conf install.sh README.md LICENSE build64/src/vkpost "$DIR/"
           cp -r presets "$DIR/"
+          mkdir "$DIR/app"
+          cp build64/app/app.py app/core.py app/options.json app/vkpost-settings.in app/*.desktop "$DIR/app/"
+          cp misc/vkPostLogo.svg "$DIR/app/io.github.KowabungaOfficial.vkPost.svg"
           # install.sh downloads it by this name, and GOverlay's vkPost install looks for "vkpost-*-linux.tar.gz"
           ARCHIVE="vkPost-${VERSION#v}-SteamDeck-Linux.tar.gz"
           tar -czf "$ARCHIVE" "$DIR"
@@ -874,6 +880,9 @@ jobs:
           packaging/check-glibc.sh 2.35 "$DIR"/lib/*.so
           cp config/vkPost.conf install.sh README.md LICENSE build64/src/vkpost "$DIR/"
           cp -r presets "$DIR/"
+          mkdir "$DIR/app"
+          cp build64/app/app.py app/core.py app/options.json app/vkpost-settings.in app/*.desktop "$DIR/app/"
+          cp misc/vkPostLogo.svg "$DIR/app/io.github.KowabungaOfficial.vkPost.svg"
           # install.sh downloads it by this name on ARM64
           ARCHIVE="vkPost-${VERSION#v}-Linux-ARM64.tar.gz"
           tar -czf "$ARCHIVE" "$DIR"
@@ -1080,8 +1089,37 @@ jobs:
           publish AUR vkpost
           publish AUR/32bit lib32-vkpost
 
+  settings-app:
+    # the settings app (app/) with the GTK 4 and libadwaita of each distribution, from the oldest ones it works with
+    name: Settings app (${{ matrix.image }})
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - ubuntu:22.04
+          - debian:12
+          - ubuntu:26.04
+          - fedora:latest
+          - registry.opensuse.org/opensuse/tumbleweed:latest
+          - archlinux:latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test it
+        run: docker run --rm -v "$PWD:/src:ro" "${{ matrix.image }}" /src/tests/settings-app-in-container.sh
+
+      - name: Check the menu entry and the software center's page
+        if: matrix.image == 'ubuntu:26.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils appstream
+          desktop-file-validate app/io.github.KowabungaOfficial.vkPost.desktop
+          appstreamcli validate --no-net --explain app/io.github.KowabungaOfficial.vkPost.metainfo.xml
+
   decky:
-    # the Steam Deck plugin for Decky Loader (decky/), attached to releases as vkPost-<version>-Decky-Plugin.zip
+    # the Steam Deck plugin for Decky Loader (decky/), attached to releases as vkPost-Decky-Plugin.zip (without the
+    # version, so that one address always has the newest one)
     name: Decky plugin
     runs-on: ubuntu-26.04
     permissions:
@@ -1093,9 +1131,9 @@ jobs:
         run: |
           npm install -g pnpm@10
           decky/build.sh
-          unzip -l vkPost-*-Decky-Plugin.zip
-          unzip -l vkPost-*-Decky-Plugin.zip | grep -q ' vkPost/dist/index.js$'
-          unzip -l vkPost-*-Decky-Plugin.zip | grep -q ' vkPost/main.py$'
+          unzip -l vkPost-Decky-Plugin.zip
+          unzip -l vkPost-Decky-Plugin.zip | grep -q ' vkPost/dist/index.js$'
+          unzip -l vkPost-Decky-Plugin.zip | grep -q ' vkPost/main.py$'
           (cd decky && npx tsc --noEmit -p .)
 
       - name: Test the backend
@@ -1104,13 +1142,13 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: vkPost-decky
-          path: vkPost-*-Decky-Plugin.zip
+          path: vkPost-Decky-Plugin.zip
 
       - name: Attach to the release
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" vkPost-*-Decky-Plugin.zip --repo "${{ github.repository }}" --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" vkPost-Decky-Plugin.zip --repo "${{ github.repository }}" --clobber
 
   checksums:
     # SHA256SUMS for the release's files and a signed build provenance attestation for each of them (and for the
@@ -1154,9 +1192,10 @@ jobs:
           missing=""
           for file in Arch-64bit.pkg.tar.zst Arch-32bit.pkg.tar.zst Debian-Ubuntu-64bit.deb Debian-Ubuntu-32bit.deb \
               Fedora-openSUSE-64bit.rpm Fedora-openSUSE-32bit.rpm Flatpak.flatpak SteamDeck-Linux.tar.gz \
-              Linux-ARM64.tar.gz Decky-Plugin.zip; do
+              Linux-ARM64.tar.gz; do
             [ -f "assets/vkPost-$VERSION-$file" ] || missing="$missing vkPost-$VERSION-$file"
           done
+          [ -f assets/vkPost-Decky-Plugin.zip ] || missing="$missing vkPost-Decky-Plugin.zip"
           if [ -n "$missing" ]; then
             echo "::error::Missing from the release (a job that attaches it failed):$missing"
             exit 1

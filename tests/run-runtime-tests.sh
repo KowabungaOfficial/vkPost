@@ -263,6 +263,9 @@ if [ -f "$BUILD_DIR/src/vkpost" ]; then
     # the launcher's own options, and what it says to a mistyped one instead of running it as a game
     problems=""
     version="$(sed -n "s/^ *version: '\([^']*\)'.*/\1/p" "$SRC_DIR/meson.build" | head -n1)"
+    mkdir -p "$WORK/gui/bin" "$WORK/gui/share/vkPost/settings"
+    install -m 755 "$BUILD_DIR/src/vkpost" "$BUILD_DIR/app/vkpost-settings" "$WORK/gui/bin/"
+    cp "$BUILD_DIR/app/app.py" "$SRC_DIR/app/core.py" "$SRC_DIR/app/options.json" "$WORK/gui/share/vkPost/settings/"
     for shell in sh dash bash; do
         command -v "$shell" >/dev/null || continue
         # said <exit status> <text> <arguments...>: the launcher ends with the status and says the text
@@ -286,6 +289,8 @@ if [ -f "$BUILD_DIR/src/vkpost" ]; then
         said 3 "" sh -c "exit 3"
         said 0 "ENABLE_VKPOST=1" /usr/bin/env
         [ "$("$shell" "$BUILD_DIR/src/vkpost" --version 2>/dev/null)" = "vkpost $version" ] || problems+="$shell: --version isn't alone on stdout; "
+        # the settings app, installed next to it
+        [ "$("$shell" "$WORK/gui/bin/vkpost" gui --version 2>&1)" = "vkPost settings $version" ] || problems+="$shell: vkpost gui doesn't start the settings app; "
     done
     if [ -n "$problems" ]; then
         echo "FAIL  launcher-options: $problems"

@@ -76,6 +76,20 @@ check() {
 echo "$CONFFILES" | grep -q '/etc/vkPost.conf'
 check "/etc/vkPost.conf is a config file of the package (kept on updates)" $?
 
+# the settings app, in the 64-bit package: starts with the system's Python (the window is tested by
+# tests/settings-app-in-container.sh)
+case " $ARCHES " in *" 64 "*)
+    [ -f /usr/share/applications/io.github.KowabungaOfficial.vkPost.desktop ] &&
+        [ -f /usr/share/icons/hicolor/scalable/apps/io.github.KowabungaOfficial.vkPost.svg ] &&
+        [ -f /usr/share/vkPost/settings/options.json ] && [ -x /usr/bin/vkpost-settings ]
+    check "the settings app is installed" $?
+    if command -v python3 >/dev/null; then
+        vkpost gui --version | grep -q '^vkPost settings [0-9]'
+        check "the settings app starts" $?
+    fi
+    ;;
+esac
+
 for bits in $ARCHES; do
     flag=""
     if [ "$bits" = 32 ] && [ "$(getconf LONG_BIT)" = 64 ]; then flag=-m32; fi

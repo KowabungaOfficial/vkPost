@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.KowabungaOfficial.vkPost</id>
+  <name>vkPost</name>
+  <summary>Effects for your games: sharpening, anti-aliasing, HDR and more</summary>
+  <description>
+    <p>
+      vkPost enhances the picture of Vulkan, DirectX (DXVK and VKD3D-Proton) and OpenGL games. This is its settings app:
+      pick a game, choose its effects, save. A game that runs shows the changes right away.
+    </p>
+    <ul>
+      <li>Sharpening, anti-aliasing, colors, debanding, film grain, colorblind filters and Auto HDR</li>
+      <li>ReShade shaders and presets, and RetroArch presets</li>
+      <li>Upscaling, frame generation, a frame rate limit and a performance mode</li>
+      <li>Settings for all games, and for each game its own</li>
+    </ul>
+    <p>Start games with "vkpost %command%" in their launch options.</p>
+  </description>
+  <launchable type="desktop-id">io.github.KowabungaOfficial.vkPost.desktop</launchable>
+  <developer id="io.github.kowabungaofficial">
+    <name>KowabungaOfficial</name>
+  </developer>
+  <url type="homepage">https://github.com/KowabungaOfficial/vkPost</url>
+  <url type="bugtracker">https://github.com/KowabungaOfficial/vkPost/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/misc/screenshots/settings-app.png</image>
+    </screenshot>
+  </screenshots>
+  <project_license>Zlib</project_license>
+  <metadata_license>CC0-1.0</metadata_license>
+  <content_rating type="oars-1.1"/>
+</component>

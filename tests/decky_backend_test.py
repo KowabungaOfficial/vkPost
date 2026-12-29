@@ -124,6 +124,16 @@ def tests():
         check(info.get("changed") == ["casSharpness"], "changed: %r" % info.get("changed"))
         for command in ("set casSharpness=0.7", "set Look.Tint=1,0.5,0", "set smaaEdgeDetection=color", "save", "reset"):
             check(backend.valid_command(command), "%s is allowed" % command)
+        # the effects as the config lists them: not from an older vkPost, which can't add any
+        check(info.get("listed") is None and info.get("paused") == [], "no list of an older vkPost: %r" % info)
+        with open(os.path.join(game, "state"), "a") as file:
+            file.write("listed=cas,look\npaused=smaa\n")
+        info = {g["id"]: g for g in asyncio.run(plugin.status())}.get("100-vulkan-abcdef", {})
+        check(info.get("listed") == ["cas", "look"] and info.get("paused") == ["smaa"], "listed and paused: %r" % info)
+        for command in ("add cas", "remove cas", "add hud", "remove look/Technique@File.fx", "remove my-look_2"):
+            check(backend.valid_command(command), "%s is allowed" % command)
+        for command in ("add", "add ", "add a b", "remove a;b", "add $(reboot)", "add a\nreload", "remove " + "x" * 201):
+            check(not backend.valid_command(command), "%r is refused" % command)
         for command in ("set casSharpness", "set =1", "set a=b c", "set a=1;reload", "set a=1\nreload", "set a=$(rm -rf /)"):
             check(not backend.valid_command(command), "%r is refused" % command)
 

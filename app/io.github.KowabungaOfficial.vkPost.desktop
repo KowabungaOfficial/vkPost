@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=vkPost
+GenericName=Game Effects
+Comment=Sharpening, anti-aliasing, colors, HDR and more for your games
+Exec=vkpost-settings
+Icon=io.github.KowabungaOfficial.vkPost
+Terminal=false
+Categories=Game;Settings;
+Keywords=games;sharpening;anti-aliasing;reshade;upscaling;hdr;colors;vkbasalt;
+StartupNotify=true

@@ -2803,6 +2803,36 @@ namespace
         CHECK(hitMessage(control.visibleMessage(), 1280, 720, 0, "top-left", 30, 20, hit) && hit.line == 0);
     }
 
+    // the commands add and remove: effects of the running game, new ones before hud
+    void testAddRemove()
+    {
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf", "casSharpness = 0.5\nmine = /shaders/Mine.fx\nMyLook = /presets/look.ini\n");
+        Config         config;
+        RuntimeControl control;
+        control.remoteEnabled = false;
+        control.start(&config, {});
+        bool       reload = false, preset = false;
+        const auto after  = [&](const std::string& command) {
+            control.runCommand(command, reload, preset, &config);
+            const std::string* effects = config.findOverride("effects");
+            return effects ? *effects : std::string();
+        };
+        CHECK(control.stateText(&config).find("\nlisted=cas\n") != std::string::npos); // without a config's effects it is cas
+        CHECK(after("add hud") == "cas:hud");
+        CHECK(after("add GRAIN") == "cas:grain:hud");
+        CHECK(after("add colorblind") == "cas:grain:hud:colorblind");
+        CHECK(after("add mine") == "cas:grain:mine:hud:colorblind");
+        CHECK(after("add cas nothing /etc/passwd ../a.fx") == "cas:grain:mine:hud:colorblind");
+        CHECK(after("add Vibrance.fx") == "cas:grain:mine:vibrance:hud:colorblind" && *config.findOverride("vibrance") == "Vibrance.fx");
+        CHECK(after("remove hud Cas") == "grain:mine:vibrance:colorblind");
+        CHECK(after("add hud") == "grain:mine:vibrance:hud:colorblind");
+        CHECK(after("remove nothing") == "grain:mine:vibrance:hud:colorblind");
+        CHECK(after("remove grain mine vibrance hud colorblind") == "none");
+        CHECK(control.stateText(&config).find("\nlisted=\n") != std::string::npos);
+        CHECK(after("add MyLook") == "MyLook");
+    }
+
     // the hud effect's areas: from the config, and marked with the mouse next to the menu
     void testHudAreas()
     {
@@ -3259,8 +3289,35 @@ void testCrashGuard()
     CHECK(caughtCrashes == 16 * 200);
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    // --options: the built-in effects and their options with defaults and ranges, a line each (tests/settings_app_test.py
+    // compares the settings app's list with them)
+    // --set-options SECTION KEY=VALUE...: a config from the standard input with options set, as the settings menu saves them
+    // (the same test compares what the app writes)
+    if (argc > 2 && std::string(argv[1]) == "--set-options")
+    {
+        std::vector<std::pair<std::string, std::string>> values;
+        for (int i = 3; i < argc; i++)
+        {
+            const std::string pair = argv[i];
+            values.emplace_back(pair.substr(0, pair.find('=')), pair.substr(pair.find('=') + 1));
+        }
+        std::stringstream text;
+        text << std::cin.rdbuf();
+        std::cout << setConfigOptionsInText(text.str(), argv[2], values);
+        return 0;
+    }
+    if (argc > 1 && std::string(argv[1]) == "--options")
+    {
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf", "effects = none\n");
+        Config config;
+        for (const auto& name : builtinEffectNames())
+            std::cout << "effect\t" << name << "\n" << settingsText(builtinSettings(&config, name, name));
+        std::cout << settingsText(generalSettings(&config));
+        return 0;
+    }
     testConfigParsing();
     testCrashGuard();
     testConfigOverridesAndSaving();
@@ -3305,6 +3362,7 @@ int main()
     testHdrCalibration();
     testMenuMouse();
     testHudAreas();
+    testAddRemove();
     testTranslations();
     testScreenProfiles();
 

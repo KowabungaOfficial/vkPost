@@ -24,9 +24,11 @@
 #   vkpost screenshot | reload
 #   vkpost settings                          the settings of the effects in use, with their values
 #   vkpost set KEY=VALUE... | unset KEY... | reset | save   change settings while the game runs, save them to the config
+#   vkpost add EFFECT... | remove EFFECT...  the effects while the game runs
 #   vkpost menu [on | off]                   the settings menu in the game
 #   vkpost shaders list | install [NAME...] | update | remove NAME...
 #   vkpost presets list | export [NAME] [FILE] | import FILE|NAME [--as NAME] [--install-shaders]
+#   vkpost gui [GAME]                        the settings app (vkpost-settings)
 #   vkpost doctor [GAME] [--report]          does vkPost work here, why doesn't a game have it
 #   vkpost --version | --help
 #
@@ -52,6 +54,8 @@ usage: vkpost [--zink] game [arguments...]
        vkpost settings                     the settings of the effects in use and their values
        vkpost set KEY=VALUE...             changes settings while the game runs, e.g. vkpost set casSharpness=0.6
        vkpost unset KEY... | reset         back to the config's values (reset: all of them)
+       vkpost gui [GAME]                   the settings app: pick a game, choose its effects, save
+       vkpost add EFFECT... | remove EFFECT...   effects while the game runs, e.g. vkpost add cas hud
        vkpost save                         writes the changed settings into the config file
        vkpost menu [on | off]              the settings menu in the game (menuKey, End by default)
            add --app NAME for one game only (the name `vkpost status` shows)
@@ -235,7 +239,7 @@ control_command()
     case "$verb" in
         toggle | on | off | screenshot | reload | reset | save) [ -z "$words" ] || usage ;;
         split | timings | menu) case "$words" in "" | on | off) ;; *) usage ;; esac ;;
-        set | unset) [ -n "$words" ] || usage ;;
+        set | unset | add | remove) [ -n "$words" ] || usage ;;
         preset) case "$words" in *"
 "*) usage ;; esac ;;
     esac
@@ -1845,7 +1849,7 @@ doctor_command()
 
 case "${1:-}" in
     status) [ $# = 1 ] || usage; control_status; exit 0 ;;
-    toggle | on | off | preset | split | timings | screenshot | reload | set | unset | reset | save | menu) control_command "$@"; exit 0 ;;
+    toggle | on | off | preset | split | timings | screenshot | reload | set | unset | add | remove | reset | save | menu) control_command "$@"; exit 0 ;;
     settings)
         shift
         case "${1:-}" in
@@ -1860,6 +1864,13 @@ case "${1:-}" in
     presets) shift; presets_command "$@"; exit $? ;;
     desktop) shift; desktop_command "$@"; exit $? ;;
     doctor) shift; doctor_command "$@"; exit $? ;;
+    gui)
+        shift
+        gui="$(dirname "$(readlink -f "$0")")/vkpost-settings"
+        [ -x "$gui" ] || gui="$(command -v vkpost-settings 2>/dev/null)" ||
+            fail "the settings app isn't installed (vkpost-settings; it comes with vkPost 1.4.0 and newer)"
+        exec "$gui" "$@"
+        ;;
 esac
 
 zink=0

@@ -690,6 +690,32 @@ namespace vkPost
             if (!done.empty())
                 notify("set " + printableText(done, 200));
         }
+        else if (config && (verb == "add" || verb == "remove"))
+        {
+            // effects of the chain, by name; add: a built-in effect, a name the config sets, or the file name of a shader
+            std::istringstream stream(rest);
+            for (std::string name; stream >> name;)
+            {
+                std::vector<std::string> effects = chainEffects(config);
+                const auto               same    = [&](const std::string& e) { return toLowerCopy(e) == toLowerCopy(name); };
+                const bool               listed  = std::any_of(effects.begin(), effects.end(), same);
+                if (verb == "remove")
+                {
+                    effects.erase(std::remove_if(effects.begin(), effects.end(), same), effects.end());
+                    if (listed)
+                        setChain(config, effects, tr("removed %1", {printableText(name, 60)}));
+                    else
+                        notify("remove: " + printableText(name, 60) + " isn't one of the effects", true);
+                }
+                else if (listed)
+                    notify("add: " + printableText(name, 60) + " is one of the effects already");
+                else if (builtinEffectName(config, name).empty() && !config->hasOption(name)
+                         && !(name.size() > 3 && name.compare(name.size() - 3, 3, ".fx") == 0 && name.find('/') == std::string::npos))
+                    notify("add: " + printableText(name, 60) + " isn't an effect (a built-in one, one that the config sets, or a shader's file name)", true);
+                else
+                    addEffect(config, builtinEffectName(config, name).empty() ? name : builtinEffectName(config, name));
+            }
+        }
         else if (config && verb == "unset")
         {
             std::istringstream stream(rest);
@@ -731,6 +757,10 @@ namespace vkPost
         std::string chain;
         for (const auto& name : getConfiguredEffects(config))
             chain += (chain.empty() ? "" : ",") + name;
+        // the effects as the config lists them: a preset file is one of them
+        std::string listed;
+        for (const auto& name : chainEffects(config))
+            listed += (listed.empty() ? "" : ",") + name;
         std::vector<std::string> keys;
         for (const auto& [key, value] : config->getOverrides())
             keys.push_back(key);
@@ -740,7 +770,7 @@ namespace vkPost
             changed += (changed.empty() ? "" : ",") + key;
         return "pid=" + std::to_string(getpid()) + "\napp=" + config->getAppName() + "\napi=" + api + "\neffects="
                + (effectsEnabled ? "on" : "off") + "\npreset=" + config->getActivePreset() + "\npresets=" + presets
-               + "\nchain=" + chain + "\npaused=" + performance.pausedNames(",") + "\nsplit=" + (splitView ? "on" : "off") + "\ntimings=" + (showTimings ? "on" : "off")
+               + "\nchain=" + chain + "\nlisted=" + listed + "\npaused=" + performance.pausedNames(",") + "\nsplit=" + (splitView ? "on" : "off") + "\ntimings=" + (showTimings ? "on" : "off")
                + "\nmenu=" + (menuOpen ? "on" : "off") + "\nchanged=" + changed + "\nversion=" VKPOST_VERSION "\ncommands="
                + std::to_string(commandsDone) + "\n";
     }
@@ -959,7 +989,7 @@ namespace vkPost
     std::vector<std::string> RuntimeControl::chainEffects(Config* config) const
     {
         std::vector<std::string> effects;
-        for (const auto& effect : config->getOption<std::vector<std::string>>("effects", {}))
+        for (const auto& effect : config->getOption<std::vector<std::string>>("effects", {"cas"})) // cas without a config
             if (!effect.empty() && toLowerCopy(effect) != "none")
                 effects.push_back(effect);
         return effects;
@@ -1099,6 +1129,43 @@ namespace vkPost
         menuMessage(except ? tr("marked as not HUD") : tr("marked as HUD"));
     }
 
+    void RuntimeControl::addEffect(Config* config, const std::string& candidate)
+    {
+        std::vector<std::string> effects = chainEffects(config);
+        std::string              name    = candidate;
+        // a shader file: an effect named after it, set to the file (games find it by name)
+        if (candidate.size() > 3 && candidate.compare(candidate.size() - 3, 3, ".fx") == 0)
+        {
+            std::string base;
+            for (char c : candidate.substr(0, candidate.size() - 3))
+                if (std::isalnum(static_cast<unsigned char>(c)))
+                    base += char(std::tolower(static_cast<unsigned char>(c)));
+            if (base.empty() || !builtinEffectName(nullptr, base).empty())
+                base = "shader" + base;
+            name = base;
+            // a name the config uses for something else gets a number
+            for (int n = 2; config->hasOption(name) && std::filesystem::path(config->getOption<std::string>(name)).filename() != candidate; n++)
+                name = base + std::to_string(n);
+            config->setOverride(name, candidate);
+        }
+        // hud is for the effects before it: a new one goes there too, but corrections for the screen or the eyes don't
+        const std::string builtin = builtinEffectName(config, name);
+        auto              at      = effects.end();
+        if (builtin != "colorblind" && builtin != "screenprofile" && builtin != "autohdr" && builtin != "hdrtonemap" && builtin != "hud")
+            at = std::find_if(effects.begin(), effects.end(), [&](const std::string& e) { return builtinEffectName(config, e) == "hud"; });
+        // and hud before those that are at the end
+        else if (builtin == "hud")
+            while (at != effects.begin())
+            {
+                const std::string before = builtinEffectName(config, *std::prev(at));
+                if (before != "colorblind" && before != "screenprofile" && before != "autohdr" && before != "hdrtonemap")
+                    break;
+                --at;
+            }
+        effects.insert(at, name);
+        setChain(config, effects, tr("added %1", {name}));
+    }
+
     void RuntimeControl::handleMenu(Config* config, uint64_t now)
     {
         buildMenuRows(config, now);
@@ -1205,30 +1272,7 @@ namespace vkPost
                 }
                 if (save && addCandidate < addCandidates.size())
                 {
-                    const std::string candidate = addCandidates[addCandidate];
-                    std::string       name      = candidate;
-                    // a shader file: an effect named after it, set to the file (games find it by name)
-                    if (candidate.size() > 3 && candidate.compare(candidate.size() - 3, 3, ".fx") == 0)
-                    {
-                        std::string base;
-                        for (char c : candidate.substr(0, candidate.size() - 3))
-                            if (std::isalnum(static_cast<unsigned char>(c)))
-                                base += char(std::tolower(static_cast<unsigned char>(c)));
-                        if (base.empty() || !builtinEffectName(nullptr, base).empty())
-                            base = "shader" + base;
-                        name = base;
-                        // a name the config uses for something else gets a number
-                        for (int n = 2; config->hasOption(name) && std::filesystem::path(config->getOption<std::string>(name)).filename() != candidate; n++)
-                            name = base + std::to_string(n);
-                        config->setOverride(name, candidate);
-                    }
-                    // hud is for the effects before it: a new one goes there too, corrections for the screen or the eyes don't
-                    const std::string builtin = builtinEffectName(config, name);
-                    auto              at      = effects.end();
-                    if (builtin != "colorblind" && builtin != "screenprofile" && builtin != "autohdr" && builtin != "hdrtonemap" && builtin != "hud")
-                        at = std::find_if(effects.begin(), effects.end(), [&](const std::string& e) { return builtinEffectName(config, e) == "hud"; });
-                    effects.insert(at, name);
-                    setChain(config, effects, tr("added %1", {name}));
+                    addEffect(config, addCandidates[addCandidate]);
                     chainFollow = -2; // the add row stays selected: more can be added
                 }
                 return;

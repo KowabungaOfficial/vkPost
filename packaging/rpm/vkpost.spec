@@ -23,13 +23,21 @@ Recommends:     libwayland-client
 Recommends:     libxkbcommon
 Recommends:     curl
 Recommends:     libavif
+%if !0%{?name_suffix:1}
+# the settings app, vkpost-settings (Fedora's names, or openSUSE's)
+Requires:       hicolor-icon-theme
+Recommends:     python3-gobject
+Recommends:     (typelib(Gtk) = 4.0 or gtk4)
+Recommends:     (typelib(Adw) or libadwaita)
+%endif
 
 %description
 vkPost enhances the visuals of Vulkan games and of DirectX games through DXVK and
 VKD3D-Proton: sharpening, anti-aliasing, color correction, LUTs, debanding and
 ReShade FX shaders, also for OpenGL games. Start a game with the vkpost launcher
 (in Steam: vkpost %%command%%), which works for Vulkan, DirectX and OpenGL games;
-ENABLE_VKPOST=1 enables it for Vulkan and DirectX games.
+ENABLE_VKPOST=1 enables it for Vulkan and DirectX games. vkpost-settings is the
+settings app.
 
 The default config is /etc/vkPost.conf. Install vkpost-32bit as well for
 32-bit games.
@@ -63,7 +71,12 @@ install -Dpm644 -t %{buildroot}%{_datadir}/vkPost/presets presets/*.conf
 %{_libdir}/libvkpost-gl.so
 %if !0%{?name_suffix:1}
 %{_bindir}/vkpost
+%{_bindir}/vkpost-settings
 %{_datadir}/vkPost/presets/
+%{_datadir}/vkPost/settings/
+%{_datadir}/applications/io.github.KowabungaOfficial.vkPost.desktop
+%{_datadir}/metainfo/io.github.KowabungaOfficial.vkPost.metainfo.xml
+%{_datadir}/icons/hicolor/scalable/apps/io.github.KowabungaOfficial.vkPost.svg
 %endif
 # the same file in vkpost and vkpost-32bit: the library name in it is found for either architecture
 %{_datadir}/vulkan/implicit_layer.d/vkPost.json

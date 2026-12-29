@@ -1,6 +1,7 @@
 // vkPost's Decky plugin: the effects of the games that run with vkPost (vkpost %command% or ENABLE_VKPOST=1), from the
-// Quick Access menu: on and off, presets, the before/after view, GPU times, screenshots, reloading the config, and the
-// settings of the effects in use, changed with sliders while the game runs and saved into the config.
+// Quick Access menu: on and off, sharpness, the frame rate limit, upscaling and the performance mode, adding and removing
+// effects, presets, the before/after view, GPU times, screenshots, reloading the config, and all settings of the effects in
+// use, changed with sliders while the game runs and saved into the config.
 import {
   ButtonItem,
   DropdownItem,
@@ -40,6 +41,8 @@ interface Game {
   preset: string;
   presets: string[];
   chain: string[];
+  listed: string[] | null; // the effects as the config lists them; null from a vkPost that can't add and remove them
+  paused: string[]; // left out by the performance mode now
   split: boolean;
   timings: boolean;
   version: string;
@@ -75,9 +78,30 @@ function configNumber(value: number): string {
   return String(Number(value.toFixed(6)));
 }
 
+// how a slider shows a setting: other names and ranges than the config's
+interface SliderLook {
+  label: string;
+  max?: number;
+  step?: number;
+  off?: string; // what 0 is called
+  unit?: string;
+  percent?: boolean;
+  description?: string;
+}
+
 // one or more sliders (a vector has one per component); what was moved last is kept for a moment, so that the status
 // read every second doesn't move the slider back before the game took the value
-function SettingSliders({ setting, onSet }: { setting: Setting; onSet: (key: string, value: string) => void }) {
+function SettingSliders({
+  setting,
+  onSet,
+  look,
+}: {
+  setting: Setting;
+  onSet: (key: string, value: string) => void;
+  look?: SliderLook;
+}) {
+  const scale = look?.percent ? 100 : 1;
+  const max = Math.max(setting.min, Math.min(setting.max, look?.max ?? setting.max)) * scale;
   const [values, setValues] = useState<number[]>(setting.values);
   const lastChange = useRef(0);
   const timer = useRef<number | undefined>(undefined);
@@ -99,14 +123,18 @@ function SettingSliders({ setting, onSet }: { setting: Setting; onSet: (key: str
       {values.map((value, component) => (
         <PanelSectionRow key={component}>
           <SliderField
-            label={setting.label + (setting.components > 1 ? " " + "xyzw"[component] : "") + (setting.changed ? " *" : "")}
-            value={value}
-            min={setting.min}
-            max={setting.max}
-            step={setting.step > 0 ? setting.step : 0.01}
+            label={
+              (look?.label ?? setting.label) + (setting.components > 1 ? " " + "xyzw"[component] : "") + (setting.changed ? " *" : "")
+            }
+            description={look?.off !== undefined && value === 0 ? look.off : look?.description}
+            value={Math.min(Number((value * scale).toFixed(4)), max)}
+            min={setting.min * scale}
+            max={max}
+            step={look?.step ?? (setting.step > 0 ? setting.step * scale : 0.01)}
             showValue
+            valueSuffix={look?.percent ? "%" : look?.unit}
             editableValue
-            onChange={(v: number) => change(component, v)}
+            onChange={(v: number) => change(component, v / scale)}
           />
         </PanelSectionRow>
       ))}
@@ -114,8 +142,18 @@ function SettingSliders({ setting, onSet }: { setting: Setting; onSet: (key: str
   );
 }
 
-function SettingRow({ setting, onSet }: { setting: Setting; onSet: (key: string, value: string) => void }) {
-  const label = setting.label + (setting.changed ? " *" : "");
+function SettingRow({
+  setting,
+  onSet,
+  name,
+  choiceNames,
+}: {
+  setting: Setting;
+  onSet: (key: string, value: string) => void;
+  name?: string;
+  choiceNames?: Record<string, string>;
+}) {
+  const label = (name ?? setting.label) + (setting.changed ? " *" : "");
   if (setting.type === "bool") {
     return (
       <PanelSectionRow>
@@ -131,7 +169,7 @@ function SettingRow({ setting, onSet }: { setting: Setting; onSet: (key: string,
       <PanelSectionRow>
         <DropdownItem
           label={label}
-          rgOptions={setting.choices.map((choice) => ({ data: choice, label: choice }))}
+          rgOptions={setting.choices.map((choice) => ({ data: choice, label: choiceNames?.[choice] ?? choice }))}
           selectedOption={selected}
           onChange={(option) => onSet(setting.key, byIndex ? String(setting.choices.indexOf(option.data)) : option.data)}
         />
@@ -141,14 +179,172 @@ function SettingRow({ setting, onSet }: { setting: Setting; onSet: (key: string,
   return <SettingSliders setting={setting} onSet={onSet} />;
 }
 
+// the sharpening effects, and the setting that says how much
+const SHARPENING: Record<string, string> = {
+  cas: "casSharpness",
+  rcas: "rcasSharpness",
+  dls: "dlsSharpness",
+  nis: "nisSharpness",
+};
+
+const UPSCALING_NAMES: Record<string, string> = {
+  off: "Off",
+  fsr: "FSR 1",
+  nis: "NVIDIA Image Scaling",
+  temporal: "Temporal",
+  sharp: "Sharp bilinear (pixel art)",
+  integer: "Whole factors",
+  bilinear: "Bilinear",
+};
+
+// what can be added from the panel: the built-in effects, by what they do (shaders come from the game's menu or the config)
+const EFFECT_NAMES: Record<string, string> = {
+  cas: "Sharpening (cas)",
+  rcas: "FSR sharpening (rcas)",
+  nis: "NVIDIA sharpening (nis)",
+  dls: "Denoised sharpening (dls)",
+  cmaa2: "Anti-aliasing (cmaa2)",
+  smaa: "Anti-aliasing (smaa)",
+  fxaa: "Fast anti-aliasing (fxaa)",
+  taa: "Against shimmering (taa)",
+  color: "Colors (color)",
+  deband: "Debanding (deband)",
+  grain: "Film grain (grain)",
+  vignette: "Dark corners (vignette)",
+  colorblind: "Colorblind filter (colorblind)",
+  autohdr: "Auto HDR (autohdr)",
+  hdrtonemap: "HDR tone mapping (hdrtonemap)",
+  hud: "Keep the HUD clean (hud)",
+};
+
+function builtinOf(name: string): string {
+  return name.toLowerCase();
+}
+
+// the settings most used while playing, of vkPost's own and of the sharpening effect in use
+function quickKeys(game: Game): string[] {
+  const sharpening = (game.listed ?? game.chain).map(builtinOf).find((name) => name in SHARPENING);
+  return [
+    ...(sharpening ? [SHARPENING[sharpening]] : []),
+    "fpsLimit",
+    "performanceTarget",
+    "upscale",
+    "renderScale",
+    "upscaleSharpness",
+  ];
+}
+
+function QuickSettings({ game, onSend }: { game: Game; onSend: (command: string) => void }) {
+  const onSet = (key: string, value: string) => onSend(`set ${key}=${value}`);
+  const find = (key: string) => game.settings.find((setting) => setting.key === key);
+  const listed = (game.listed ?? []).map(builtinOf);
+  const sharpeners = listed.filter((name) => name in SHARPENING);
+  const sharpness = find(quickKeys(game)[0]);
+  const fpsLimit = find("fpsLimit");
+  const target = find("performanceTarget");
+  const upscale = find("upscale");
+  const renderScale = find("renderScale");
+  const upscaleSharpness = find("upscaleSharpness");
+  const upscaled = upscale !== undefined && upscale.value !== "off";
+  const sharpens = upscaled && ["fsr", "nis", "temporal"].includes(upscale.value);
+  if (game.listed === null && game.settings.length === 0) {
+    return null;
+  }
+  return (
+    <PanelSection title="Quick settings">
+      {game.listed !== null && (
+        <PanelSectionRow>
+          <ToggleField
+            label="Sharpening"
+            checked={sharpeners.length > 0}
+            onChange={(on: boolean) => (on ? onSend("add cas") : sharpeners.forEach((name) => onSend(`remove ${name}`)))}
+          />
+        </PanelSectionRow>
+      )}
+      {sharpness && sharpness.key !== "fpsLimit" && (
+        <SettingSliders key={sharpness.key} setting={sharpness} onSet={onSet} look={{ label: "Sharpness" }} />
+      )}
+      {game.listed !== null && (
+        <PanelSectionRow>
+          <ToggleField
+            label="Keep the HUD clean"
+            description="Effects stay off health bars, maps and text"
+            checked={listed.includes("hud")}
+            onChange={(on: boolean) => onSend(on ? "add hud" : "remove hud")}
+          />
+        </PanelSectionRow>
+      )}
+      {fpsLimit && (
+        <SettingSliders setting={fpsLimit} onSet={onSet} look={{ label: "Frame rate limit", max: 120, step: 5, off: "No limit", unit: " fps" }} />
+      )}
+      {target && (
+        <SettingSliders
+          setting={target}
+          onSet={onSet}
+          look={{
+            label: "Performance mode",
+            max: 120,
+            step: 5,
+            off: "Off",
+            unit: " fps",
+            description: game.paused.length ? `Left out now: ${game.paused.join(", ")}` : "Leaves out effects below this frame rate",
+          }}
+        />
+      )}
+      {upscale && <SettingRow setting={upscale} onSet={onSet} name="Upscaling" choiceNames={UPSCALING_NAMES} />}
+      {upscaled && renderScale && (
+        <SettingSliders setting={renderScale} onSet={onSet} look={{ label: "Render scale", percent: true, step: 5 }} />
+      )}
+      {sharpens && upscaleSharpness && <SettingSliders setting={upscaleSharpness} onSet={onSet} look={{ label: "Upscaling sharpness" }} />}
+    </PanelSection>
+  );
+}
+
+function EffectList({ game, onSend }: { game: Game; onSend: (command: string) => void }) {
+  if (game.listed === null) {
+    return null;
+  }
+  const listed = game.listed;
+  const names = listed.map(builtinOf);
+  const label = (name: string) => EFFECT_NAMES[builtinOf(name)] ?? name;
+  const missing = Object.keys(EFFECT_NAMES).filter((name) => !names.includes(name));
+  return (
+    <PanelSection title="Effects">
+      <PanelSectionRow>
+        <DropdownItem
+          label="Add an effect"
+          strDefaultLabel="Choose..."
+          rgOptions={missing.map((name) => ({ data: name, label: EFFECT_NAMES[name] }))}
+          selectedOption={undefined}
+          onChange={(option) => onSend(`add ${option.data}`)}
+        />
+      </PanelSectionRow>
+      {listed.length > 0 && (
+        <PanelSectionRow>
+          <DropdownItem
+            label="Remove an effect"
+            strDefaultLabel="Choose..."
+            rgOptions={listed.map((name) => ({ data: name, label: label(name) }))}
+            selectedOption={undefined}
+            onChange={(option) => onSend(`remove ${option.data}`)}
+          />
+        </PanelSectionRow>
+      )}
+    </PanelSection>
+  );
+}
+
 function GameSettings({ game, onSend }: { game: Game; onSend: (command: string) => void }) {
-  if (game.settings.length === 0) {
+  // the ones of the quick settings aren't here again
+  const quick = quickKeys(game);
+  const settings = game.settings.filter((setting) => !quick.includes(setting.key));
+  if (settings.length === 0 && game.changed.length === 0) {
     return null;
   }
   const onSet = (key: string, value: string) => onSend(`set ${key}=${value}`);
   const rows: ReactElement[] = [];
   let effect = "";
-  for (const setting of game.settings) {
+  for (const setting of settings) {
     if (setting.effect !== effect) {
       effect = setting.effect;
       rows.push(
@@ -160,7 +356,7 @@ function GameSettings({ game, onSend }: { game: Game; onSend: (command: string) 
     rows.push(<SettingRow key={setting.key} setting={setting} onSet={onSet} />);
   }
   return (
-    <PanelSection title="Settings">
+    <PanelSection title="All settings">
       {rows}
       {game.changed.length > 0 && (
         <>
@@ -242,6 +438,8 @@ function GameView({ game, onSend }: { game: Game; onSend: (command: string) => v
   return (
     <>
       <GameControls game={game} onSend={onSend} />
+      <QuickSettings game={game} onSend={onSend} />
+      <EffectList game={game} onSend={onSend} />
       <GameSettings game={game} onSend={onSend} />
     </>
   );

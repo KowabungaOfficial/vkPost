@@ -21,6 +21,9 @@ optdepends=('reshade-shaders-git: collection of shaders to use with vkPost'
             'curl: downloading shaders with vkpost shaders install'
             'librashader: RetroArch shader presets (.slangp)'
             'libavif: HDR screenshots as AVIF'
+            'python-gobject: the settings app (with gtk4 and libadwaita)'
+            'gtk4: the settings app'
+            'libadwaita: the settings app'
             'libxcb: the mouse in the settings menu, monitor names and the clipboard (X11)')
 # GitHub's source archive of the release's tag ("Source code (tar.gz)" on the release page)
 source=("vkPost-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")

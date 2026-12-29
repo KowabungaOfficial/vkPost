@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds the Decky plugin as Decky Loader installs it from a zip file: vkPost-<version>-Decky-Plugin.zip (the version of
-# meson.build) in the current folder, with the folder vkPost/ holding the frontend (dist/index.js), the backend (main.py),
+# Builds the Decky plugin as Decky Loader installs it from a zip file: vkPost-Decky-Plugin.zip in the current folder (the
+# version of meson.build is in its package.json), with the folder vkPost/ holding the frontend (dist/index.js), the backend (main.py),
 # plugin.json, package.json and the license. Needs Node.js and pnpm.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -26,7 +26,7 @@ package["version"] = sys.argv[2]
 json.dump(package, open(sys.argv[1], "w"), indent=2)
 EOF
 
-zip="$out/vkPost-$version-Decky-Plugin.zip"
+zip="$out/vkPost-Decky-Plugin.zip"
 rm -f "$zip"
 (cd "$stage" && find vkPost -type f | sort | zip -q -X "$zip" -@)
 echo "$zip"

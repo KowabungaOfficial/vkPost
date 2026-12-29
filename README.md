@@ -35,6 +35,7 @@ vkPost is a continuation of where vkBasalt left off.
 | | vkBasalt | vkPost |
 |---|---|---|
 | Change settings while the game runs | Restart the game | **Settings menu in the game** (arrow keys, a controller or the mouse, in English, Spanish, Portuguese, French, German or Italian, saved into the config), `vkpost set casSharpness=0.8`, or save the config: effects reload instantly |
+| A settings app | Edit the config, or GOverlay | **[`vkpost-settings`](#settings-app)**: pick a game, choose its effects, save; a running game changes right away |
 | Choose effects while the game runs | Edit the config, restart the game | **Add, move and remove effects in the settings menu**: the built-in effects and every installed ReShade shader |
 | Depth effects (SMAA depth, ReShade depth of field, ambient occlusion) | The first depth buffer of the window's size, which can be the UI's or another wrong one; only after a game restart | **The scene's depth buffer**: the one the game's render passes use most, in whatever layout the game left it (render passes, DXVK's and VKD3D-Proton's dynamic rendering); turned on and off while the game runs |
 | A missing shader, texture or LUT, or a typo in `effects` | Game crashes | The effect is skipped with a clear error, the game keeps running |
@@ -415,6 +416,20 @@ vkpost presets import mylook.conf --as theirs
 | `retro-crt` | The look of a CRT for retro and pixel art games, with CRT-Royale |
 
 An exported file has the preset's options and the ones of the settings outside of the presets that its effects use (the effects, their shader files and settings), and leaves out what belongs to you and your computer: keys and buttons, folders, the screen's brightness and profile, the frame rate limit. The shader collections it needs are listed in it (`# needs: SweetFX`), so that `vkpost presets import` can say which are missing, or download them with `--install-shaders`. Importing adds the options as a `[name]` section of your config (`~/.config/vkPost/vkPost.conf`, made from the system's if you have none), replacing a preset of that name. The presets that come with vkPost are in `/usr/share/vkPost/presets` (or `~/.local/share/vkPost/presets` with `install.sh`); each runs in vkPost's tests.
+
+### Settings App
+
+`vkpost-settings`, or "vkPost" in your desktop's menu, sets vkPost up outside of the game: pick a game, choose its effects, save. No config file to edit.
+
+![The settings app: the games at the left, the effects of one of them with the options of the sharpening at the right](misc/screenshots/settings-app.png)
+
+* The list has the games that were started with vkPost, with their names from Steam, and the ones with a config of their own. "+" adds another.
+* "All games" is your `vkPost.conf`. A game follows it until you change something for that game, which goes into its [own config](#per-game-configs); the arrow next to an option takes that back.
+* Effects are added, moved, removed and set with sliders: the built-in ones, installed ReShade shaders, and shader or preset files (ReShade, RetroArch).
+* A game that runs gets the changes when you save. Comments, presets and everything the app doesn't know stay in the file as they are.
+* "Check" shows what [`vkpost doctor`](#check-your-setup) says about the game.
+
+It is in the packages and the Steam Deck installer (not in the Flatpak extension) and needs GTK 4 and libadwaita for Python. The Debian, Ubuntu, Fedora and openSUSE packages bring them along; on Arch they are optional dependencies (`sudo pacman -S --needed python-gobject gtk4 libadwaita`). `vkpost gui Cyberpunk2077` opens it with that game.
 
 ### Settings Menu
 
@@ -814,9 +829,11 @@ vkpost reload
 vkpost settings                # the settings of the effects in use, their values and ranges
 vkpost set casSharpness=0.8    # changes settings while the game runs (several: KEY=VALUE KEY=VALUE)
 vkpost unset casSharpness      # back to the config's value (vkpost reset: all of them)
+vkpost add grain hud           # adds effects while the game runs (vkpost remove grain: takes them out)
 vkpost save                    # writes the changed settings into the config file
 vkpost menu                    # the settings menu on/off
 vkpost doctor                  # checks the installation and the games, see Check Your Setup
+vkpost gui                     # the settings app
 vkpost desktop on              # desktopEffects on the whole desktop (off, status), see Desktop Effects
 ```
 
@@ -824,7 +841,10 @@ vkpost desktop on              # desktopEffects on the whole desktop (off, statu
 
 A command goes to every game with vkPost, `--app NAME` sends it to one (the name `vkpost status` shows). Games take it with their next frame, Vulkan and OpenGL games, native and Proton games, also in Steam's container runtime and in Flatpak apps. Each game has a folder in `~/.cache/vkPost/control` for that, which it removes when it ends; `remoteControl = off` in the config turns it off.
 
-On the Steam Deck, the [Decky plugin](decky/README.md) does the same from the Quick Access menu: effects on and off, presets, the before/after view, GPU times and screenshots, for the game that runs.
+On the Steam Deck, the [Decky plugin](decky/README.md) does the same from the Quick Access menu, for the game that runs: sliders for sharpness, the frame rate limit, upscaling and the performance mode, adding and removing effects, presets, all settings, the before/after view, GPU times and screenshots. In Decky's developer settings, "Install Plugin From URL" with this address installs and updates it:
+```
+https://github.com/KowabungaOfficial/vkPost/releases/latest/download/vkPost-Decky-Plugin.zip
+```
 
 ##### Key Names
 Keys use X11 names, for example `Home`, `End`, `Insert`, `Delete`, `Prior` (Page Up), `Next` (Page Down), `F1` to `F12`, `Scroll_Lock`, `Pause`, `Control_L`, `Shift_L`, `Alt_L`, letters (`a`) and digits (`1`). The full list is in `/usr/include/X11/keysymdef.h` (without the `XK_` prefix).
@@ -973,7 +993,7 @@ Run `vkpost doctor "the game's name"`, see [Check Your Setup](#check-your-setup)
 #### Does it work on Wayland?
 Yes. Effects and key bindings work in native Wayland games and in XWayland games.
 #### Is there a GUI?
-In the game, the [settings menu](#settings-menu) (`menuKey`, `End` by default) changes the settings of the effects in use and saves them. Outside of it, the config reloads live, so any text editor works as a settings editor, and tools that write a `vkBasalt.conf` such as GOverlay work too. On the Steam Deck the [Decky plugin](decky/README.md) turns the effects on and off and switches presets from the Quick Access menu. Anything else can control a game with the [`vkpost` command](#control-from-outside-the-game).
+Two. The [settings app](#settings-app) (`vkpost-settings`) sets the effects of each game outside of it, and in the game the [settings menu](#settings-menu) (`menuKey`, `End` by default) changes them while you play. The config also reloads live, so any text editor works, and tools that write a `vkBasalt.conf` such as GOverlay work too. On the Steam Deck the [Decky plugin](decky/README.md) has the settings in the Quick Access menu. Anything else can control a game with the [`vkpost` command](#control-from-outside-the-game).
 #### Do ReShade shaders work?
 Yes, see [Reshade Fx Shaders](#reshade-fx-shaders). The built in compiler is ReShade 6.9.1, and compute shaders work too, in Vulkan, OpenGL and OpenGL ES games. Shaders that use depth need `depthCapture = on`.
 #### Do RetroArch shaders work?

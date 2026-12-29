@@ -267,6 +267,7 @@ namespace vkPost
 
     private:
         void handleMenu(Config* config, uint64_t now);
+        void addEffect(Config* config, const std::string& candidate); // a name or the file name of a shader
         void hudAreaClick(Config* config); // a click next to the menu, for the hud effect's areas
         // with the menu open, every frame: the game doesn't get its input
         void holdInput();

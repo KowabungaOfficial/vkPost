@@ -1,0 +1,127 @@
+{
+  "effects": [
+    {"name": "cas", "title": "Sharpening", "about": "Contrast Adaptive Sharpening: brings back detail that anti-aliasing and upscaling blur. Costs almost nothing.",
+     "options": [
+      {"key": "casSharpness", "type": "float", "title": "Sharpness", "min": 0, "max": 3, "step": 0.05, "default": 0.4, "about": "0 to 1 is AMD's own range, above it is for very soft games"},
+      {"key": "casDenoise", "type": "float", "title": "Leave noise alone", "min": 0, "max": 1, "step": 0.05, "default": 0, "about": "For games with film grain: about 0.3"},
+      {"key": "casAntiHalo", "type": "float", "title": "Against halos", "min": 0, "max": 1, "step": 0.05, "default": 0, "about": "Limits bright and dark outlines around edges"},
+      {"key": "casLumaOnly", "type": "bool", "title": "Brightness only", "default": false, "about": "Edges don't get color fringes"}]},
+    {"name": "rcas", "title": "FSR sharpening", "about": "The sharpening of AMD FidelityFX Super Resolution 1, without upscaling.",
+     "options": [
+      {"key": "rcasSharpness", "type": "float", "title": "Sharpness", "min": 0, "max": 1, "step": 0.05, "default": 0.8},
+      {"key": "rcasDenoise", "type": "bool", "title": "Leave noise alone", "default": false}]},
+    {"name": "nis", "title": "NVIDIA sharpening", "about": "The sharpening of NVIDIA Image Scaling, without upscaling. Works on every GPU.",
+     "options": [
+      {"key": "nisSharpness", "type": "float", "title": "Sharpness", "min": 0, "max": 1, "step": 0.05, "default": 0.5}]},
+    {"name": "dls", "title": "Denoised sharpening", "about": "Denoised Luma Sharpening: sharpens brightness, not film grain.",
+     "options": [
+      {"key": "dlsSharpness", "type": "float", "title": "Sharpness", "min": -1, "max": 1, "step": 0.05, "default": 0.5},
+      {"key": "dlsDenoise", "type": "float", "title": "Leave noise alone", "min": 0, "max": 1, "step": 0.01, "default": 0.17}]},
+    {"name": "cmaa2", "title": "Anti-aliasing (CMAA 2)", "about": "Smooths jagged edges and thin lines, leaves text and textures sharp. The best choice for most games without anti-aliasing.",
+     "options": [
+      {"key": "cmaa2Quality", "type": "choice", "title": "Quality", "choices": ["low", "medium", "high", "ultra"], "names": ["Low", "Medium", "High", "Ultra"], "default": "high"},
+      {"key": "cmaa2ExtraSharpness", "type": "bool", "title": "Keep more of the picture as it is", "default": false}]},
+    {"name": "smaa", "title": "Anti-aliasing (SMAA)", "about": "Smooths jagged edges by their shape.",
+     "options": [
+      {"key": "smaaEdgeDetection", "type": "choice", "title": "Edges from", "choices": ["luma", "color", "depth"], "names": ["Brightness", "Color", "Depth (needs the depth buffer)"], "default": "luma"},
+      {"key": "smaaThreshold", "type": "float", "title": "Edge threshold", "min": 0, "max": 0.5, "step": 0.005, "default": 0.05, "about": "Lower finds more edges"},
+      {"key": "smaaDepthThreshold", "type": "float", "title": "Depth threshold", "min": 0, "max": 0.1, "step": 0.001, "default": 0.01},
+      {"key": "smaaMaxSearchSteps", "type": "int", "title": "Search steps", "min": 0, "max": 112, "step": 1, "default": 32},
+      {"key": "smaaMaxSearchStepsDiag", "type": "int", "title": "Diagonal search steps", "min": 0, "max": 20, "step": 1, "default": 16},
+      {"key": "smaaCornerRounding", "type": "int", "title": "Corner rounding", "min": 0, "max": 100, "step": 1, "default": 25}]},
+    {"name": "fxaa", "title": "Fast anti-aliasing (FXAA)", "about": "The cheapest anti-aliasing, blurs a little.",
+     "options": [
+      {"key": "fxaaQualitySubpix", "type": "float", "title": "Smoothing", "min": 0, "max": 1, "step": 0.05, "default": 0.75},
+      {"key": "fxaaQualityEdgeThreshold", "type": "float", "title": "Edge threshold", "min": 0.063, "max": 0.333, "step": 0.005, "default": 0.125},
+      {"key": "fxaaQualityEdgeThresholdMin", "type": "float", "title": "Dark edge threshold", "min": 0, "max": 0.0833, "step": 0.001, "default": 0.0312}]},
+    {"name": "taa", "title": "Against shimmering (TAA)", "about": "Blends each frame with the ones before it, along the motion. For games without TAA of their own.",
+     "options": [
+      {"key": "taaBlend", "type": "float", "title": "Smoothness", "min": 0, "max": 0.95, "step": 0.01, "default": 0.85, "about": "Higher is steadier, but ghosts more"},
+      {"key": "taaMotionEstimation", "type": "bool", "title": "Follow motion", "default": true},
+      {"key": "taaSharpen", "type": "float", "title": "Sharpen again", "min": 0, "max": 1, "step": 0.05, "default": 0.25}]},
+    {"name": "color", "title": "Colors", "about": "Brightness, contrast, saturation, vibrance, temperature and tint.",
+     "options": [
+      {"key": "colorBrightness", "type": "float", "title": "Brightness", "min": -1, "max": 1, "step": 0.01, "default": 0},
+      {"key": "colorContrast", "type": "float", "title": "Contrast", "min": 0, "max": 2, "step": 0.01, "default": 1},
+      {"key": "colorGamma", "type": "float", "title": "Gamma", "min": 0.1, "max": 3, "step": 0.01, "default": 1},
+      {"key": "colorSaturation", "type": "float", "title": "Saturation", "min": 0, "max": 2, "step": 0.01, "default": 1},
+      {"key": "colorVibrance", "type": "float", "title": "Vibrance", "min": -1, "max": 1, "step": 0.01, "default": 0, "about": "Saturates pale colors more than strong ones"},
+      {"key": "colorTemperature", "type": "float", "title": "Temperature", "min": -1, "max": 1, "step": 0.01, "default": 0, "about": "Below 0 is cooler, above 0 warmer"},
+      {"key": "colorTint", "type": "float", "title": "Tint", "min": -1, "max": 1, "step": 0.01, "default": 0, "about": "Below 0 is greener, above 0 more magenta"}]},
+    {"name": "lut", "title": "Color look (LUT)", "about": "Applies a look from a .cube file or a LUT picture.",
+     "options": [
+      {"key": "lutFile", "type": "file", "title": "File", "default": "", "patterns": ["*.cube", "*.CUBE", "*.png", "*.PNG"]},
+      {"key": "lutStrength", "type": "float", "title": "Strength", "min": 0, "max": 1, "step": 0.05, "default": 1},
+      {"key": "lutInterpolation", "type": "choice", "title": "Interpolation", "choices": ["tetrahedral", "trilinear"], "names": ["Tetrahedral", "Trilinear"], "default": "tetrahedral"},
+      {"key": "lutDither", "type": "bool", "title": "Dither", "default": true}]},
+    {"name": "deband", "title": "Debanding", "about": "Smooths visible steps in skies, fog and other gradients.",
+     "options": [
+      {"key": "debandThreshold", "type": "float", "title": "Threshold", "min": 0, "max": 16, "step": 0.1, "default": 2, "about": "How strong a step may be to be smoothed"},
+      {"key": "debandWeber", "type": "float", "title": "More in bright areas", "min": 0, "max": 0.5, "step": 0.005, "default": 0.05},
+      {"key": "debandRange", "type": "float", "title": "Range", "min": 1, "max": 64, "step": 1, "default": 16, "about": "In pixels"},
+      {"key": "debandIterations", "type": "int", "title": "Passes", "min": 1, "max": 4, "step": 1, "default": 2}]},
+    {"name": "grain", "title": "Film grain", "about": "New grain in every frame, strongest in the middle tones.",
+     "options": [
+      {"key": "grainIntensity", "type": "float", "title": "Strength", "min": 0, "max": 1, "step": 0.01, "default": 0.25},
+      {"key": "grainSize", "type": "float", "title": "Size", "min": 1, "max": 4, "step": 0.1, "default": 1.5},
+      {"key": "grainColored", "type": "bool", "title": "Colored", "default": false}]},
+    {"name": "vignette", "title": "Dark corners", "about": "A soft vignette.",
+     "options": [
+      {"key": "vignetteStrength", "type": "float", "title": "Strength", "min": 0, "max": 1, "step": 0.01, "default": 0.4},
+      {"key": "vignetteRadius", "type": "float", "title": "Radius", "min": 0, "max": 1, "step": 0.01, "default": 0.6},
+      {"key": "vignetteSoftness", "type": "float", "title": "Softness", "min": 0.01, "max": 2, "step": 0.01, "default": 0.6}]},
+    {"name": "hud", "title": "Keep the HUD clean", "about": "The effects above it stay off health bars, maps and text. vkPost finds the HUD while you move around.",
+     "options": [
+      {"key": "hudDetect", "type": "bool", "title": "Find the HUD", "default": true},
+      {"key": "hudSensitivity", "type": "float", "title": "Sensitivity", "min": 0, "max": 1, "step": 0.05, "default": 0.5, "about": "Higher finds more, also what isn't the HUD"},
+      {"key": "hudShow", "type": "bool", "title": "Show it in red", "default": false, "about": "Then mark areas in the game with two clicks, next to the settings menu"},
+      {"key": "hudAreas", "type": "text", "title": "Always HUD", "default": "", "about": "x,y,width,height in percent, several with : between them"},
+      {"key": "hudExceptAreas", "type": "text", "title": "Never HUD", "default": "", "about": "The same way"}]},
+    {"name": "colorblind", "title": "Colorblind filter", "about": "Shifts colors that can't be told apart into ones that can.",
+     "options": [
+      {"key": "colorblindType", "type": "choice", "title": "Type", "choices": ["protanopia", "deuteranopia", "tritanopia", "achromatopsia"], "names": ["Protanopia (red)", "Deuteranopia (green)", "Tritanopia (blue)", "Achromatopsia (no color)"], "default": "deuteranopia"},
+      {"key": "colorblindMode", "type": "choice", "title": "Mode", "choices": ["correct", "simulate"], "names": ["Correct", "Simulate"], "default": "correct"},
+      {"key": "colorblindStrength", "type": "float", "title": "Strength", "min": 0, "max": 1, "step": 0.05, "default": 1}]},
+    {"name": "autohdr", "title": "Auto HDR", "about": "Shows SDR games in HDR. Needs an HDR screen with HDR turned on, and a Vulkan or DirectX game.",
+     "options": [
+      {"key": "autoHdrPeakBrightness", "type": "float", "title": "Brightest highlights", "min": 200, "max": 4000, "step": 50, "default": 1000, "about": "In nits, what your screen reaches"},
+      {"key": "autoHdrPaperWhite", "type": "float", "title": "Paper white", "min": 80, "max": 500, "step": 10, "default": 200, "about": "In nits, how bright ordinary white is"},
+      {"key": "autoHdrHighlights", "type": "float", "title": "Highlight curve", "min": 1, "max": 8, "step": 0.25, "default": 2.75},
+      {"key": "autoHdrGamma", "type": "float", "title": "Gamma of the game", "min": 1.8, "max": 2.6, "step": 0.05, "default": 2.2},
+      {"key": "autoHdrFormat", "type": "choice", "title": "Format", "choices": ["hdr10", "scrgb"], "names": ["HDR10", "scRGB"], "default": "hdr10"}]},
+    {"name": "hdrtonemap", "title": "HDR tone mapping", "about": "Fits an HDR game's highlights to your screen and makes raised blacks black.",
+     "options": [
+      {"key": "hdrPeakBrightness", "type": "float", "title": "Your screen's peak", "min": 80, "max": 10000, "step": 50, "default": 1000, "about": "In nits"},
+      {"key": "hdrGamePeak", "type": "float", "title": "The game's peak", "min": 100, "max": 10000, "step": 100, "default": 10000, "about": "In nits"},
+      {"key": "hdrBlackLevel", "type": "float", "title": "The game's black", "min": 0, "max": 5, "step": 0.01, "default": 0, "about": "In nits, for games whose black is gray"},
+      {"key": "hdrSaturation", "type": "float", "title": "Saturation", "min": 0, "max": 2, "step": 0.05, "default": 1},
+      {"key": "hdrBrightness", "type": "float", "title": "Brightness", "min": 0.1, "max": 4, "step": 0.05, "default": 1}]}
+  ],
+  "groups": [
+    {"title": "Speed", "options": [
+      {"key": "fpsLimit", "type": "int", "title": "Frame rate limit", "min": 0, "max": 1000, "step": 1, "slider": 240, "default": 0, "zero": "No limit", "unit": "fps"},
+      {"key": "fpsLimitMethod", "type": "choice", "title": "Limit by waiting", "choices": ["late", "early"], "names": ["After a frame (steadier)", "Before the game reads your input (faster)"], "default": "late"},
+      {"key": "performanceTarget", "type": "int", "title": "Performance mode", "min": 0, "max": 1000, "step": 5, "slider": 240, "default": 0, "zero": "Off", "unit": "fps", "about": "Leaves out the most expensive effects while the game is below this frame rate"},
+      {"key": "maxFrameLatency", "type": "int", "title": "Low latency", "min": 0, "max": 3, "step": 1, "default": 0, "zero": "Off", "unit": "frames", "about": "How far the game may be ahead of the GPU. 1 reacts fastest"}]},
+    {"title": "Upscaling", "about": "For Vulkan and DirectX games. The game renders smaller and vkPost makes the picture as big as the window, for more frames.", "options": [
+      {"key": "upscale", "type": "choice", "title": "Method", "choices": ["off", "fsr", "nis", "temporal", "sharp", "integer", "bilinear"], "names": ["Off", "FSR 1", "NVIDIA Image Scaling", "Temporal", "Sharp bilinear (pixel art)", "Whole factors (pixel art)", "Bilinear"], "default": "off"},
+      {"key": "renderScale", "type": "float", "title": "Render scale", "min": 0.25, "max": 1, "step": 0.05, "default": 0.75, "percent": true},
+      {"key": "upscaleSharpness", "type": "float", "title": "Sharpness", "min": 0, "max": 1, "step": 0.05, "default": 0.8}]},
+    {"title": "Frames", "options": [
+      {"key": "frameGeneration", "type": "choice", "title": "Frame generation", "choices": ["off", "on", "3", "4", "adaptive"], "names": ["Off", "2x", "3x", "4x", "Adaptive (up to your screen's refresh rate)"], "default": "off", "about": "Frames between the game's. For Vulkan and DirectX games that already run at 50 fps or more"},
+      {"key": "bfi", "type": "bool", "title": "Black frame insertion", "default": false, "about": "Sharper motion on high refresh rate screens. Flickers"},
+      {"key": "crtBeam", "type": "bool", "title": "CRT beam simulator", "default": false, "about": "Sharper motion without much flicker, from 120 Hz"}]},
+    {"title": "Your screen", "options": [
+      {"key": "screenProfile", "type": "file", "title": "Color profile", "default": "", "patterns": ["*.icc", "*.icm", "*.ICC", "*.ICM", "*.cube"], "about": "An ICC profile or a .cube file, applied after the effects"},
+      {"key": "hdrScreenPeak", "type": "float", "title": "HDR peak brightness", "min": 100, "max": 10000, "step": 10, "default": 1000, "unit": "nits"},
+      {"key": "hdrScreenPaperWhite", "type": "float", "title": "HDR paper white", "min": 80, "max": 500, "step": 5, "default": 200, "unit": "nits"}]},
+    {"title": "In the game", "options": [
+      {"key": "menuKey", "type": "key", "title": "Settings menu", "default": "End"},
+      {"key": "toggleKey", "type": "key", "title": "Effects on and off", "default": "Home"},
+      {"key": "splitKey", "type": "key", "title": "Before/after view", "default": ""},
+      {"key": "screenshotKey", "type": "key", "title": "Screenshot", "default": ""},
+      {"key": "presetKey", "type": "key", "title": "Next preset", "default": ""},
+      {"key": "depthCapture", "type": "bool", "title": "Depth buffer", "default": false, "about": "For depth effects of ReShade shaders (depth of field, ambient occlusion). Start the game again after turning it on"},
+      {"key": "enableOnLaunch", "type": "bool", "title": "Effects on when a game starts", "default": true}]}
+  ]
+}

@@ -409,6 +409,15 @@ dd code,
     align-items: start;
 }
 
+/* the settings app: its picture first, the other way round from the menu */
+.menu.app {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 20rem);
+}
+
+.menu.app .shots {
+    grid-template-columns: minmax(0, 1fr);
+}
+
 .menu-text p {
     margin-top: 1rem;
     color: var(--muted);
@@ -555,8 +564,12 @@ pre code {
     .hero-text,
     .caption,
     .menu,
+    .menu.app,
     .steps {
         grid-template-columns: minmax(0, 1fr);
+    }
+    .menu.app .menu-text {
+        order: -1;
     }
     .shots {
         grid-template-columns: 1fr;

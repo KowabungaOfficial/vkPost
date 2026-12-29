@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### New
+- A settings app, `vkpost-settings` ("vkPost" in the desktop's menu, or `vkpost gui`): pick a game, choose its effects, save. It lists the games that were started with vkPost, sets the built-in effects with sliders, adds ReShade shaders and presets and RetroArch presets, and has the frame rate limit, performance mode, upscaling, frame generation, screen and key settings, for all games or for one. A running game changes when it is saved. GTK 4 and libadwaita, from Ubuntu 22.04's to the newest; in all packages but the Flatpak extension
+- The Steam Deck plugin has quick settings (sharpness, the frame rate limit, the performance mode, upscaling with its render scale, keeping the HUD clean) and adds and removes effects. Its file in the releases is `vkPost-Decky-Plugin.zip` now, without the version, so that one address always installs the newest one
+- `vkpost add EFFECT...` and `vkpost remove EFFECT...` change the effects of a running game
 - `vkpost doctor [GAME]` checks the installation (64 and 32-bit, the Vulkan layer, the OpenGL library, second installations, versions that don't match), the Vulkan loader and driver, the config's effects and their files, and the games: whether vkPost was loaded into one, when, with which effects, driver and errors, its last crash, and its Steam launch options. It says what to do about each problem. `vkpost doctor --report` makes the text for a bug report, without the user name
 - Games leave a small record of their last start in `~/.cache/vkPost/games`, for the doctor (at most 100, only on this computer)
 - The settings menu's keys and clicks don't reach the game anymore while the menu is open, on X11 and XWayland, in Vulkan and OpenGL games, native and with Proton and Wine; other keys and the desktop's shortcuts still work. The mouse has a pointer over the menu also when the game hides it. A controller that is used for the menu is vkPost's alone meanwhile. `menuBlocksGame = off` for the way it was. (Not in native Wayland windows, and not the mouse of a game that holds it itself)
@@ -13,9 +16,11 @@
 - Depth effects in games that clear the depth buffer before they draw the weapon, the HUD or a menu (`depthBeforeClear = on`, the default): the depth is copied right before that clear. Vulkan games with render passes and dynamic rendering, Direct3D 9 to 12 with DXVK and VKD3D-Proton, and OpenGL games
 
 ### Fixed
+- Adding the first effect in the settings menu without a config took `cas` away, which is on by default
 - A ReShade shader that asks for more mip levels than a texture of a small window can have made an invalid Vulkan image (and no texture in OpenGL)
 
 ### Tests
+- `tests/settings_app_test.py`: the settings app has vkPost's options, ranges and defaults and writes configs exactly as vkPost does (300 random ones), and its window with GTK 4 and libadwaita of Ubuntu 22.04, Debian 12, Fedora, openSUSE and Arch
 - `tests/run-doctor-tests.sh`, in CI
 - `hud` on moving scenes with a HUD, with one that disappears and on still pictures, in SDR, HDR10 and scRGB, alone and before frame generation and temporal upscaling
 - What a program gets with the settings menu open: native Vulkan and OpenGL programs, a Direct3D 11 program in Wine, and after a crash in vkPost

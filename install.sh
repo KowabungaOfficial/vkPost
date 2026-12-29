@@ -35,6 +35,11 @@ BIN_DIR="$HOME/.local/bin"
 CONFIG_DIR="$CONFIG_HOME/vkPost"
 # the presets that come with vkPost (vkpost presets import NAME), next to the user's own
 PRESETS_DIR="$DATA_HOME/vkPost/presets"
+# the settings app, vkpost-settings, with its entry in the desktop's menu
+SETTINGS_DIR="$DATA_HOME/vkPost/settings"
+APP_ID="io.github.KowabungaOfficial.vkPost"
+DESKTOP_FILE="$DATA_HOME/applications/$APP_ID.desktop"
+ICON_FILE="$DATA_HOME/icons/hicolor/scalable/apps/$APP_ID.svg"
 
 # the architecture: x86-64 (with the 32-bit libraries) or ARM64
 case "$(uname -m)" in
@@ -80,6 +85,8 @@ uninstall() {
         rm -f "$PRESETS_DIR/.vkpost-installed"
         rmdir "$PRESETS_DIR" 2>/dev/null || true
     fi
+    rm -rf "$SETTINGS_DIR"
+    rm -f "$BIN_DIR/vkpost-settings" "$DESKTOP_FILE" "$ICON_FILE"
     # compiled shaders, made again when needed
     rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/vkPost"
     echo "vkPost was removed. Your config in $CONFIG_DIR was kept."
@@ -288,6 +295,23 @@ if [ -d "$SOURCE/presets" ]; then
         basename "$preset" >>"$PRESETS_DIR/.vkpost-installed"
     done
 fi
+if [ -f "$SOURCE/app/app.py" ]; then
+    mkdir -p "$SETTINGS_DIR" "$BIN_DIR" "$(dirname "$DESKTOP_FILE")" "$(dirname "$ICON_FILE")"
+    install -m 644 "$SOURCE/app/app.py" "$SOURCE/app/core.py" "$SOURCE/app/options.json" "$SETTINGS_DIR/"
+    # with the folder it is in, wherever XDG_DATA_HOME is
+    launcher="$(cat "$SOURCE/app/vkpost-settings.in")"
+    quoted_dir="$(printf '%s' "$SETTINGS_DIR" | sed 's/[\\"$`]/\\&/g')"
+    printf '%s\n' "${launcher//@settings_dir@/"$quoted_dir"}" >"$BIN_DIR/vkpost-settings"
+    chmod 755 "$BIN_DIR/vkpost-settings"
+    install -m 644 "$SOURCE/app/$APP_ID.svg" "$ICON_FILE"
+    # the desktop may not have ~/.local/bin in its PATH; quoted as the Desktop Entry Specification asks
+    quoted_path="$(printf '%s' "$BIN_DIR/vkpost-settings" | sed 's/\\/\\\\\\\\/g; s/["$`]/\\\\&/g; s/%/%%/g')"
+    while IFS= read -r line; do
+        [ "${line%%=*}" = Exec ] && line="Exec=\"$quoted_path\""
+        printf '%s\n' "$line"
+    done <"$SOURCE/app/$APP_ID.desktop" >"$DESKTOP_FILE"
+    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(dirname "$DESKTOP_FILE")" 2>/dev/null || true
+fi
 if [ -f "$CONFIG_DIR/vkPost.conf" ]; then
     echo "keeping your config $CONFIG_DIR/vkPost.conf"
     [ -f "$SOURCE/vkPost.conf" ] && install -m 644 "$SOURCE/vkPost.conf" "$CONFIG_DIR/vkPost.conf.example"
@@ -306,5 +330,8 @@ if [ -f "$BIN_DIR/vkpost" ]; then
 else
     echo "  enable it per game with ENABLE_VKPOST=1, in Steam: right click the game > Properties > Launch Options:"
     echo "      ENABLE_VKPOST=1 %command%"
+fi
+if [ -f "$SETTINGS_DIR/app.py" ]; then
+    echo "  the settings app: vkPost in your desktop's menu, or $BIN_DIR/vkpost-settings"
 fi
 echo "  remove it again with: install.sh --uninstall"

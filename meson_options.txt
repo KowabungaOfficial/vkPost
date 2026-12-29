@@ -8,3 +8,5 @@ option('system_stb', type: 'feature', value: 'disabled', description: 'Use the s
 option('optimize_shaders', type: 'feature', value: 'auto', description: 'Optimize the built-in shaders with glslangValidator -Os (needs glslang with SPIRV-Tools)')
 option('opengl', type: 'boolean', value: true, description: 'Build and install the OpenGL version, libvkpost-gl.so, and the vkpost launcher (for Vulkan and OpenGL games)')
 option('gl_preload_path', type: 'string', value: '', description: 'The path of libvkpost-gl.so in the vkpost launcher (default <prefix>/$LIB/libvkpost-gl.so, which the dynamic loader expands for 64 and 32-bit programs)')
+# (not a feature option: distributions' build tools turn those on with auto_features, in the 32-bit packages too)
+option('settings_app', type: 'combo', choices: ['auto', 'enabled', 'disabled'], value: 'auto', description: 'Install the settings app, vkpost-settings (Python with GTK 4 and libadwaita, needed only to run it). auto: with the vkpost launcher in a 64-bit build')
