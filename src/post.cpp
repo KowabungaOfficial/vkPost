@@ -71,6 +71,8 @@
 #include "shader_sources.hpp"
 #include "effect_reshade.hpp"
 #include "effect_transfer.hpp"
+#include "crash_guard.hpp"
+#include "guarded.hpp"
 
 #define VKPOST_NAME "VK_LAYER_VKPOST_post_processing"
 
@@ -104,18 +106,55 @@ namespace vkPost
     std::unordered_set<void*>                                             zinkInstances;   // OpenGL on Vulkan (Mesa's Zink)
     std::unordered_set<void*>                                             d3dInstances;    // DXVK and VKD3D-Proton
 
-    std::mutex globalLock;
+    // A mutex that knows its thread: after a crash in the middle of vkPost's work the lock is still there, and the game's
+    // next Vulkan call needs it
+    class GlobalLock
+    {
+    public:
+        void lock()
+        {
+            mutex.lock();
+            owner.store(std::this_thread::get_id(), std::memory_order_relaxed);
+        }
+        void unlock()
+        {
+            owner.store(std::thread::id(), std::memory_order_relaxed);
+            mutex.unlock();
+        }
+        void unlockIfMine()
+        {
+            if (owner.load(std::memory_order_relaxed) == std::this_thread::get_id())
+                unlock();
+        }
 
-#ifdef _GCC_
-    using scoped_lock __attribute__((unused)) = std::lock_guard<std::mutex>;
-#else
-    using scoped_lock = std::lock_guard<std::mutex>;
-#endif
+    private:
+        std::mutex                   mutex;
+        std::atomic<std::thread::id> owner{};
+    };
+    GlobalLock globalLock;
+
+    using scoped_lock = std::lock_guard<GlobalLock>;
 
     // depth capture is off and nothing is intercepted but what a layer needs, when the app is excluded in the config
     bool bypassEnabled = false;
 
     RuntimeControl control;
+
+    // vkPost failed in this run: new swapchains are the game's own, the ones it has get no effects
+    std::atomic<bool> turnedOff{false};
+
+    void turnOff(const char* where, const std::string& why)
+    {
+        // once in full, the rest is only what follows from it
+        if (turnedOff.exchange(true))
+        {
+            Logger::debug(std::string(where) + ": " + why);
+            return;
+        }
+        Logger::err(std::string("vkPost failed in ") + where + ": " + why);
+        const std::string log = writeCrashLog(where, why);
+        Logger::err("vkPost turned itself off, the game goes on without effects" + (log.empty() ? std::string() : ". The crash log is " + log));
+    }
 
     // Shows a message on screen (if enabled) and logs it
     void notify(const std::string& text, bool error = false)
@@ -123,27 +162,37 @@ namespace vkPost
         control.notify(text, error);
     }
 
+    void readConfig()
+    {
+        pConfig = std::make_shared<Config>();
+        setUpCrashGuard(pConfig.get());
+        Logger::info("application: " + pConfig->getAppName());
+
+        bypassEnabled = isBypassed(pConfig.get());
+        if (bypassEnabled)
+        {
+            Logger::info("vkPost is bypassed for " + pConfig->getAppName() + " (bypass/bypassApps in the config)");
+        }
+
+        std::string preset = pConfig->getOption<std::string>("preset", "");
+        if (!preset.empty() && !pConfig->setActivePreset(preset))
+        {
+            Logger::warn("preset " + preset + " is not defined in the config");
+        }
+
+        depthCaptureOn    = !bypassEnabled && pConfig->getOption<bool>("depthCapture", false);
+        depthHooksEnabled = !bypassEnabled && (depthCaptureOn || pConfig->getOption<bool>("depthCaptureLive", true));
+    }
+
     void initConfig()
     {
         static std::once_flag configOnce;
         std::call_once(configOnce, []() {
-            pConfig = std::make_shared<Config>();
-            Logger::info("application: " + pConfig->getAppName());
-
-            bypassEnabled = isBypassed(pConfig.get());
-            if (bypassEnabled)
-            {
-                Logger::info("vkPost is bypassed for " + pConfig->getAppName() + " (bypass/bypassApps in the config)");
-            }
-
-            std::string preset = pConfig->getOption<std::string>("preset", "");
-            if (!preset.empty() && !pConfig->setActivePreset(preset))
-            {
-                Logger::warn("preset " + preset + " is not defined in the config");
-            }
-
-            depthCaptureOn    = !bypassEnabled && pConfig->getOption<bool>("depthCapture", false);
-            depthHooksEnabled = !bypassEnabled && (depthCaptureOn || pConfig->getOption<bool>("depthCaptureLive", true));
+            contained([]() { readConfig(); },
+                      [](const std::string& what) {
+                          turnOff("reading the config", what);
+                          bypassEnabled = true;
+                      });
         });
     }
 
@@ -594,6 +643,7 @@ namespace vkPost
             return createAutoHdrPass(pLogicalSwapchain, i, true); // the last one: i is the number of effects before it
         std::vector<VkImage> inputImages, outputImages;
         chainEffectImages(pLogicalSwapchain, i, effectCount, inputImages, outputImages);
+        crashStep("setting up the effect " + name);
         try
         {
             std::shared_ptr<Effect> effect = createEffect(name, pLogicalSwapchain, inputImages, outputImages);
@@ -841,6 +891,7 @@ namespace vkPost
 
         recordEffectCommandBuffers(pLogicalSwapchain);
         control.setSettings(collectSettings(pLogicalSwapchain));
+        crashStep("");
     }
 
     // Builds the effects of these names again (their settings changed), keeps the others
@@ -870,6 +921,7 @@ namespace vkPost
         recordEffectCommandBuffers(pLogicalSwapchain); // gives them the depth image too
         pLogicalDevice->uploadQueue = pLogicalDevice->queue;
         control.setSettings(collectSettings(pLogicalSwapchain));
+        crashStep("");
     }
 
     // Whether the effects of a swapchain of pLogicalDevice can be built while presentQueue is presented on: their uploads
@@ -1157,12 +1209,8 @@ namespace vkPost
 
         InstanceDispatch& vki = instanceDispatchMap[GetKey(physicalDevice)];
 
-        if (bypassEnabled)
-        {
-            // don't change anything about the device, only keep what vkGetDeviceProcAddr and vkDestroyDevice need
-            VkResult ret = createFunc(physicalDevice, pCreateInfo, pAllocator, pDevice);
-            if (ret != VK_SUCCESS)
-                return ret;
+        // only what vkGetDeviceProcAddr and vkDestroyDevice need: without a queue vkPost does nothing on the device
+        auto keepPlainDevice = [&]() {
             std::shared_ptr<LogicalDevice> pLogicalDevice(new LogicalDevice());
             pLogicalDevice->vki                   = vki;
             pLogicalDevice->device                = *pDevice;
@@ -1175,7 +1223,16 @@ namespace vkPost
             pLogicalDevice->supportsMutableFormat = false;
             fillDispatchTableDevice(*pDevice, gdpa, &pLogicalDevice->vkd);
             deviceMap[GetKey(*pDevice)] = pLogicalDevice;
-            return VK_SUCCESS;
+            std::unique_lock<std::shared_mutex> hookLock(hookDevicesLock);
+            hookDevices[GetKey(*pDevice)] = pLogicalDevice.get();
+        };
+        if (bypassEnabled || turnedOff)
+        {
+            // don't change anything about the device
+            VkResult ret = createFunc(physicalDevice, pCreateInfo, pAllocator, pDevice);
+            if (ret == VK_SUCCESS)
+                keepPlainDevice();
+            return ret;
         }
 
         // check and activate extentions
@@ -1282,7 +1339,12 @@ namespace vkPost
             enabledFeatures.*feature = VK_TRUE;
         }
 
-        VkResult ret = createFunc(physicalDevice, &modifiedCreateInfo, pAllocator, pDevice);
+        VkLayerDeviceLink* nextLink = layerCreateInfo->u.pLayerInfo; // the layers below move it on
+        VkResult           ret      = contained([&]() { return createFunc(physicalDevice, &modifiedCreateInfo, pAllocator, pDevice); },
+                                 [](const std::string& what) {
+                                     turnOff("creating the device", what);
+                                     return VK_ERROR_INITIALIZATION_FAILED;
+                                 });
 
         for (auto feature : addedToAppFeatures2)
         {
@@ -1290,82 +1352,129 @@ namespace vkPost
         }
 
         if (ret != VK_SUCCESS)
-            return ret;
-
-        std::shared_ptr<LogicalDevice> pLogicalDevice(new LogicalDevice());
-        pLogicalDevice->vki                   = vki;
-        pLogicalDevice->device                = *pDevice;
-        pLogicalDevice->physicalDevice        = physicalDevice;
-        pLogicalDevice->storageImageExtendedFormats = enabledFeatures.shaderStorageImageExtendedFormats;
-        pLogicalDevice->instance              = instanceMap[GetKey(physicalDevice)];
-        pLogicalDevice->queue                 = VK_NULL_HANDLE;
-        pLogicalDevice->uploadQueue           = VK_NULL_HANDLE;
-        pLogicalDevice->queueFamilyIndex      = 0;
-        pLogicalDevice->commandPool           = VK_NULL_HANDLE;
-        pLogicalDevice->supportsMutableFormat = supportsMutableFormat;
-        pLogicalDevice->hdrMetadata           = supportsHdrMetadata;
-
-        fillDispatchTableDevice(*pDevice, gdpa, &pLogicalDevice->vkd);
-        initConfig();
-        createPipelineCache(pLogicalDevice.get(), pConfig.get());
-
-        uint32_t count;
-
-        pLogicalDevice->vki.GetPhysicalDeviceQueueFamilyProperties(pLogicalDevice->physicalDevice, &count, nullptr);
-
-        std::vector<VkQueueFamilyProperties> queueProperties(count);
-
-        pLogicalDevice->vki.GetPhysicalDeviceQueueFamilyProperties(pLogicalDevice->physicalDevice, &count, queueProperties.data());
-        for (uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; i++)
         {
-            auto& queueInfo = pCreateInfo->pQueueCreateInfos[i];
-            if (queueInfo.flags != 0)
-            {
-                // e.g. protected queues, they can only be retrieved with vkGetDeviceQueue2 and are no use for us
-                continue;
-            }
+            // maybe because of what vkPost added: exactly as the game asked for it
+            layerCreateInfo->u.pLayerInfo = nextLink;
+            const VkResult plain          = createFunc(physicalDevice, pCreateInfo, pAllocator, pDevice);
+            if (plain != VK_SUCCESS)
+                return plain;
+            Logger::warn("the driver refused the device with vkPost's extensions and features (VkResult " + std::to_string(ret)
+                         + "), the game gets it as it asked for it");
+            supportsMutableFormat = false;
+            supportsHdrMetadata   = false;
+            enabledFeatures       = appFeatures2 ? appFeatures2->features : pCreateInfo->pEnabledFeatures ? *pCreateInfo->pEnabledFeatures : VkPhysicalDeviceFeatures{};
+        }
 
-            // remember every queue and its family, so that vkQueuePresentKHR knows whether it can use the present queue
-            for (uint32_t j = 0; j < queueInfo.queueCount; j++)
-            {
-                VkQueue queue = VK_NULL_HANDLE;
-                pLogicalDevice->vkd.GetDeviceQueue(pLogicalDevice->device, queueInfo.queueFamilyIndex, j, &queue);
-                if (queue)
+        if (turnedOff)
+        {
+            keepPlainDevice();
+            return VK_SUCCESS;
+        }
+
+        // the device is there: an error of vkPost from here on leaves it to the game
+        return contained(
+            [&]() -> VkResult {
+                std::shared_ptr<LogicalDevice> pLogicalDevice(new LogicalDevice());
+                pLogicalDevice->vki                   = vki;
+                pLogicalDevice->device                = *pDevice;
+                pLogicalDevice->physicalDevice        = physicalDevice;
+                pLogicalDevice->storageImageExtendedFormats = enabledFeatures.shaderStorageImageExtendedFormats;
+                pLogicalDevice->instance              = instanceMap[GetKey(physicalDevice)];
+                pLogicalDevice->queue                 = VK_NULL_HANDLE;
+                pLogicalDevice->uploadQueue           = VK_NULL_HANDLE;
+                pLogicalDevice->queueFamilyIndex      = 0;
+                pLogicalDevice->commandPool           = VK_NULL_HANDLE;
+                pLogicalDevice->supportsMutableFormat = supportsMutableFormat;
+                pLogicalDevice->hdrMetadata           = supportsHdrMetadata;
+
+                fillDispatchTableDevice(*pDevice, gdpa, &pLogicalDevice->vkd);
+                initConfig();
+                createPipelineCache(pLogicalDevice.get(), pConfig.get());
+
+                uint32_t count;
+
+                pLogicalDevice->vki.GetPhysicalDeviceQueueFamilyProperties(pLogicalDevice->physicalDevice, &count, nullptr);
+
+                std::vector<VkQueueFamilyProperties> queueProperties(count);
+
+                pLogicalDevice->vki.GetPhysicalDeviceQueueFamilyProperties(pLogicalDevice->physicalDevice, &count, queueProperties.data());
+                for (uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; i++)
                 {
-                    initializeDispatchTable(queue, pLogicalDevice->device);
-                    pLogicalDevice->queueFamilies[queue] = queueInfo.queueFamilyIndex;
+                    auto& queueInfo = pCreateInfo->pQueueCreateInfos[i];
+                    if (queueInfo.flags != 0)
+                    {
+                        // e.g. protected queues, they can only be retrieved with vkGetDeviceQueue2 and are no use for us
+                        continue;
+                    }
+
+                    // remember every queue and its family, so that vkQueuePresentKHR knows whether it can use the present queue
+                    for (uint32_t j = 0; j < queueInfo.queueCount; j++)
+                    {
+                        VkQueue queue = VK_NULL_HANDLE;
+                        pLogicalDevice->vkd.GetDeviceQueue(pLogicalDevice->device, queueInfo.queueFamilyIndex, j, &queue);
+                        if (queue)
+                        {
+                            initializeDispatchTable(queue, pLogicalDevice->device);
+                            pLogicalDevice->queueFamilies[queue] = queueInfo.queueFamilyIndex;
+                        }
+                    }
+
+                    if (!pLogicalDevice->queue && (queueProperties[queueInfo.queueFamilyIndex].queueFlags & VK_QUEUE_GRAPHICS_BIT))
+                    {
+                        pLogicalDevice->vkd.GetDeviceQueue(pLogicalDevice->device, queueInfo.queueFamilyIndex, 0, &pLogicalDevice->queue);
+
+                        VkCommandPoolCreateInfo commandPoolCreateInfo;
+                        commandPoolCreateInfo.sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+                        commandPoolCreateInfo.pNext            = nullptr;
+                        commandPoolCreateInfo.flags            = 0;
+                        commandPoolCreateInfo.queueFamilyIndex = queueInfo.queueFamilyIndex;
+
+                        Logger::debug("Found graphics capable queue");
+                        VkResult result = pLogicalDevice->vkd.CreateCommandPool(
+                            pLogicalDevice->device, &commandPoolCreateInfo, nullptr, &pLogicalDevice->commandPool);
+                        ASSERT_VULKAN(result);
+                        pLogicalDevice->queueFamilyIndex = queueInfo.queueFamilyIndex;
+                        pLogicalDevice->uploadQueue      = pLogicalDevice->queue;
+                    }
                 }
-            }
 
-            if (!pLogicalDevice->queue && (queueProperties[queueInfo.queueFamilyIndex].queueFlags & VK_QUEUE_GRAPHICS_BIT))
-            {
-                pLogicalDevice->vkd.GetDeviceQueue(pLogicalDevice->device, queueInfo.queueFamilyIndex, 0, &pLogicalDevice->queue);
+                if (!pLogicalDevice->queue || !pLogicalDevice->commandPool)
+                    Logger::err("Did not find a graphics queue, vkPost is disabled for this device");
 
-                VkCommandPoolCreateInfo commandPoolCreateInfo;
-                commandPoolCreateInfo.sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-                commandPoolCreateInfo.pNext            = nullptr;
-                commandPoolCreateInfo.flags            = 0;
-                commandPoolCreateInfo.queueFamilyIndex = queueInfo.queueFamilyIndex;
+                deviceMap[GetKey(*pDevice)] = pLogicalDevice;
+                {
+                    std::unique_lock<std::shared_mutex> hookLock(hookDevicesLock);
+                    hookDevices[GetKey(*pDevice)] = pLogicalDevice.get();
+                }
+                Logger::remember("GPU: " + std::string(deviceProps.deviceName) + ", driver version " + std::to_string(deviceProps.driverVersion) + " (vendor "
+                                 + std::to_string(deviceProps.vendorID) + "), Vulkan " + std::to_string(VK_API_VERSION_MAJOR(deviceProps.apiVersion)) + "."
+                                 + std::to_string(VK_API_VERSION_MINOR(deviceProps.apiVersion)));
 
-                Logger::debug("Found graphics capable queue");
-                VkResult result = pLogicalDevice->vkd.CreateCommandPool(
-                    pLogicalDevice->device, &commandPoolCreateInfo, nullptr, &pLogicalDevice->commandPool);
-                ASSERT_VULKAN(result);
-                pLogicalDevice->queueFamilyIndex = queueInfo.queueFamilyIndex;
-                pLogicalDevice->uploadQueue      = pLogicalDevice->queue;
-            }
-        }
+                return VK_SUCCESS;
+            },
+            [&](const std::string& what) -> VkResult {
+                turnOff("setting up the device", what);
+                keepPlainDevice();
+                return VK_SUCCESS;
+            });
+    }
 
-        if (!pLogicalDevice->queue || !pLogicalDevice->commandPool)
-            Logger::err("Did not find a graphics queue, vkPost is disabled for this device");
-
-        deviceMap[GetKey(*pDevice)] = pLogicalDevice;
-        {
-            std::unique_lock<std::shared_mutex> hookLock(hookDevicesLock);
-            hookDevices[GetKey(*pDevice)] = pLogicalDevice.get();
-        }
-
-        return VK_SUCCESS;
+    // Destroys what vkPost made for a swapchain. After a crash nobody knows what state it is in: it is left as it is, and
+    // the memory is lost until the game ends.
+    void discard(std::shared_ptr<LogicalSwapchain> pLogicalSwapchain)
+    {
+        static auto* left = new std::vector<std::shared_ptr<LogicalSwapchain>>; // never destroyed, nor what is in it
+        if (!crashHappened())
+            contained(
+                [&]() {
+                    pLogicalSwapchain->destroy();
+                    pLogicalSwapchain.reset();
+                },
+                [](const std::string& what) { turnOff("closing a window", what); });
+        else
+            contained([&]() { pLogicalSwapchain->waitForSubmissions(); }, [](const std::string&) {});
+        if (pLogicalSwapchain)
+            left->push_back(std::move(pLogicalSwapchain));
     }
 
     void VKAPI_CALL vkPost_DestroyDevice(VkDevice device, const VkAllocationCallbacks* pAllocator)
@@ -1389,7 +1498,7 @@ namespace vkPost
             if (it->second->pLogicalDevice == pLogicalDevice)
             {
                 Logger::warn("swapchain wasn't destroyed before its device");
-                it->second->destroy();
+                discard(it->second);
                 it = swapchainMap.erase(it);
             }
             else
@@ -1412,7 +1521,8 @@ namespace vkPost
             Logger::debug("DestroyCommandPool");
             pLogicalDevice->vkd.DestroyCommandPool(device, pLogicalDevice->commandPool, nullptr);
         }
-        destroyPipelineCache(pLogicalDevice);
+        if (!crashHappened())
+            destroyPipelineCache(pLogicalDevice);
 
         pLogicalDevice->vkd.DestroyDevice(device, pAllocator);
 
@@ -1430,11 +1540,14 @@ namespace vkPost
 
         LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
 
-        if (!pLogicalDevice->queue || !pLogicalDevice->commandPool)
+        if (!pLogicalDevice->queue || !pLogicalDevice->commandPool || turnedOff)
         {
-            // no graphics queue, we can't do anything for this swapchain
+            // no graphics queue (or vkPost failed), we can't do anything for this swapchain
             return pLogicalDevice->vkd.CreateSwapchainKHR(device, pCreateInfo, pAllocator, pSwapchain);
         }
+        Logger::remember("swapchain: " + std::to_string(pCreateInfo->imageExtent.width) + "x" + std::to_string(pCreateInfo->imageExtent.height) + ", format "
+                         + std::to_string(pCreateInfo->imageFormat) + ", color space " + std::to_string(pCreateInfo->imageColorSpace) + ", present mode "
+                         + std::to_string(pCreateInfo->presentMode) + ", at least " + std::to_string(pCreateInfo->minImageCount) + " images");
 
         VkSwapchainCreateInfoKHR modifiedCreateInfo = *pCreateInfo;
 
@@ -1621,7 +1734,24 @@ namespace vkPost
         }
         if (!autoHdr)
         {
-            result = pLogicalDevice->vkd.CreateSwapchainKHR(device, &modifiedCreateInfo, pAllocator, pSwapchain);
+            result = contained([&]() { return pLogicalDevice->vkd.CreateSwapchainKHR(device, &modifiedCreateInfo, pAllocator, pSwapchain); },
+                               [](const std::string& what) {
+                                   turnOff("creating the swapchain", what);
+                                   return VK_ERROR_INITIALIZATION_FAILED;
+                               });
+        }
+        if (result == VK_ERROR_INITIALIZATION_FAILED || result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY
+            || result == VK_ERROR_FORMAT_NOT_SUPPORTED || result == VK_ERROR_FEATURE_NOT_PRESENT || result == VK_ERROR_UNKNOWN)
+        {
+            // maybe because of what vkPost changed: exactly as the game asked for it, without effects (the old swapchain
+            // is retired by the first try)
+            VkSwapchainCreateInfoKHR plainInfo = *pCreateInfo;
+            plainInfo.oldSwapchain             = VK_NULL_HANDLE;
+            const VkResult plain               = pLogicalDevice->vkd.CreateSwapchainKHR(device, &plainInfo, pAllocator, pSwapchain);
+            if (plain == VK_SUCCESS)
+                Logger::err("the driver refused the swapchain with vkPost's changes (VkResult " + std::to_string(result)
+                            + "), the game gets it as it asked for it, without effects");
+            return plain;
         }
         if (result != VK_SUCCESS)
         {
@@ -1655,6 +1785,8 @@ namespace vkPost
         pLogicalSwapchain->mutableFormat                             = useMutableFormat;
         pLogicalSwapchain->canReadBack                               = canReadBack;
         pLogicalSwapchain->imageCount                                = 0;
+        // without vkPost the game can only have the swapchain's own images if they are what it asked for
+        pLogicalSwapchain->plainImagesFit = !autoHdr && !upscaled && (pCreateInfo->imageUsage & ~modifiedCreateInfo.imageUsage) == 0;
         auto x11Window                                               = x11Windows.find(pCreateInfo->surface);
         pLogicalSwapchain->x11Window                                 = x11Window != x11Windows.end() ? x11Window->second : 0;
 
@@ -1664,33 +1796,17 @@ namespace vkPost
         return result;
     }
 
-    VKAPI_ATTR VkResult VKAPI_CALL vkPost_GetSwapchainImagesKHR(VkDevice       device,
-                                                                VkSwapchainKHR swapchain,
-                                                                uint32_t*      pCount,
-                                                                VkImage*       pSwapchainImages)
+    // the images the game renders to and everything of the effects, with the first vkGetSwapchainImagesKHR
+    void buildSwapchain(LogicalSwapchain* pLogicalSwapchain, VkSwapchainKHR swapchain)
     {
-        scoped_lock l(globalLock);
-        Logger::trace("vkGetSwapchainImagesKHR " + std::to_string(*pCount));
+        LogicalDevice* pLogicalDevice = pLogicalSwapchain->pLogicalDevice;
+        VkDevice       device         = pLogicalDevice->device;
 
-        LogicalDevice*    pLogicalDevice    = findDevice(GetKey(device));
-        LogicalSwapchain* pLogicalSwapchain = findSwapchain(swapchain);
-
-        if (pSwapchainImages == nullptr || !pLogicalSwapchain)
-        {
-            return pLogicalDevice->vkd.GetSwapchainImagesKHR(device, swapchain, pCount, pSwapchainImages);
-        }
-
-        // If the images got already requested once, return them again instead of creating new images
-        if (pLogicalSwapchain->fakeImages.size())
-        {
-            *pCount = std::min<uint32_t>(*pCount, pLogicalSwapchain->imageCount);
-            std::memcpy(pSwapchainImages, pLogicalSwapchain->fakeImages.data(), sizeof(VkImage) * (*pCount));
-            return *pCount < pLogicalSwapchain->imageCount ? VK_INCOMPLETE : VK_SUCCESS;
-        }
-
-        pLogicalDevice->vkd.GetSwapchainImagesKHR(device, swapchain, &pLogicalSwapchain->imageCount, nullptr);
+        VkResult result = pLogicalDevice->vkd.GetSwapchainImagesKHR(device, swapchain, &pLogicalSwapchain->imageCount, nullptr);
+        ASSERT_VULKAN(result);
         pLogicalSwapchain->images.resize(pLogicalSwapchain->imageCount);
-        pLogicalDevice->vkd.GetSwapchainImagesKHR(device, swapchain, &pLogicalSwapchain->imageCount, pLogicalSwapchain->images.data());
+        result = pLogicalDevice->vkd.GetSwapchainImagesKHR(device, swapchain, &pLogicalSwapchain->imageCount, pLogicalSwapchain->images.data());
+        ASSERT_VULKAN(result);
 
         // the images the application renders into
         pLogicalSwapchain->fakeImages = createFakeSwapchainImages(
@@ -1733,9 +1849,11 @@ namespace vkPost
                 LogicalSwapchain::ExtraSlot slot;
                 slot.commandBuffer          = commandBuffers[i];
                 VkFenceCreateInfo fenceInfo = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT};
-                pLogicalDevice->vkd.CreateFence(pLogicalDevice->device, &fenceInfo, nullptr, &slot.fence);
+                result                      = pLogicalDevice->vkd.CreateFence(pLogicalDevice->device, &fenceInfo, nullptr, &slot.fence);
+                ASSERT_VULKAN(result);
                 VkSemaphoreCreateInfo semaphoreInfo = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-                pLogicalDevice->vkd.CreateSemaphore(pLogicalDevice->device, &semaphoreInfo, nullptr, &slot.acquired);
+                result                              = pLogicalDevice->vkd.CreateSemaphore(pLogicalDevice->device, &semaphoreInfo, nullptr, &slot.acquired);
+                ASSERT_VULKAN(result);
                 pLogicalSwapchain->extraSlots.push_back(slot);
             }
         }
@@ -1767,8 +1885,49 @@ namespace vkPost
             Logger::info("on-screen messages, the before/after view and screenshots are not supported for swapchain format "
                          + std::to_string(pLogicalSwapchain->format));
         }
+    }
 
-        Logger::trace("vkGetSwapchainImagesKHR done");
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_GetSwapchainImagesKHR(VkDevice       device,
+                                                                VkSwapchainKHR swapchain,
+                                                                uint32_t*      pCount,
+                                                                VkImage*       pSwapchainImages)
+    {
+        scoped_lock l(globalLock);
+        Logger::trace("vkGetSwapchainImagesKHR " + std::to_string(*pCount));
+
+        LogicalDevice*    pLogicalDevice    = findDevice(GetKey(device));
+        LogicalSwapchain* pLogicalSwapchain = findSwapchain(swapchain);
+
+        if (pSwapchainImages == nullptr || !pLogicalSwapchain)
+        {
+            return pLogicalDevice->vkd.GetSwapchainImagesKHR(device, swapchain, pCount, pSwapchainImages);
+        }
+
+        // If the images got already requested once, return them again instead of creating new images
+        if (pLogicalSwapchain->fakeImages.size())
+        {
+            *pCount = std::min<uint32_t>(*pCount, pLogicalSwapchain->imageCount);
+            std::memcpy(pSwapchainImages, pLogicalSwapchain->fakeImages.data(), sizeof(VkImage) * (*pCount));
+            return *pCount < pLogicalSwapchain->imageCount ? VK_INCOMPLETE : VK_SUCCESS;
+        }
+
+        const bool built = contained(
+            [&]() {
+                buildSwapchain(pLogicalSwapchain, swapchain);
+                return true;
+            },
+            [&](const std::string& what) {
+                turnOff("setting up the effects", what);
+                return false;
+            });
+        if (!built)
+        {
+            const bool plainImagesFit = pLogicalSwapchain->plainImagesFit;
+            discard(swapchainMap[swapchain]);
+            swapchainMap.erase(swapchain);
+            // an HDR swapchain or one of another size isn't what the game can draw to
+            return plainImagesFit ? pLogicalDevice->vkd.GetSwapchainImagesKHR(device, swapchain, pCount, pSwapchainImages) : VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        }
 
         *pCount = std::min<uint32_t>(*pCount, pLogicalSwapchain->imageCount);
         std::memcpy(pSwapchainImages, pLogicalSwapchain->fakeImages.data(), sizeof(VkImage) * (*pCount));
@@ -1935,7 +2094,7 @@ namespace vkPost
             LogicalSwapchain::ExtraSlot slot;
             size_t                      slotIndex = 0;
             {
-                std::lock_guard<std::mutex> l(globalLock);
+                scoped_lock l(globalLock);
                 LogicalSwapchain*           pLogicalSwapchain = findSwapchain(swapchain);
                 if (!pLogicalSwapchain || pLogicalSwapchain->extraSlots.empty())
                     return worst;
@@ -1959,15 +2118,17 @@ namespace vkPost
 
             VkSemaphore presentSemaphore = VK_NULL_HANDLE;
             {
-                std::lock_guard<std::mutex> l(globalLock);
+                scoped_lock l(globalLock);
                 LogicalSwapchain*           pLogicalSwapchain = findSwapchain(swapchain);
                 if (!pLogicalSwapchain || index >= pLogicalSwapchain->imageCount || slotIndex >= pLogicalSwapchain->extraSlots.size())
                     return worst;
-                pLogicalDevice->vkd.ResetFences(pLogicalDevice->device, 1, &slot.fence);
                 // our command pool can't reset single command buffers: a new one (the old one's submission is done)
-                pLogicalDevice->vkd.FreeCommandBuffers(pLogicalDevice->device, pLogicalDevice->commandPool, 1, &slot.commandBuffer);
-                slot.commandBuffer                                             = allocateCommandBuffer(pLogicalDevice, 1)[0];
-                pLogicalSwapchain->extraSlots[slotIndex].commandBuffer = slot.commandBuffer;
+                LogicalSwapchain::ExtraSlot& kept = pLogicalSwapchain->extraSlots[slotIndex];
+                if (slot.commandBuffer != VK_NULL_HANDLE)
+                    pLogicalDevice->vkd.FreeCommandBuffers(pLogicalDevice->device, pLogicalDevice->commandPool, 1, &slot.commandBuffer);
+                kept.commandBuffer = VK_NULL_HANDLE;
+                slot.commandBuffer = allocateCommandBuffer(pLogicalDevice, 1)[0];
+                kept.commandBuffer = slot.commandBuffer;
                 recordExtraFrame(pLogicalSwapchain, slot.commandBuffer, gameIndex, index, e);
                 presentSemaphore                     = pLogicalSwapchain->semaphores[index];
                 VkPipelineStageFlags waitStage       = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -1979,7 +2140,10 @@ namespace vkPost
                 submitInfo.pCommandBuffers           = &slot.commandBuffer;
                 submitInfo.signalSemaphoreCount      = 1;
                 submitInfo.pSignalSemaphores         = &presentSemaphore;
-                VkResult submitted                   = pLogicalDevice->vkd.QueueSubmit(queue, 1, &submitInfo, slot.fence);
+                // only now that nothing can fail before the submission: a fence that is waited for has to be signaled
+                pLogicalDevice->vkd.ResetFences(pLogicalDevice->device, 1, &slot.fence);
+                VkResult submitted = pLogicalDevice->vkd.QueueSubmit(queue, 1, &submitInfo, slot.fence);
+                kept.submitted     = submitted == VK_SUCCESS;
                 if (submitted != VK_SUCCESS)
                     return submitted;
             }
@@ -2037,9 +2201,19 @@ namespace vkPost
     void updateDepth(LogicalSwapchain* pLogicalSwapchain);
     bool depthBarriers(LogicalSwapchain* pLogicalSwapchain, uint32_t index, VkCommandBuffer& before, VkCommandBuffer& after);
 
-    VKAPI_ATTR VkResult VKAPI_CALL vkPost_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
+    // how far a present got when something in it fails
+    struct PresentProgress
     {
-        std::unique_lock<std::mutex> lock(globalLock);
+        std::vector<VkSemaphore> semaphores; // what the present waits for, once submitted
+        bool                     submitted = false;
+        bool                     presented = false;
+        VkResult                 result    = VK_SUCCESS;
+    };
+
+    // vkPost's work of a frame and the present, with the effects
+    VkResult presentFrame(VkQueue queue, const VkPresentInfoKHR* pPresentInfo, PresentProgress& progress)
+    {
+        std::unique_lock<GlobalLock> lock(globalLock);
 
         LogicalDevice* pLogicalDevice = findDevice(GetKey(queue));
 
@@ -2181,8 +2355,6 @@ namespace vkPost
                 pLogicalSwapchain->setupCommandBuffer = setupCommands;
             }
 
-            pLogicalDevice->vkd.ResetFences(pLogicalDevice->device, 1, &pLogicalSwapchain->fences[index]);
-            pLogicalSwapchain->fenceSubmitted[index] = true;
             if (index < pLogicalSwapchain->timestampsPending.size())
             {
                 pLogicalSwapchain->timestampsPending[index] = effectsActive && pLogicalSwapchain->timestampPool != VK_NULL_HANDLE;
@@ -2278,6 +2450,12 @@ namespace vkPost
         submitInfo.pCommandBuffers      = commandBuffers.data();
         submitInfo.signalSemaphoreCount = presentSemaphores.size();
         submitInfo.pSignalSemaphores    = presentSemaphores.data();
+        progress.semaphores             = presentSemaphores;
+
+        // only now that nothing can fail before the submission: a fence that is waited for has to be signaled
+        pLogicalDevice->vkd.ResetFences(pLogicalDevice->device, uint32_t(fences.size()), fences.data());
+        for (size_t i = 0; i < logicalSwapchains.size(); i++)
+            logicalSwapchains[i]->fenceSubmitted[imageIndices[i]] = true;
 
         VkResult vr = pLogicalDevice->vkd.QueueSubmit(submitQueue, 1, &submitInfo, fences[0]);
         // a submission without batches signals its fence once all previous work on the queue is done
@@ -2294,6 +2472,7 @@ namespace vkPost
             }
             return vr;
         }
+        progress.submitted = true;
 
         if (screenshotSwapchain)
         {
@@ -2429,6 +2608,8 @@ namespace vkPost
         if (extraSwapchain != VK_NULL_HANDLE && extraMode.kind == PresentationMode::FrameGeneration && extraCount)
             extraResult = presentExtraFrames(pLogicalDevice, queue, extraSwapchain, gameIndex, extraCount, halfFrame);
         VkResult presented = pLogicalDevice->vkd.QueuePresentKHR(queue, &presentInfo);
+        progress.presented = true;
+        progress.result    = presented;
         // black frames and CRT subframes after the game's frame
         if (extraSwapchain != VK_NULL_HANDLE && extraMode.kind != PresentationMode::FrameGeneration && presented >= 0)
             extraResult = presentExtraFrames(pLogicalDevice, queue, extraSwapchain, gameIndex, extraCount);
@@ -2437,7 +2618,7 @@ namespace vkPost
         if (extraSwapchain != VK_NULL_HANDLE && extraMode.adaptive)
         {
             const uint64_t              ownEnd = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-            std::lock_guard<std::mutex> relock(globalLock);
+            scoped_lock relock(globalLock);
             if (LogicalSwapchain* pLogicalSwapchain = findSwapchain(extraSwapchain))
                 pLogicalSwapchain->ownPresentNs = ownEnd - ownStart;
         }
@@ -2450,7 +2631,7 @@ namespace vkPost
         if (presented == VK_SUCCESS)
         {
             // the swapchains are looked up again: another thread may have destroyed one meanwhile
-            std::lock_guard<std::mutex> relock(globalLock);
+            scoped_lock relock(globalLock);
             for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++)
             {
                 LogicalSwapchain* pLogicalSwapchain = findSwapchain(pPresentInfo->pSwapchains[i]);
@@ -2471,6 +2652,89 @@ namespace vkPost
         return presented;
     }
 
+    // The rest of a present that failed in presentFrame, and the presents after it: the game's picture as it is, with the
+    // commands that were made along with the swapchain
+    VkResult presentPlain(VkQueue queue, const VkPresentInfoKHR* pPresentInfo, PresentProgress& progress)
+    {
+        if (progress.presented)
+            return progress.result;
+        std::unique_lock<GlobalLock> lock(globalLock);
+        LogicalDevice*               pLogicalDevice = findDevice(GetKey(queue));
+        if (!progress.submitted)
+        {
+            std::vector<VkCommandBuffer> commandBuffers;
+            std::vector<VkSemaphore>     semaphores;
+            std::vector<VkFence>         fences;
+            for (uint32_t i = 0; i < pPresentInfo->swapchainCount; i++)
+            {
+                LogicalSwapchain* pLogicalSwapchain = findSwapchain(pPresentInfo->pSwapchains[i]);
+                const uint32_t    index             = pPresentInfo->pImageIndices[i];
+                if (!pLogicalSwapchain || index >= pLogicalSwapchain->commandBuffersNoEffect.size())
+                    continue;
+                // (a second at most after a crash, which may have been in the submission)
+                if (pLogicalSwapchain->fenceSubmitted[index])
+                    pLogicalDevice->vkd.WaitForFences(
+                        pLogicalDevice->device, 1, &pLogicalSwapchain->fences[index], VK_TRUE, crashHappened() ? 1000000000ull : UINT64_MAX);
+                commandBuffers.push_back(pLogicalSwapchain->commandBuffersNoEffect[index]);
+                semaphores.push_back(pLogicalSwapchain->semaphores[index]);
+                fences.push_back(pLogicalSwapchain->fences[index]);
+                pLogicalSwapchain->fenceSubmitted[index] = true;
+            }
+            if (commandBuffers.empty())
+            {
+                lock.unlock();
+                return pLogicalDevice->vkd.QueuePresentKHR(queue, pPresentInfo);
+            }
+            auto          family      = pLogicalDevice->queueFamilies.find(queue);
+            const VkQueue submitQueue = family != pLogicalDevice->queueFamilies.end() && family->second == pLogicalDevice->queueFamilyIndex ? queue : pLogicalDevice->queue;
+            const std::vector<VkPipelineStageFlags> waitStages(pPresentInfo->waitSemaphoreCount, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+            VkSubmitInfo                            submitInfo = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            submitInfo.waitSemaphoreCount                      = pPresentInfo->waitSemaphoreCount;
+            submitInfo.pWaitSemaphores                         = pPresentInfo->pWaitSemaphores;
+            submitInfo.pWaitDstStageMask                       = waitStages.data();
+            submitInfo.commandBufferCount                      = uint32_t(commandBuffers.size());
+            submitInfo.pCommandBuffers                         = commandBuffers.data();
+            submitInfo.signalSemaphoreCount                    = uint32_t(semaphores.size());
+            submitInfo.pSignalSemaphores                       = semaphores.data();
+            pLogicalDevice->vkd.ResetFences(pLogicalDevice->device, uint32_t(fences.size()), fences.data());
+            VkResult result = pLogicalDevice->vkd.QueueSubmit(submitQueue, 1, &submitInfo, fences[0]);
+            for (size_t i = 1; i < fences.size() && result == VK_SUCCESS; i++)
+                result = pLogicalDevice->vkd.QueueSubmit(submitQueue, 0, nullptr, fences[i]);
+            if (result != VK_SUCCESS)
+                return result; // the device is lost: the game's to handle
+            progress.semaphores = std::move(semaphores);
+            progress.submitted  = true;
+        }
+        lock.unlock();
+
+        VkPresentInfoKHR presentInfo   = *pPresentInfo;
+        presentInfo.waitSemaphoreCount = uint32_t(progress.semaphores.size());
+        presentInfo.pWaitSemaphores    = progress.semaphores.data();
+        return pLogicalDevice->vkd.QueuePresentKHR(queue, &presentInfo);
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
+    {
+        // a crash in the thread that writes the screenshots turns vkPost off as well
+        if (crashHappened())
+            turnedOff = true;
+
+        PresentProgress progress;
+        bool            plain  = turnedOff;
+        VkResult        result = VK_SUCCESS;
+        if (!plain)
+            result = contained([&]() { return presentFrame(queue, pPresentInfo, progress); },
+                               [&](const std::string& what) {
+                                   globalLock.unlockIfMine();
+                                   turnOff("presenting a frame", what);
+                                   plain = true;
+                                   return VK_SUCCESS;
+                               });
+        if (plain)
+            result = presentPlain(queue, pPresentInfo, progress);
+        return result;
+    }
+
     VKAPI_ATTR void VKAPI_CALL vkPost_DestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, const VkAllocationCallbacks* pAllocator)
     {
         if (!swapchain)
@@ -2483,10 +2747,11 @@ namespace vkPost
         LogicalSwapchain* pLogicalSwapchain = findSwapchain(swapchain);
         if (pLogicalSwapchain)
         {
-            pLogicalSwapchain->destroy();
+            discard(swapchainMap[swapchain]);
             swapchainMap.erase(swapchain);
         }
-        control.limiter.forget(uint64_t(swapchain));
+        if (!crashHappened())
+            control.limiter.forget(uint64_t(swapchain));
         LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
 
         pLogicalDevice->vkd.DestroySwapchainKHR(device, swapchain, pAllocator);
@@ -3035,6 +3300,8 @@ namespace vkPost
         }
 
         VkResult result = dispatch.CreateWaylandSurfaceKHR(instance, pCreateInfo, pAllocator, pSurface);
+        if (result == VK_SUCCESS)
+            Logger::remember("window: native Wayland");
 #if VKPOST_WAYLAND
         if (result == VK_SUCCESS)
         {
@@ -3043,7 +3310,9 @@ namespace vkPost
                 waylandSurfaces[*pSurface] = pCreateInfo->display;
             }
             // outside of the global lock, this does two round trips to the compositor
-            setWaylandDisplay(pCreateInfo->display);
+            if (!turnedOff)
+                contained([&]() { setWaylandDisplay(pCreateInfo->display); },
+                          [](const std::string& what) { turnOff("listening to the window's keyboard", what); });
         }
 #endif
         return result;
@@ -3065,6 +3334,7 @@ namespace vkPost
         VkResult result = dispatch.CreateXlibSurfaceKHR(instance, pCreateInfo, pAllocator, pSurface);
         if (result == VK_SUCCESS)
         {
+            Logger::remember("window: X11 (Xlib)");
             scoped_lock l(globalLock);
             x11Windows[*pSurface] = uint32_t(pCreateInfo->window);
         }
@@ -3086,6 +3356,7 @@ namespace vkPost
         VkResult result = dispatch.CreateXcbSurfaceKHR(instance, pCreateInfo, pAllocator, pSurface);
         if (result == VK_SUCCESS)
         {
+            Logger::remember("window: X11 (xcb)");
             scoped_lock l(globalLock);
             x11Windows[*pSurface] = pCreateInfo->window;
         }
@@ -3117,9 +3388,9 @@ namespace vkPost
         }
 #if VKPOST_WAYLAND
         // the game disconnects the display after destroying its surfaces, stop using it before that
-        if (releaseDisplay)
+        if (releaseDisplay && !crashHappened())
         {
-            releaseWaylandDisplay(releaseDisplay);
+            contained([&]() { releaseWaylandDisplay(releaseDisplay); }, [](const std::string& what) { turnOff("closing a window", what); });
         }
 #else
         (void) releaseDisplay;
@@ -3218,9 +3489,15 @@ extern "C"
     VK_POST_EXPORT PFN_vkVoidFunction VKAPI_CALL vkPost_GetDeviceProcAddr(VkDevice device, const char* pName);
     VK_POST_EXPORT PFN_vkVoidFunction VKAPI_CALL vkPost_GetInstanceProcAddr(VkInstance instance, const char* pName);
 
+    // an error in one of them never leaves vkPost (guarded.hpp)
+#define VKPOST_HOOK(func) \
+    []() { \
+        static constexpr char name[] = "vk" #func; \
+        return (PFN_vkVoidFunction) &vkPost::Guarded<&vkPost::vkPost_##func, name>::call; \
+    }()
 #define GETPROCADDR(func) \
     if (!std::strcmp(pName, "vk" #func)) \
-        return (PFN_vkVoidFunction) &vkPost::vkPost_##func;
+        return VKPOST_HOOK(func);
     /*
     Return our funktions for the funktions we want to intercept
     the macro takes the name and returns our vkPost_##func, if the name is equal
@@ -3282,7 +3559,7 @@ extern "C"
 // the depth hooks of Vulkan 1.2 and 1.3 and extensions, only if the device has them (games check the pointers)
 #define GETPROCADDR_IF_SUPPORTED(func) \
     if (!std::strcmp(pName, "vk" #func)) \
-        return pLogicalDevice->vkd.func ? (PFN_vkVoidFunction) &vkPost::vkPost_##func : nullptr;
+        return pLogicalDevice->vkd.func ? VKPOST_HOOK(func) : nullptr;
 
     VK_POST_EXPORT PFN_vkVoidFunction VKAPI_CALL vkPost_GetDeviceProcAddr(VkDevice device, const char* pName)
     {

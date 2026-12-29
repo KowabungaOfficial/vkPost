@@ -47,7 +47,7 @@ namespace vkPost
 
     private:
         std::vector<Setting>     settingsList;
-        LogicalDevice*           pLogicalDevice;
+        LogicalDevice*           pLogicalDevice = nullptr;
         std::vector<VkImage>     inputImages;
         std::vector<VkImage>     outputImages;
         std::vector<VkImageView> inputImageViewsSRGB;
@@ -72,14 +72,14 @@ namespace vkPost
 
         std::vector<std::vector<VkFramebuffer>> framebuffers;
 
-        VkDescriptorSetLayout                 uniformDescriptorSetLayout;
-        VkDescriptorSetLayout                 imageSamplerDescriptorSetLayout;
-        VkShaderModule                        shaderModule;
-        VkDescriptorPool                      descriptorPool;
+        VkDescriptorSetLayout                 uniformDescriptorSetLayout = VK_NULL_HANDLE;
+        VkDescriptorSetLayout                 imageSamplerDescriptorSetLayout = VK_NULL_HANDLE;
+        VkShaderModule                        shaderModule = VK_NULL_HANDLE;
+        VkDescriptorPool                      descriptorPool = VK_NULL_HANDLE;
         std::vector<VkRenderPass>             renderPasses;
         std::vector<std::vector<std::string>> renderTargets;
         std::vector<VkRenderPassBeginInfo>    renderPassBeginInfos;
-        VkPipelineLayout                      pipelineLayout;
+        VkPipelineLayout                      pipelineLayout = VK_NULL_HANDLE;
         std::vector<VkPipeline>               graphicsPipelines; // per pass, compute pipelines for compute passes
         std::vector<bool>                     computePasses;     // per pass: it runs a compute shader
         // per pass that writes the back buffer but may leave pixels as they are (blending, stencil, discard): the images
@@ -108,8 +108,8 @@ namespace vkPost
         VkFormat    inputOutputFormatUNORM;
         VkFormat    inputOutputFormatSRGB;
         VkFormat    stencilFormat;
-        VkImage     stencilImage;
-        VkImageView stencilImageView;
+        VkImage     stencilImage = VK_NULL_HANDLE;
+        VkImageView stencilImageView = VK_NULL_HANDLE;
         // how often the shader writes to the reshade back buffer
         // we need to flip the "backbuffer" after each write if there is a next one
         int                      outputWrites = 0;

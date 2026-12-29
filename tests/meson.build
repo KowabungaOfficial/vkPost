@@ -2,6 +2,7 @@ unit_tests = executable('vkpost-unit-tests',
     'unit_tests.cpp',
     '../src/app_info.cpp',
     '../src/config.cpp',
+    '../src/crash_guard.cpp',
     '../src/depth_tracker.cpp',
     '../src/disk_cache.cpp',
     '../src/keyboard_input.cpp',
@@ -60,6 +61,11 @@ endif
 if vulkan_dep.found()
     shared_module('vkpost-test-hdr-layer', 'hdr_test_layer.c',
         dependencies : [vulkan_dep],
+        gnu_symbol_visibility : 'hidden',
+        install : false)
+    # lets Vulkan calls of vkPost fail or crash, for tests/run-crash-tests.sh
+    shared_module('vkpost-test-fault-layer', 'fault_test_layer.c',
+        dependencies : [vulkan_dep, dependency('dl')],
         gnu_symbol_visibility : 'hidden',
         install : false)
     if x11_dep.found()

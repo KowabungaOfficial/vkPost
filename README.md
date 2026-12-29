@@ -74,6 +74,7 @@ vkPost is a continuation of where vkBasalt left off.
 | Screenshots | | **PNG with the effects**, optionally also without, from a key (also HDR and 10-bit swapchains) |
 | Feedback in game | None, check the terminal | **On-screen messages**: on/off, presets, reloads, screenshots and effects that failed to load |
 | Excluding games when enabled globally | | `bypassApps = steamwebhelper:obs` or `bypass = on` per game |
+| When something fails or crashes in it | | **The game goes on**: vkPost turns itself off and writes a crash log, see [Crashes](#crashes) |
 | ReShade compiler | ReShade 4.x | **ReShade 6.9.1** (latest), tested in CI with SweetFX, prod80, qUINT, FXShaders, AstrayFX, iMMERSE, Lilium's HDR shaders and CRT-Royale, and fuzzed |
 | ReShade compute shaders, 1D and 3D textures | No | **Yes**, in Vulkan and OpenGL games |
 | Web browsers | Not Firefox (OpenGL) | **[Firefox and Chrome](#web-browsers)**, tested in CI |
@@ -863,11 +864,22 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bo
 
 `tests/run-dx-tests.sh builddir` runs small Direct3D 9, 11 and 12 programs (`tests/windows/dxtest.c`, built with MinGW) under Wine with DXVK and VKD3D-Proton, the way Proton runs Windows games, and checks what their window shows without vkPost, with the layer, with the `vkpost` launcher, in a screenshot and with the toggle key (set `DXVK_DIR` and `VKD3D_DIR` to unpacked releases, `WINE` to the Wine binary).
 
-`tests/run-proton-wayland-tests.sh builddir [builddir32]` runs the same programs in GE-Proton's native Wayland mode (`PROTON_ENABLE_WAYLAND=1`) under a headless sway, 64 and 32-bit: what the screen shows without vkPost and with it, adaptive frame generation with the screen's refresh rate, and a screenshot in the clipboard (set `PROTON_DIR` to an unpacked GE-Proton release).
+`tests/run-proton-wayland-tests.sh builddir [builddir32]` runs the same programs in GE-Proton's native Wayland mode (`PROTON_ENABLE_WAYLAND=1`) under a headless sway, 64 and 32-bit: what the screen shows without vkPost and with it, adaptive frame generation with the screen's refresh rate, a screenshot in the clipboard, and crashes in vkPost while another thread of the program has Windows exceptions all the time (set `PROTON_DIR` to an unpacked GE-Proton release).
+
+`tests/run-crash-tests.sh builddir [every]` checks that games survive what goes wrong in vkPost (build with `-Dtests=true`): a test layer below vkPost (`tests/fault_test_layer.c`) lets its Vulkan calls fail, one at a time and all from there on, and crashes in them; the program has to go on without effects, and there has to be a crash log. Also while the program runs, and in OpenGL. With `1` every single call is tried.
 
 `tests/run-steam-runtime-tests.sh <SteamLinuxRuntime_sniper> builddir` runs programs in Steam's container runtime (Steam Linux Runtime 3.0 'sniper', which native Steam games and Proton use) the way `vkpost %command%` does in Steam, and checks that the OpenGL library and the Vulkan layer work inside the container (needs vkPost installed with the prefix `/usr`, and the runtime from `repo.steampowered.com`). CI also builds the Arch packages from every commit and installs them with `packaging/test-packages.sh`, like the Fedora, openSUSE, Debian and Ubuntu packages.
 
 `tests/run-runtime-tests.sh builddir` runs vkcube with vkPost under the Vulkan validation layer (with synchronization validation) for every effect, broken configs, live reload, the toggle key, window resizes, presets, the before/after view, screenshots (and what they contain), on-screen messages, hold to toggle, per-game configs, bypass, the frame limiter's timing and Auto HDR (with `tests/hdr_test_layer.c`, a layer that gives an X server of 10 bits an HDR10 surface, so the PQ signal on the screen can be measured in nits). It works on a real GPU or with Mesa's software renderer lavapipe, and starts Xvfb if there is no display. Set `RESHADE_SHADERS=/path/to/reshade-shaders:/path/to/SweetFX` to also test every ReShade shader in those folders; shaders listed in `tests/reshade-expected-skips.txt` must be skipped with a clean error, every other shader must run without validation errors. If sway, wtype, grim and vkcube-wayland are installed it also tests the toggle key in a native Wayland window. CI runs all of it on every push, also with the sanitizers, fuzzes the parsers, with pinned versions of the reshade-shaders, SweetFX, prod80, qUINT, FXShaders and AstrayFX collections, builds the Flatpak extension and tests it inside a Flatpak sandbox, and builds the Fedora and Debian packages and installs them on several distributions.
+
+#### Crashes
+
+When something fails or crashes inside vkPost, it turns itself off, writes a crash log and lets the game go on without effects. The next start of the game is with vkPost again, as always.
+
+- The crash log is `~/.cache/vkPost/crash/<game>.log` (Flatpak apps: `~/.var/app/<app>/cache/vkPost/crash/<game>.log`): what vkPost was doing, where it crashed, the GPU and driver, and vkPost's messages. It stays on your computer; please attach it to your [issue](https://github.com/KowabungaOfficial/vkPost/issues). Without a crash there is no log.
+- An effect that only can't be set up (a shader with errors, for example) is left out, with a message on the screen; the others go on.
+- vkPost can catch what happens in its own work, also when the driver crashes while vkPost calls it. It can't catch crashes of the game, Wine or the driver's own threads. A window that vkPost made HDR with `autohdr`, or upscales, can't always be given back to the game: there the game may have to be started again.
+- `crashGuard = off` in the config (or `VKPOST_CRASH_GUARD=0`) turns the catching off, a crash in vkPost ends the game then.
 
 #### Debug Output
 

@@ -34,15 +34,29 @@ struct VkXcbSurfaceCreateInfoKHR
 typedef VkResult(VKAPI_PTR* PFN_vkCreateXcbSurfaceKHR)(VkInstance, const VkXcbSurfaceCreateInfoKHR*, const VkAllocationCallbacks*, VkSurfaceKHR*);
 #endif
 
+#include <stdexcept>
 #include <string>
 
 #include "logger.hpp"
 
+namespace vkPost
+{
+    inline std::string fileName(const std::string& path)
+    {
+        return path.substr(path.rfind('/') + 1);
+    }
+} // namespace vkPost
+
 #ifndef ASSERT_VULKAN
+// A Vulkan call of vkPost's own that must work. Going on without what it should have made crashes the driver, so an error
+// ends what vkPost is doing (guarded.hpp: an effect is left out, or vkPost turns itself off and the game goes on).
 #define ASSERT_VULKAN(val) \
     if (val != VK_SUCCESS) \
     { \
-        Logger::err("ASSERT_VULKAN failed in " + std::string(__FILE__) + " : " + std::to_string(__LINE__) + "; " + std::to_string(val)); \
+        const std::string assertText = "a Vulkan call failed in " + vkPost::fileName(__FILE__) + ":" + std::to_string(__LINE__) + " with VkResult " + std::to_string(val); \
+        if (val < 0) \
+            throw std::runtime_error(assertText); \
+        Logger::err(assertText); \
     }
 #endif
 namespace vkPost

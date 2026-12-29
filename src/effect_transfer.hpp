@@ -30,7 +30,7 @@ namespace vkPost
         virtual ~TransferEffect();
 
     private:
-        LogicalDevice*       pLogicalDevice;
+        LogicalDevice*       pLogicalDevice = nullptr;
         std::vector<VkImage> inputImages;
         std::vector<VkImage> outputImages;
         VkExtent2D           imageExtent;

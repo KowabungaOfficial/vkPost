@@ -3,12 +3,16 @@
 # (PROTON_ENABLE_WAYLAND=1) under a headless sway, and checks what the screen shows: without vkPost, with the layer, with
 # adaptive frame generation (which asks for the screen's refresh rate), and a screenshot into the clipboard. Wine's Wayland
 # driver shares its connection to the compositor with vkPost, see issue #73.
+# And crashes in vkPost (src/crash_guard.hpp): the game goes on, while another thread of it has Windows exceptions all the
+# time, which Wine makes from the same signals.
 #
 #   PROTON_DIR=<unpacked GE-Proton release> tests/run-proton-wayland-tests.sh <build folder> [<32-bit build folder>]
 #
 # Needs sway 1.10 or newer, wtype, grim, wl-clipboard, python3 with PIL, x86_64-w64-mingw32-gcc (and i686-w64-mingw32-gcc
-# with a 32-bit build), lavapipe and the libraries GE-Proton takes from the Steam Runtime (FreeType, GnuTLS, libunwind).
+# with a 32-bit build), gcc (with -m32), lavapipe and the libraries GE-Proton takes from the Steam Runtime (FreeType, GnuTLS, libunwind).
 set -uo pipefail
+# a crash in vkPost ends the program here, instead of being caught (tests/run-crash-tests.sh tests that)
+export VKPOST_CRASH_GUARD=0
 
 USAGE="usage: PROTON_DIR=... $0 <build folder> [<32-bit build folder>]"
 BUILD_DIR="$(realpath "${1:?$USAGE}")"
@@ -88,7 +92,7 @@ WINEDEBUG=-all timeout 300 "$PROTON/bin/wine" wineboot -i >"$WORK/wineboot.log" 
 start() {
     local name="$1" bits="$2" api="$3" frames="$4"
     shift 4
-    (cd "$WORK/app$bits" && exec env XDG_DATA_HOME="$WORK/data$bits" "$@" timeout 120 "$PROTON/bin/wine" dxtest.exe --api "$api" --frames "$frames") \
+    (cd "$WORK/app$bits" && exec env XDG_DATA_HOME="$WORK/data$bits" "$@" timeout 120 "$PROTON/bin/wine" dxtest.exe --api "$api" --frames "$frames" --faults "${WINDOWS_FAULTS:-0}") \
         >"$WORK/$name.log" 2>&1 &
     APP_PID=$!
     for _ in $(seq 1200); do
@@ -105,7 +109,7 @@ finished() {
     [ "$code" = 0 ] || problems+="exit code $code; "
     grep -qa '^frames done' "$WORK/$1.log" || problems+="the program didn't finish; "
     grep -qa 'Exception 0xc0000005 at.*winewayland' "$WORK/$1.log" && problems+="Wine's Wayland driver crashed; "
-    grep -qa 'vkPost err' "$WORK/$1.log" && problems+="$(grep -am1 'vkPost err' "$WORK/$1.log"); "
+    [ -z "${CRASHES:-}" ] && grep -qa 'vkPost err' "$WORK/$1.log" && problems+="$(grep -am1 'vkPost err' "$WORK/$1.log"); "
     # the desktop process has no window driver, or Wine chose another one
     grep -qa 'no driver could be loaded' "$WORK/$1.log" && problems+="Wine's Wayland driver wasn't used; "
 }
@@ -172,6 +176,55 @@ for bits in 64 32; do
     fi
     finished "$name"
     finish
+
+    # Windows exceptions in another thread, without vkPost and while its crash guard is in use for every frame
+    export WINDOWS_FAULTS=1 WINEDEBUG=-all # they would fill the log
+    name="exceptions-$bits-without"
+    problems=""
+    start "$name" "$bits" d3d11 600 || problems+="no frames drawn; "
+    finished "$name"
+    grep -qa '^faults handled: ' "$WORK/$name.log" || problems+="$(grep -am1 '^faults' "$WORK/$name.log" || echo 'no exceptions'); "
+    finish
+
+    name="exceptions-$bits"
+    problems=""
+    start "$name" "$bits" d3d11 600 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info VKPOST_CRASH_GUARD=1 VKPOST_CONFIG="$GRAY" || problems+="no frames drawn; "
+    finished "$name"
+    grep -qa '^faults handled: ' "$WORK/$name.log" || problems+="$(grep -am1 '^faults' "$WORK/$name.log" || echo 'no exceptions'); "
+    finish
+
+    # crashes in vkPost's calls into the driver (tests/fault_test_layer.c, below vkPost), in every place for a few of them
+    CRASHES=1
+    mkdir -p "$WORK/layers$bits"
+    if gcc "-m$bits" -shared -fPIC -O1 -fvisibility=hidden -o "$WORK/layers$bits/fault.so" "$SRC/tests/fault_test_layer.c" -ldl; then
+        printf '{"file_format_version": "1.1.2", "layer": {"name": "VK_LAYER_VKPOST_test_fault", "type": "GLOBAL", "library_path": "%s", "api_version": "1.3.0", "implementation_version": "1", "description": "lets calls fail", "functions": {"vkGetInstanceProcAddr": "vkPostTestFault_GetInstanceProcAddr", "vkGetDeviceProcAddr": "vkPostTestFault_GetDeviceProcAddr"}}}\n' \
+            "$WORK/layers$bits/fault.so" >"$WORK/layers$bits/fault.json"
+        for api in d3d9 d3d11 d3d12; do
+            name="crashes-$api-$bits"
+            problems=""
+            for call in 1 2 10 25 40; do
+                rm -rf "$WORK/cache"
+                if start "$name" "$bits" "$api" 300 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info VKPOST_CRASH_GUARD=1 VKPOST_CONFIG="$GRAY;depthCaptureLive=off" \
+                    XDG_CACHE_HOME="$WORK/cache" VK_LAYER_PATH="$WORK/layers$bits" VK_INSTANCE_LAYERS=VK_LAYER_VKPOST_test_fault VKPOST_TEST_FAULT=crash VKPOST_TEST_FAULT_AT="$call"; then
+                    colors "$name" "$ORIGINAL_TOP" "$ORIGINAL_BOTTOM"
+                else
+                    problems+="no frames drawn; "
+                fi
+                finished "$name"
+                grep -qa 'fault layer: crashing' "$WORK/$name.log" || problems+="nothing crashed; "
+                grep -qa '^faults handled: ' "$WORK/$name.log" || problems+="$(grep -am1 '^faults' "$WORK/$name.log" || echo 'no exceptions'); "
+                grep -q '^it crashed: SIGSEGV' "$WORK/cache/vkPost/crash/dxtest.log" 2>/dev/null || problems+="no crash log; "
+                [ -n "$problems" ] && { problems+="(call $call) "; break; }
+            done
+            finish
+        done
+    else
+        name="crashes-$bits"
+        problems="can't build the test layer"
+        finish
+    fi
+    CRASHES=""
+    export WINDOWS_FAULTS=0 WINEDEBUG=-all,warn+seh
 done
 
 echo "$PASSED passed, $FAILED failed"

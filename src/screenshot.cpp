@@ -17,6 +17,7 @@
 #include <thread>
 
 #include "avif_writer.hpp"
+#include "guarded.hpp"
 #include "logger.hpp"
 #include "pixels.hpp"
 #include "translations.hpp"
@@ -162,6 +163,73 @@ namespace vkPost
             bool                                 busy         = false;
             bool                                 avifToldOnce = false;
 
+            ScreenshotWriter::Result write(Job& job)
+            {
+                ScreenshotWriter::Result result;
+                std::vector<uint8_t>     rgb;
+                // the HDR file first, from the raw pixels: AVIF, or PNG without libavif
+                std::string hdrName, hdrError;
+                if (job.options.hdrFile)
+                {
+                    std::vector<uint16_t> hdr;
+                    float                 maxContentLight = 0.0f, maxFrameAverageLight = 0.0f;
+                    if (convertToHdr10Rgb16(
+                            job.pixels.data(), job.width, job.height, job.format, job.colorSpace, hdr, maxContentLight, maxFrameAverageLight))
+                    {
+                        const std::string base = job.path.substr(0, job.path.size() - 4) + "_hdr";
+                        std::string       why;
+                        const bool        avif = job.options.hdrAvif && avifAvailable(&why);
+                        if (job.options.hdrAvif && !avif && !avifToldOnce)
+                        {
+                            avifToldOnce = true;
+                            Logger::info("HDR screenshots as PNG: " + why);
+                        }
+                        const std::string hdrPath = base + (avif ? ".avif" : ".png");
+                        hdrError = avif ? writeHdr10Avif(hdrPath, hdr, job.width, job.height, maxContentLight, maxFrameAverageLight)
+                                        : writeHdr10Png(hdrPath, hdr, job.width, job.height, maxContentLight, maxFrameAverageLight);
+                        if (hdrError.empty())
+                            hdrName = std::filesystem::path(hdrPath).filename().string();
+                    }
+                }
+                if (!convertToRgb8(job.pixels.data(), job.width, job.height, job.format, job.colorSpace, rgb))
+                {
+                    result = {"screenshot failed: unsupported format " + std::to_string(job.format), true};
+                }
+                else
+                {
+                    job.pixels        = {}; // free the raw copy before encoding
+                    std::string error = writePng(job.path, rgb, job.width, job.height);
+                    if (error.empty())
+                    {
+                        // file name first, the directory can be long and is cut off on screen
+                        auto path      = std::filesystem::path(job.path);
+                        result.message = tr("screenshot saved: %1", {path.filename().string() + (hdrName.empty() ? "" : " + " + hdrName)}) + "\n"
+                                         + path.parent_path().string();
+                        if (!hdrError.empty())
+                        {
+                            result.message += "\nthe HDR file failed: " + hdrError;
+                            result.error = true;
+                        }
+                        if (job.options.clipboard)
+                        {
+                            std::string why;
+                            if (copyToClipboard(job.path, why))
+                                result.message += "\n" + tr("screenshot copied to the clipboard");
+                            else
+                            {
+                                result.message += "\nclipboard: " + why;
+                                result.error = true;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        result = {"screenshot failed: " + error, true};
+                    }
+                }
+                return result;
+            }
+
             void run()
             {
                 std::unique_lock<std::mutex> lock(mutex);
@@ -180,67 +248,13 @@ namespace vkPost
                     lock.unlock();
 
                     ScreenshotWriter::Result result;
-                    std::vector<uint8_t>     rgb;
-                    // the HDR file first, from the raw pixels: AVIF, or PNG without libavif
-                    std::string hdrName, hdrError;
-                    if (job.options.hdrFile)
-                    {
-                        std::vector<uint16_t> hdr;
-                        float                 maxContentLight = 0.0f, maxFrameAverageLight = 0.0f;
-                        if (convertToHdr10Rgb16(
-                                job.pixels.data(), job.width, job.height, job.format, job.colorSpace, hdr, maxContentLight, maxFrameAverageLight))
-                        {
-                            const std::string base = job.path.substr(0, job.path.size() - 4) + "_hdr";
-                            std::string       why;
-                            const bool        avif = job.options.hdrAvif && avifAvailable(&why);
-                            if (job.options.hdrAvif && !avif && !avifToldOnce)
-                            {
-                                avifToldOnce = true;
-                                Logger::info("HDR screenshots as PNG: " + why);
-                            }
-                            const std::string hdrPath = base + (avif ? ".avif" : ".png");
-                            hdrError = avif ? writeHdr10Avif(hdrPath, hdr, job.width, job.height, maxContentLight, maxFrameAverageLight)
-                                            : writeHdr10Png(hdrPath, hdr, job.width, job.height, maxContentLight, maxFrameAverageLight);
-                            if (hdrError.empty())
-                                hdrName = std::filesystem::path(hdrPath).filename().string();
-                        }
-                    }
-                    if (!convertToRgb8(job.pixels.data(), job.width, job.height, job.format, job.colorSpace, rgb))
-                    {
-                        result = {"screenshot failed: unsupported format " + std::to_string(job.format), true};
-                    }
-                    else
-                    {
-                        job.pixels        = {}; // free the raw copy before encoding
-                        std::string error = writePng(job.path, rgb, job.width, job.height);
-                        if (error.empty())
-                        {
-                            // file name first, the directory can be long and is cut off on screen
-                            auto path      = std::filesystem::path(job.path);
-                            result.message = tr("screenshot saved: %1", {path.filename().string() + (hdrName.empty() ? "" : " + " + hdrName)}) + "\n"
-                                             + path.parent_path().string();
-                            if (!hdrError.empty())
-                            {
-                                result.message += "\nthe HDR file failed: " + hdrError;
-                                result.error = true;
-                            }
-                            if (job.options.clipboard)
-                            {
-                                std::string why;
-                                if (copyToClipboard(job.path, why))
-                                    result.message += "\n" + tr("screenshot copied to the clipboard");
-                                else
-                                {
-                                    result.message += "\nclipboard: " + why;
-                                    result.error = true;
-                                }
-                            }
-                        }
-                        else
-                        {
-                            result = {"screenshot failed: " + error, true};
-                        }
-                    }
+                    // out of memory with a huge picture, for example: an exception that leaves a thread ends the game
+                    result = contained([&]() { return write(job); },
+                                       [](const std::string& what) {
+                                           if (crashHappened())
+                                               writeCrashLog("writing a screenshot", what);
+                                           return ScreenshotWriter::Result{"screenshot failed: " + what, true};
+                                       });
                     // logged by whoever takes the result
 
                     lock.lock();

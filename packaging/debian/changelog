@@ -1,3 +1,11 @@
+vkpost (1.3.1-1) unstable; urgency=high
+
+  * Fixes games crashing in GE-Proton's native Wayland mode. When something
+    fails or crashes inside vkPost, it turns itself off, writes a crash log
+    and the game goes on; see CHANGELOG.md.
+
+ -- Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com>  Tue, 29 Dec 2026 13:30:00 -0600
+
 vkpost (1.3.0-1) unstable; urgency=medium
 
   * HDR calibration patterns, the screen's color profile (ICC or .cube, per

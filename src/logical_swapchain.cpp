@@ -1,5 +1,7 @@
 #include "logical_swapchain.hpp"
 
+#include "crash_guard.hpp"
+
 namespace vkPost
 {
     void LogicalSwapchain::waitForSubmissions()
@@ -15,13 +17,17 @@ namespace vkPost
         // the extra frames' command buffers (created signaled: done unless submitted)
         for (const auto& slot : extraSlots)
         {
-            if (slot.fence != VK_NULL_HANDLE)
+            if (slot.fence != VK_NULL_HANDLE && slot.submitted)
                 pending.push_back(slot.fence);
         }
         if (!pending.empty())
         {
-            VkResult result = pLogicalDevice->vkd.WaitForFences(pLogicalDevice->device, pending.size(), pending.data(), VK_TRUE, UINT64_MAX);
-            ASSERT_VULKAN(result);
+            // a crash may have been in the submission: its fence is never signaled then
+            const uint64_t timeout = crashHappened() ? 1000000000ull : UINT64_MAX;
+            VkResult       result  = pLogicalDevice->vkd.WaitForFences(pLogicalDevice->device, pending.size(), pending.data(), VK_TRUE, timeout);
+            // also on the way to destroying everything: a lost device has nothing to wait for
+            if (result != VK_SUCCESS)
+                Logger::err("waiting for the last frames failed with VkResult " + std::to_string(result));
         }
     }
 
@@ -97,7 +103,8 @@ namespace vkPost
             {
                 if (slot.fence != VK_NULL_HANDLE)
                 {
-                    pLogicalDevice->vkd.WaitForFences(pLogicalDevice->device, 1, &slot.fence, VK_TRUE, 1000000000);
+                    if (slot.submitted)
+                        pLogicalDevice->vkd.WaitForFences(pLogicalDevice->device, 1, &slot.fence, VK_TRUE, 1000000000);
                     pLogicalDevice->vkd.DestroyFence(pLogicalDevice->device, slot.fence, nullptr);
                 }
                 if (slot.acquired != VK_NULL_HANDLE)

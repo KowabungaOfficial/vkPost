@@ -8,6 +8,8 @@
 #include <string>
 #include <memory>
 #include <functional>
+#include <deque>
+#include <vector>
 
 namespace vkPost
 {
@@ -36,6 +38,11 @@ namespace vkPost
         static void err(const std::string& message);
         static void log(LogLevel level, const std::string& message);
 
+        // The messages from info on are kept in memory for the crash log: the first ones and the latest ones
+        static std::string remembered();
+        // only for the crash log
+        static void remember(const std::string& message);
+
         static LogLevel logLevel()
         {
             return s_instance.m_minLevel;
@@ -46,7 +53,14 @@ namespace vkPost
 
         const LogLevel m_minLevel;
 
-        std::mutex m_mutex;
+        // recursive: a crash in the middle of a message leaves it locked for the thread that writes the crash log
+        std::recursive_mutex m_mutex;
+
+        std::vector<std::string> m_first;
+        std::deque<std::string>  m_latest;
+        size_t                   m_dropped = 0;
+
+        void keep(const std::string& line); // with m_mutex
 
         std::unique_ptr<std::ostream, std::function<void(std::ostream*)>> m_outStream;
 

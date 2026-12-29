@@ -4,6 +4,8 @@
 #include "app_info.hpp"
 #include "depth_tracker.hpp"
 #include "config.hpp"
+#include "crash_guard.hpp"
+#include "guarded.hpp"
 #include "disk_cache.hpp"
 #include "keyboard_input.hpp"
 #include "logger.hpp"
@@ -34,6 +36,9 @@
 #include <cstring>
 #include <cmath>
 #include <algorithm>
+#include <atomic>
+#include <csetjmp>
+#include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -49,6 +54,7 @@
 #include <fcntl.h>
 #include <linux/input.h>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -2771,9 +2777,143 @@ namespace
 
 } // namespace
 
+// what the compiler can't see through: it would leave out a write to nowhere
+int* volatile nowhere = reinterpret_cast<int*>(uintptr_t(8));
+
+int outerSignals = 0;
+sigjmp_buf outerPlace;
+void outerHandler(int, siginfo_t*, void*)
+{
+    outerSignals++;
+    siglongjmp(outerPlace, 1);
+}
+
+void testCrashGuard()
+{
+    Sandbox sandbox;
+    auto    failed = [](const std::string& what) { return what; };
+
+    // errors
+    CHECK(contained([]() -> std::string { return "fine"; }, failed) == "fine");
+    CHECK(contained([]() -> std::string { throw std::runtime_error("an error"); }, failed) == "an error");
+    CHECK(contained([]() -> std::string { throw 1; }, failed) == "an unknown error");
+    CHECK(!crashHappened());
+
+    // the crash log
+    Logger::remember("GPU: a test");
+    crashStep("setting up the effect smaa");
+    const std::string path = writeCrashLog("setting up the effects", "an error");
+    crashStep("");
+    std::ifstream     file(path);
+    const std::string log((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    CHECK(path.find((sandbox.dir / "cache/vkPost/crash/").string()) == 0);
+    CHECK(log.find("failed in setting up the effects:\nan error\nIt was setting up the effect smaa.\n") != std::string::npos);
+    CHECK(log.find("GPU: a test") != std::string::npos);
+
+    {
+        CrashSection section;
+        if (!section.armed())
+            return; // a build with the sanitizers, which have their own handlers
+    }
+
+    // crashes: one after the other, and in a section in a section
+    auto crash = []() -> std::string {
+        *nowhere = 1;
+        return "went on";
+    };
+    for (int i = 0; i < 3; i++)
+    {
+        const std::string what = contained(crash, failed);
+        CHECK(what.find("it crashed: SIGSEGV (memory at 0x8) in ") == 0);
+    }
+    CHECK(crashHappened());
+    CHECK(contained([]() -> std::string { std::abort(); }, failed).find("it crashed: SIGABRT") == 0);
+    CHECK(contained([&]() { return "inside: " + contained(crash, failed); }, failed).find("inside: it crashed: SIGSEGV") == 0);
+    CHECK(contained(
+              [&]() {
+                  contained(crash, failed);
+                  return crash();
+              },
+              failed)
+              .find("it crashed: SIGSEGV")
+          == 0);
+    // a crash while an error is handled doesn't come back to the same place
+    CHECK(contained([&]() { return contained(crash, [&](const std::string&) { return crash(); }); }, failed).find("it crashed") == 0);
+    CHECK(writeCrashLog("a test", "it crashed").find("/vkPost/crash/") != std::string::npos);
+
+    // the handler that was there before gets the crashes of other threads, and is back afterwards
+    struct sigaction outer = {}, now, original;
+    outer.sa_sigaction     = outerHandler;
+    outer.sa_flags         = SA_SIGINFO | SA_NODEFER;
+    sigaction(SIGSEGV, &outer, &original);
+    CHECK(contained(crash, failed).find("it crashed") == 0);
+    CHECK(outerSignals == 0);
+    contained(
+        [&]() {
+            std::thread([&]() {
+                if (!sigsetjmp(outerPlace, 1))
+                    *nowhere = 1;
+            }).join();
+            return std::string();
+        },
+        failed);
+    CHECK(outerSignals == 1);
+    sigaction(SIGSEGV, nullptr, &now);
+    CHECK(now.sa_sigaction == outerHandler);
+    if (!sigsetjmp(outerPlace, 1))
+        *nowhere = 1;
+    CHECK(outerSignals == 2);
+    // a page that is there but protected is that handler's to fix (Wine, garbage collectors), also in vkPost's section
+    static char* page = static_cast<char*>(mmap(nullptr, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    struct sigaction fixing = {};
+    fixing.sa_flags         = SA_SIGINFO;
+    fixing.sa_sigaction     = [](int, siginfo_t*, void*) { mprotect(page, 4096, PROT_READ | PROT_WRITE); };
+    sigaction(SIGSEGV, &fixing, nullptr);
+    CHECK(contained(
+              [&]() -> std::string {
+                  *static_cast<char* volatile>(page) = 1;
+                  return "went on";
+              },
+              failed)
+          == "went on");
+    munmap(page, 4096);
+    sigaction(SIGSEGV, &original, nullptr);
+
+    // without a handler a crash outside of a section ends the program as always
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        for (int number : {SIGSEGV, SIGABRT})
+            signal(number, SIG_DFL);
+        contained(
+            [&]() {
+                std::thread([&]() { *nowhere = 1; }).join();
+                return std::string();
+            },
+            failed);
+        _exit(0);
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV);
+
+    // many threads at once
+    std::atomic<int>         caughtCrashes{0};
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 16; i++)
+        threads.emplace_back([&]() {
+            for (int k = 0; k < 200; k++)
+                caughtCrashes += contained(crash, failed).find("it crashed") == 0;
+        });
+    for (auto& thread : threads)
+        thread.join();
+    CHECK(caughtCrashes == 16 * 200);
+}
+
 int main()
 {
     testConfigParsing();
+    testCrashGuard();
     testConfigOverridesAndSaving();
     testSettings();
     testEnvOverrides();

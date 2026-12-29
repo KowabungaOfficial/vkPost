@@ -129,6 +129,9 @@ jobs:
           RETROARCH_SLANG_SHADERS: /tmp/slang-shaders
         run: tests/run-gl-tests.sh build
 
+      - name: Errors and crashes in vkPost (the game goes on)
+        run: tests/run-crash-tests.sh build 4
+
       - name: Desktop effects (Hyprland, KDE Plasma and GNOME with stand-ins, picom on X11)
         run: tests/run-desktop-tests.sh build
 
@@ -147,6 +150,7 @@ jobs:
             /tmp/vkpost-runtime-*/
             /tmp/vkpost-gl-tests-*/
             /tmp/vkpost-browser-tests-*/
+            /tmp/vkpost-crash-tests-*/
           if-no-files-found: ignore
 
   test-arm64:
@@ -307,6 +311,8 @@ jobs:
             chmod +x /tmp/sanitizer-bin/$cube
           done
           PATH="/tmp/sanitizer-bin:$PATH" tests/run-runtime-tests.sh build
+          # vkPost's Vulkan calls fail one after the other: nothing freed twice or used after that
+          PATH="/tmp/sanitizer-bin:$PATH" FAULTS_ONLY=1 tests/run-crash-tests.sh build 20
 
       - name: OpenGL tests
         env:
@@ -391,6 +397,7 @@ jobs:
           path: |
             /tmp/vkpost-runtime-*/
             /tmp/vkpost-gl-tests-*/
+            /tmp/vkpost-crash-tests-*/
             crash-*
             timeout-*
             leak-*

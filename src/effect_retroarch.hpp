@@ -54,7 +54,7 @@ namespace vkPost
         void destroyLeftovers();
 
         Objects                               objects;
-        LogicalDevice*                        pLogicalDevice;
+        LogicalDevice*                        pLogicalDevice = nullptr;
         const Librashader*                    lib   = nullptr;
         libra_vk_filter_chain_t               chain = nullptr;
         VkFormat                              format;

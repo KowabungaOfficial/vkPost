@@ -36,7 +36,7 @@ namespace vkPost
         }
 
     private:
-        LogicalDevice*               pLogicalDevice;
+        LogicalDevice*               pLogicalDevice = nullptr;
         VkExtent2D                   imageExtent;
         std::vector<VkImage>         processedImages, originalImages, outputImages;
         std::vector<VkImageView>     processedViews, originalViews, outputViews;
