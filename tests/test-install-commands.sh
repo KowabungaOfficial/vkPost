@@ -112,13 +112,20 @@ if [ "$NAME" != gentoo ]; then
     as_player "bash /tmp/install-command"
 fi
 
-# the newest release that has the files (the same question the commands ask)
+# the newest release that has the files of this system (the same question the commands ask; while a release is being made
+# its files come one after the other)
+case "$NAME" in
+    arch) asset=Arch-64bit ;;
+    fedora | opensuse) asset=Fedora-openSUSE-64bit ;;
+    debian) asset=Debian-Ubuntu-64bit ;;
+    *) asset=SteamDeck-Linux ;;
+esac
 if [ -f /opt/answers/releases.json ]; then
     releases="$(cat /opt/answers/releases.json)"
 else
     releases="$(as_player "$(command -v curl >/dev/null && echo "curl -fsSL" || echo "wget -qO-") $API")"
 fi
-version="$(grep -o 'releases/download/v[0-9.]*/vkPost-[^"]*-SteamDeck-Linux' <<<"$releases" | head -n1 | sed 's|.*/v\([0-9.]*\)/.*|\1|')"
+version="$(grep -o "releases/download/v[0-9.]*/vkPost-[^\"]*-$asset" <<<"$releases" | head -n1 | sed 's|.*/v\([0-9.]*\)/.*|\1|')"
 
 problems=""
 has() { for file in "$@"; do [ -e "$file" ] || problems+=" no $file;"; done; }
