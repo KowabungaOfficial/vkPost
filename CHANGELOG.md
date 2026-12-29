@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0
 
 ### New
 - A settings app, `vkpost-settings` ("vkPost" in the desktop's menu, or `vkpost gui`): pick a game, choose its effects, save. It lists the games that were started with vkPost, sets the built-in effects with sliders, adds ReShade shaders and presets and RetroArch presets, and has the frame rate limit, performance mode, upscaling, frame generation, screen and key settings, for all games or for one. A running game changes when it is saved. GTK 4 and libadwaita, from Ubuntu 22.04's to the newest; in all packages but the Flatpak extension

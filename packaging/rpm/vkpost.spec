@@ -4,7 +4,7 @@
 # architectures of one package, like openSUSE's own -32bit packages.
 # packaging/build-rpm.sh builds both in a Fedora container and sets Version from meson.build.
 Name:           vkpost%{?name_suffix}
-Version:        1.3.1
+Version:        1.4.0
 Release:        1%{?dist}
 Summary:        Vulkan post processing layer for games, the continuation of vkBasalt%{?name_suffix: (32-bit)}
 License:        Zlib AND BSD-3-Clause AND (MIT OR Unlicense) AND LicenseRef-Fedora-Public-Domain AND MIT
@@ -83,6 +83,11 @@ install -Dpm644 -t %{buildroot}%{_datadir}/vkPost/presets presets/*.conf
 %config(noreplace) %{_sysconfdir}/vkPost.conf
 
 %changelog
+* Tue Dec 29 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 1.4.0-1
+- A settings app (vkpost-settings), effects that stay off the game's HUD, a performance mode, vkpost doctor, upscaling in
+  native Wayland windows, depth effects in more games, more in the Steam Deck plugin; the settings menu's keys and clicks
+  don't reach the game; fixes for ReShade shaders in Vulkan games; see CHANGELOG.md
+
 * Tue Dec 29 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 1.3.1-1
 - Fixes games crashing in GE-Proton's native Wayland mode. When something fails or crashes inside vkPost, it turns itself
   off, writes a crash log and the game goes on; see CHANGELOG.md
