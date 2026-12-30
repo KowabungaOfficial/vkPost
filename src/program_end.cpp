@@ -30,17 +30,6 @@ namespace vkPost
         std::atomic<pid_t> watched{0};
         std::atomic<int>   longestAtEnd{2000}; // milliseconds
 
-        // Wine ends the game's other threads before it calls exit(), maybe with work that vkPost's last frames wait for, and
-        // kills a program that takes longer than about half a second then
-        bool inWine()
-        {
-            char              path[4096];
-            const ssize_t     length = readlink("/proc/self/exe", path, sizeof(path));
-            const std::string exe(path, length > 0 ? size_t(length) : 0);
-            // wine, wine64, wine-preloader, wine64-preloader
-            return exe.compare(exe.rfind('/') + 1, 4, "wine") == 0;
-        }
-
         // When the library is unloaded, or for a program that never drew. The driver may be gone already, and a thread that is
         // in it may never come back: nothing is waited for
         __attribute__((destructor)) void atUnload()
@@ -66,6 +55,18 @@ namespace vkPost
             finishAtEnd(std::chrono::milliseconds(longestAtEnd));
     }
 
+    bool inWine()
+    {
+        static const bool found = [] {
+            char              path[4096];
+            const ssize_t     length = readlink("/proc/self/exe", path, sizeof(path));
+            const std::string exe(path, length > 0 ? size_t(length) : 0);
+            // wine, wine64, wine-preloader, wine64-preloader
+            return exe.compare(exe.rfind('/') + 1, 4, "wine") == 0;
+        }();
+        return found;
+    }
+
     void stayLoaded()
     {
         static const bool done = [] {
@@ -87,9 +88,10 @@ namespace vkPost
         if ((count & (count - 1)) && !(reason && count <= 100))
             return;
         stayLoaded();
-        // (at the end it can't be told anymore: /proc/self/exe is gone with the main thread, which Wine ends, too)
-        static const bool wine = inWine();
-        if (wine)
+        // Wine ends the game's other threads before it calls exit(), maybe with work that vkPost's last frames wait for, and
+        // kills a program that takes longer than about half a second then. (At the end it can't be told anymore:
+        // /proc/self/exe is gone with the main thread, which Wine ends, too)
+        if (inWine())
             longestAtEnd = 200;
         watched = getpid();
         // the C library's, not the one above; without a library, so that nothing but exit() calls it

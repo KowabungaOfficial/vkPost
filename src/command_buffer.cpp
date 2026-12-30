@@ -32,7 +32,8 @@ namespace vkPost
                              std::vector<VkCommandBuffer>                   commandBuffers,
                              VkQueryPool                                    timestamps,
                              uint32_t                                       firstImage,
-                             bool                                           giveDepth)
+                             bool                                           giveDepth,
+                             const std::shared_ptr<vkPost::Effect>&         first)
     {
         VkCommandBufferBeginInfo beginInfo = {};
 
@@ -53,6 +54,9 @@ namespace vkPost
 
             VkResult result = pLogicalDevice->vkd.BeginCommandBuffer(commandBuffers[i], &beginInfo);
             ASSERT_VULKAN(result);
+
+            if (first)
+                first->applyEffect(firstImage + i, commandBuffers[i]);
 
             const uint32_t firstTimestamp = (firstImage + i) * static_cast<uint32_t>(effects.size() + 1);
             if (timestamps != VK_NULL_HANDLE)

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### New
+- Supersampling ([#80](https://github.com/KowabungaOfficial/vkPost/issues/80), like NVIDIA's DSR and AMD's VSR): `supersampling = 2` makes a game render at 3840x2160 for a 1920x1080 screen, and the picture is scaled down to it, for smooth edges and fine detail in older games with bad anti-aliasing. 1.25 to 4 times the width and height, or a resolution
+  - Vulkan games made for Linux, on X11, XWayland and in native Wayland windows: vkPost scales the picture down itself, in linear light with a filter that leaves no halos (`supersamplingSharpness`), in SDR, HDR10 and scRGB. The effects run after it on the window's pixels, so they cost the same as before. It can be changed while the game runs
+  - Windows games (Direct3D, Vulkan and OpenGL) with Proton 10 or later and `vkpost %command%`: the larger resolution is in the game's own list of resolutions, and Proton scales it to the screen. On X11, XWayland and in Proton's native Wayland mode, 64 and 32-bit
+  - In the settings menu, the settings app and `vkpost set`
+
+### Tests
+- Supersampling: the option and the list of resolutions in the unit tests, the filter in the effect tests, its swapchains in the stress tests, switched while a program runs and in resized Wayland windows, with Auto HDR and the depth buffer, and Direct3D 9, 11 and 12 programs in GE-Proton
+
 ## 1.4.0
 
 ### New

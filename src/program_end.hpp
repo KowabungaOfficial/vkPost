@@ -22,6 +22,9 @@ namespace vkPost
     // What the driver registers in the middle of a call is newer than what watchForEnd() did, and comes before it
     void programEnds();
 
+    // whether this is a Windows program in Wine or Proton (not to be asked for the first time while the program ends)
+    bool inWine();
+
     // vkPost's library isn't unloaded before the program ends
     void stayLoaded();
 

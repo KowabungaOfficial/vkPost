@@ -18,6 +18,7 @@
 #include "effect_lut.hpp"
 #include "effect_rcas.hpp"
 #include "effect_smaa.hpp"
+#include "effect_upscale.hpp"
 #include "effect_vignette.hpp"
 #include "effect_reshade.hpp"
 #include "reshade_common.hpp"
@@ -1250,6 +1251,86 @@ int main(int argc, char** argv)
             const float off    = apart(result.back(), moving.back(), hudFrom + 1, hudFrom + 1, hudTo - 1, hudTo - 1);
             check(off <= 2.5f * sdr.step, std::string("hud SDR with ") + name + ": the HUD stays", "up to " + std::to_string(off) + " from the game's picture");
         }
+    }
+
+    // ---- supersampling: the picture scaled down, in linear light, with nothing brighter or darker than it was
+    if (selected("supersampling"))
+    {
+        // the output is in the first small x small pixels
+        auto scaled = [](uint32_t small, VkColorSpaceKHR hdr = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) -> Gpu::Factory {
+            return [small, hdr](LogicalDevice* d, VkFormat f, VkExtent2D e, std::vector<VkImage> i, std::vector<VkImage> o, Config* c) {
+                VkSwapchainCreateInfoKHR info = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+                info.imageArrayLayers         = 1;
+                info.imageSharingMode         = VK_SHARING_MODE_EXCLUSIVE;
+                return std::unique_ptr<Effect>(new SupersampleEffect(
+                    d, f, e, {small, small}, i, o, info, c, isFloatFormat(f) ? 1 : hdr == VK_COLOR_SPACE_HDR10_ST2084_EXT ? 2 : 0));
+            };
+        };
+        // the largest and smallest red of the output's pixels from (from, from) to (to, to)
+        auto range = [](const Image& image, uint32_t from, uint32_t to) {
+            float low = 1e9f, high = -1e9f;
+            for (uint32_t y = from; y < to; y++)
+                for (uint32_t x = from; x < to; x++)
+                {
+                    low  = std::min(low, image[y * size + x].r);
+                    high = std::max(high, image[y * size + x].r);
+                }
+            return std::pair<float, float>(low, high);
+        };
+        auto picture = [](auto&& at) {
+            Image image(size * size);
+            for (uint32_t y = 0; y < size; y++)
+                for (uint32_t x = 0; x < size; x++)
+                {
+                    const float v       = at(x, y);
+                    image[y * size + x] = {v, v, v};
+                }
+            return image;
+        };
+        for (const char* sharpness : {"0", "0.7", "1"})
+        {
+            auto config = configWith(std::string("supersamplingSharpness=") + sharpness);
+            for (uint32_t small : {51u, 32u, 16u})
+            {
+                const std::string name = "supersampling " + std::to_string(size) + " to " + std::to_string(small) + ", sharpness " + sharpness;
+                // one color stays, in every format (scRGB: a highlight of 12 times SDR white, and a color outside of BT.709)
+                struct
+                {
+                    const Format&   format;
+                    VkColorSpaceKHR space;
+                    Color           color;
+                } flats[] = {{sdr, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, {0.8f, 0.4f, 0.02f}},
+                             {hdr10, VK_COLOR_SPACE_HDR10_ST2084_EXT, {0.75f, 0.5f, 0.1f}},
+                             {scrgb, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT, {30.0f, 1.0f, -0.2f}}};
+                for (const auto& flat : flats)
+                {
+                    const Image output = gpu.run(scaled(small, flat.space), flat.format, Image(size * size, flat.color), config.get());
+                    float       off    = 0.0f;
+                    for (uint32_t y = 0; y < small; y++)
+                        for (uint32_t x = 0; x < small; x++)
+                        {
+                            const Color& c = output[y * size + x];
+                            off            = std::max({off, std::abs(c.r / flat.color.r - 1.0f), std::abs(c.g / flat.color.g - 1.0f), std::abs(c.b - flat.color.b)});
+                        }
+                    check(off < 0.03f, name + " keeps one color in " + flat.format.name, "off by up to " + std::to_string(off));
+                }
+                // an edge gets no halo, and stays an edge
+                const Image edge     = gpu.run(scaled(small), sdr, picture([](uint32_t x, uint32_t) { return x < size / 2 ? 0.2f : 0.7f; }), config.get());
+                const auto  [low, high] = range(edge, 0, small);
+                check(low > 0.19f && high < 0.71f && edge[small / 2 * size].r < 0.21f && edge[small / 2 * size + small - 1].r > 0.69f,
+                      name + " leaves no halo at an edge", std::to_string(low) + " to " + std::to_string(high));
+            }
+            // black and white pixels in turns: half of the light, which is 0.735 of SDR's signal and not 0.5
+            const Image board    = gpu.run(scaled(32), sdr, picture([](uint32_t x, uint32_t y) { return (x + y) % 2 ? 1.0f : 0.0f; }), config.get());
+            const auto  [low, high] = range(board, 2, 30);
+            check(low > 0.725f && high < 0.745f, std::string("supersampling averages light, sharpness ") + sharpness,
+                  std::to_string(low) + " to " + std::to_string(high) + " instead of 0.735");
+        }
+        // thin lines that are between two of the window's pixels everywhere: all of them are there, as strong as each other
+        auto        config = configWith("");
+        const Image lines  = gpu.run(scaled(16), sdr, picture([](uint32_t x, uint32_t) { return x % 4 == 1 ? 1.0f : 0.0f; }), config.get());
+        const auto  [low, high] = range(lines, 2, 14);
+        check(low > 0.4f && high - low < 0.02f, "supersampling keeps lines thinner than a pixel", std::to_string(low) + " to " + std::to_string(high));
     }
 
     // ---- cmaa2 keeps fine detail (1 pixel wide lines, like text) as it is, unlike a blur

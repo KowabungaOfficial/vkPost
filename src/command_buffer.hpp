@@ -27,7 +27,8 @@ namespace vkPost
                              std::vector<VkCommandBuffer>                   commandBuffers,
                              VkQueryPool                                    timestamps = VK_NULL_HANDLE,
                              uint32_t                                       firstImage = 0,
-                             bool                                           giveDepth  = true);
+                             bool                                           giveDepth  = true,
+                             const std::shared_ptr<vkPost::Effect>&         first      = nullptr); // before the timed ones
 
     // depthCapture: makes the game's depth buffer readable for the effects (forEffects), from the layout the game left it
     // in, or gives it back in that layout after them

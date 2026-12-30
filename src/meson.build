@@ -68,6 +68,7 @@ vkPost_src = [
     'screenshot.cpp',
     'avif_writer.cpp',
     'settings.cpp',
+    'supersampling.cpp',
     'translations.cpp',
     'shader.cpp',
     'stb_image.c',
@@ -177,6 +178,7 @@ if get_option('opengl')
         'screenshot.cpp',
         'avif_writer.cpp',
         'settings.cpp',
+        'supersampling.cpp',
         'translations.cpp',
         'stb_image.c',
         'stb_image_resize.c',
@@ -197,6 +199,7 @@ if get_option('opengl')
         'gl/gl_reshade.cpp',
         'gl/gl_retroarch.cpp',
         'gl/gl_runtime.cpp',
+        'gl/supersampled_modes.cpp',
         'gl/gl_state.cpp',
         'program_end.cpp',
     ]

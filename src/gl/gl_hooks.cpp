@@ -2,7 +2,8 @@
 // glXSwapBuffers and eglSwapBuffers apply the effects before the real swap. Applications that load OpenGL themselves
 // (SDL, Wine, ...) get these functions from glXGetProcAddress, eglGetProcAddress or dlsym, which are hooked too.
 // wl_display_disconnect is one of them because vkPost listens to the keyboard on the application's connection, and exit
-// because the driver takes itself apart in it.
+// because the driver takes itself apart in it. qsort is where Wine sorts the list of screen resolutions that a Windows game
+// can choose from: supersampling adds one there.
 
 #include <atomic>
 #include <initializer_list>
@@ -18,6 +19,7 @@
 #include "gl_runtime.hpp"
 #include "logger.hpp"
 #include "program_end.hpp"
+#include "supersampled_modes.hpp"
 
 #define VKPOST_EXPORT extern "C" __attribute__((visibility("default")))
 // dlsym can be called before vkPost's library is initialized, e.g. by AddressSanitizer or ThreadSanitizer while they start
@@ -487,6 +489,29 @@ VKPOST_EXPORT void exit(int code) noexcept
     if (auto real = as<void (*)(int)>(realDlsym(RTLD_NEXT, "exit")))
         real(code);
     _exit(code);
+}
+
+// For every program and all of its libraries, so with nothing in the way: only a call with elements of the size of a screen
+// mode is looked at, and only one from Wine
+VKPOST_EXPORT VKPOST_NO_SANITIZE void qsort(void* base, size_t count, size_t size, int (*compare)(const void*, const void*))
+{
+    using QsortFn       = void (*)(void*, size_t, size_t, int (*)(const void*, const void*));
+    static QsortFn real = nullptr;
+    QsortFn        sort = __atomic_load_n(&real, __ATOMIC_RELAXED);
+    if (!sort)
+    {
+        sort = as<QsortFn>(realDlsym(RTLD_NEXT, "qsort"));
+        __atomic_store_n(&real, sort, __ATOMIC_RELAXED);
+    }
+    if (size == vkPost::gl::screenModeSize)
+        vkPost::gl::addSupersampledMode(base, count, size, __builtin_return_address(0));
+    sort(base, count, size, compare);
+}
+
+// how the Vulkan layer knows that this library is here
+VKPOST_EXPORT int vkPostAddsModes()
+{
+    return 1;
 }
 
 VKPOST_EXPORT EGLDisplay eglGetDisplay(void* native)

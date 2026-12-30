@@ -20,6 +20,7 @@
 #include "run_record.hpp"
 #include "runtime_control.hpp"
 #include "settings.hpp"
+#include "supersampling.hpp"
 #include "effect_params.hpp"
 #include "frame_limiter.hpp"
 #include "gamepad_input.hpp"
@@ -2811,6 +2812,99 @@ namespace
         CHECK(resolveReshadeEffect(&config, temporalUpscaleEffectName(640, 360, 0)).embedded != nullptr);
     }
 
+    void testSupersampling()
+    {
+        const auto size = [](const char* text, uint32_t w, uint32_t h) {
+            parseSupersampling(text).scale(w, h);
+            return std::to_string(w) + "x" + std::to_string(h);
+        };
+        for (const char* off : {"off", "", "0", "1", "1.0", "false", "No", " off "})
+        {
+            std::string error;
+            CHECK(!parseSupersampling(off, &error).on() && error.empty());
+            CHECK(size(off, 1920, 1080) == "1920x1080");
+            CHECK(supersamplingChoice(off) == "off");
+        }
+        for (const char* wrong : {"abc", "nan", "inf", "-2", "0.5", "2,5", "3840x", "x2160", "3840x2160x", "3840x2160 60", "2.0.0", "0x10", "1e999", "4k", "0x0", "100"})
+        {
+            std::string error;
+            CHECK(!parseSupersampling(wrong, &error).on() && !error.empty());
+            CHECK(size(wrong, 1920, 1080) == "1920x1080");
+        }
+        CHECK(size("2", 1920, 1080) == "3840x2160" && size("on", 1920, 1080) == "3840x2160" && size("2x", 1920, 1080) == "3840x2160");
+        CHECK(size("1.5", 1920, 1080) == "2880x1620" && size("1.25", 1366, 768) == "1708x960" && size(" 4.0 ", 1280, 800) == "5120x3200");
+        CHECK(size("8", 1920, 1080) == "7680x4320"); // 4 at most
+        CHECK(size("4", 5120, 1440) == "16384x4608"); // as large as graphics cards can, in the window's shape
+        CHECK(size("4", 0, 0) == "0x0");
+        // a resolution: never less than the window's
+        CHECK(size("3840x2160", 1920, 1080) == "3840x2160" && size("3840X2160", 1920, 1200) == "3840x2160");
+        CHECK(size("1280x720", 1920, 1080) == "1920x1080" && size("2560x1000", 1920, 1080) == "2560x1080" && size("99999x99999", 800, 600) == "16384x16384");
+        CHECK(supersamplingChoice("2") == "2" && supersamplingChoice("2.0") == "2" && supersamplingChoice("1.3") == "1.25" && supersamplingChoice("8") == "4");
+        CHECK(supersamplingChoice("3840x2160") == "2" && supersamplingChoice("nonsense") == "off");
+
+        // the list of resolutions as Proton makes it: DEVMODEWs in three depths
+        auto modes = [](std::vector<std::pair<uint32_t, uint32_t>> sizes) {
+            std::vector<unsigned char> list;
+            for (uint32_t depth : {8u, 16u, 32u})
+                for (auto [w, h] : sizes)
+                {
+                    std::vector<unsigned char> mode(220, 0);
+                    const uint16_t             bytes = 220;
+                    std::memcpy(&mode[68], &bytes, 2);
+                    std::memcpy(&mode[168], &depth, 4);
+                    std::memcpy(&mode[172], &w, 4);
+                    std::memcpy(&mode[176], &h, 4);
+                    list.insert(list.end(), mode.begin(), mode.end());
+                }
+            return list;
+        };
+        auto sizes = [](const std::vector<unsigned char>& list, uint32_t depth) {
+            std::string result;
+            for (size_t i = 0; i < list.size(); i += 220)
+            {
+                uint32_t d, w, h;
+                std::memcpy(&d, &list[i + 168], 4);
+                std::memcpy(&w, &list[i + 172], 4);
+                std::memcpy(&h, &list[i + 176], 4);
+                if (d == depth)
+                    result += std::to_string(w) + "x" + std::to_string(h) + " ";
+            }
+            return result;
+        };
+        const std::vector<std::pair<uint32_t, uint32_t>> proton = {{800, 600}, {1024, 768}, {1280, 720}, {1440, 960}, {1920, 800}, {1280, 1024}, {960, 540}, {1920, 1080}};
+        uint32_t                                         w = 0, h = 0;
+        auto                                             list = modes(proton);
+        CHECK(addSupersampledMode(list.data(), list.size() / 220, 220, parseSupersampling("2"), w, h) && w == 3840 && h == 2160);
+        for (uint32_t depth : {8u, 16u, 32u})
+            CHECK(sizes(list, depth) == "800x600 1024x768 1280x720 1440x960 3840x2160 1280x1024 960x540 1920x1080 ");
+        // a small screen: the only size to do without has the screen's shape
+        list = modes({{1280, 720}, {800, 600}, {640, 480}, {960, 540}});
+        CHECK(addSupersampledMode(list.data(), list.size() / 220, 220, parseSupersampling("2"), w, h) && sizes(list, 32) == "1280x720 800x600 640x480 2560x1440 ");
+        // odd sizes are made even, a resolution is taken as it is
+        list = modes({{800, 600}, {960, 540}, {1366, 768}});
+        CHECK(addSupersampledMode(list.data(), list.size() / 220, 220, parseSupersampling("1.25"), w, h) && w == 1708 && h == 960);
+        list = modes(proton);
+        CHECK(addSupersampledMode(list.data(), list.size() / 220, 220, parseSupersampling("3840x1600"), w, h) && w == 3840 && h == 1600);
+        // a screen that stands upright, and one of the odd shape itself, whose own sizes stay
+        list = modes({{600, 800}, {800, 1920}, {1080, 1920}});
+        CHECK(addSupersampledMode(list.data(), list.size() / 220, 220, parseSupersampling("2"), w, h) && sizes(list, 32) == "600x800 2160x3840 1080x1920 ");
+        list = modes({{960, 640}, {1440, 960}, {1920, 800}, {1920, 1280}, {2160, 1440}});
+        CHECK(addSupersampledMode(list.data(), list.size() / 220, 220, parseSupersampling("1.5"), w, h) && sizes(list, 32) == "960x640 1440x960 3240x2160 1920x1280 2160x1440 ");
+        // nothing to change, or no such list: it stays exactly as it is
+        list             = modes(proton);
+        const auto before = list;
+        CHECK(!addSupersampledMode(list.data(), list.size() / 220, 220, parseSupersampling("off"), w, h) && list == before);
+        CHECK(!addSupersampledMode(list.data(), list.size() / 220, 220, parseSupersampling("1280x720"), w, h) && list == before);
+        CHECK(!addSupersampledMode(list.data(), list.size() / 224, 224, parseSupersampling("2"), w, h) && list == before);
+        CHECK(!addSupersampledMode(list.data(), 1, 220, parseSupersampling("2"), w, h) && list == before);
+        CHECK(!addSupersampledMode(nullptr, 5, 220, parseSupersampling("2"), w, h));
+        list[220 * 3 + 68] = 8; // another structure of 220 bytes
+        const auto other   = list;
+        CHECK(!addSupersampledMode(list.data(), list.size() / 220, 220, parseSupersampling("2"), w, h) && list == other);
+        list = modes({{800, 600}, {1920, 1080}});
+        CHECK(!addSupersampledMode(list.data(), list.size() / 220, 220, parseSupersampling("2"), w, h) && sizes(list, 32) == "800x600 1920x1080 ");
+    }
+
     void testHdrCalibration()
     {
         auto pq = [](float nits) {
@@ -3457,6 +3551,7 @@ int main(int argc, char** argv)
         return 0;
     }
     testConfigParsing();
+    testSupersampling();
     testCrashGuard();
     testConfigOverridesAndSaving();
     testSettings();

@@ -139,6 +139,10 @@ for mode in fsr nis temporal sharp integer bilinear; do
     fi
 done
 
+# supersampling: vkcube takes the larger size, its depth buffer has it too (vkcube's window is 500x500)
+VKPOST_LOG_LEVEL=info run_cube supersampling "effects=cas;supersampling=2" "supersampling: the game renders at 1000x1000, scaled down to 500x500"
+VKPOST_LOG_LEVEL=info run_cube supersampling-depth "effects=smaa;smaaEdgeDetection=depth;depthCapture=on;supersampling=1.5" "depth buffer: 750x750 D16_UNORM"
+
 echo "== screen profiles"
 # shot_corner <folder>: the gray of the top left corner of the latest screenshot (vkcube's background, 51 without one)
 shot_corner() {
@@ -829,6 +833,12 @@ FX
         live_step "frameGeneration=off" "frame generation off"
         live_step "renderScale=0.75" "upscale: the game renders at 150x120, upscaled to 200x160"
         live_step "upscale=off" "upscale off"
+        live_step "supersampling=2" "supersampling: the game renders at 400x320, scaled down to 200x160"
+        live_step "supersampling=1.5" "supersampling: the game renders at 300x240, scaled down to 200x160"
+        live_step "supersamplingSharpness=1" "settings applied"
+        live_step "supersampling=off upscale=fsr renderScale=0.5" "upscale: the game renders at 100x80, upscaled to 200x160"
+        live_step "supersampling=2" "supersampling: the game renders at 400x320, scaled down to 200x160"
+        live_step "supersampling=off upscale=off" "supersampling off"
         kill "$CUBE_PID" 2>/dev/null
         wait "$CUBE_PID" 2>/dev/null
         unset XDG_CACHE_HOME
@@ -1364,7 +1374,7 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
         expect_upscale() {
             local line=""
             for _ in $(seq 80); do
-                line="$(grep -E 'upscale: the game renders|upscale off' "$upscale_log" | tail -n 1)"
+                line="$(grep -E '(upscale|supersampling): the game renders|(upscale|supersampling) off' "$upscale_log" | tail -n 1)"
                 [[ "$line" == *"$1" ]] && break
                 sleep 0.1
             done
@@ -1395,6 +1405,14 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
         expect_upscale "upscale off" "turned off"
         upscale_config $'upscale = nis\nrenderScale = 0.6'
         expect_upscale "the game renders at 384x288, upscaled to 640x480" "turned on again"
+        upscale_config 'supersampling = 2'
+        expect_upscale "the game renders at 1280x960, scaled down to 640x480" "supersampling"
+        SWAYSOCK="$SWAY_IPC" swaymsg -q 'output HEADLESS-1 mode --custom 800x600@75Hz'
+        expect_upscale "the game renders at 1600x1200, scaled down to 800x600" "supersampling after a resize"
+        SWAYSOCK="$SWAY_IPC" swaymsg -q 'output HEADLESS-1 mode --custom 640x480@75Hz'
+        expect_upscale "the game renders at 1280x960, scaled down to 640x480" "supersampling after the resize back"
+        upscale_config 'supersampling = off'
+        expect_upscale "supersampling off" "supersampling turned off"
         kill "$CUBE_PID" 2>/dev/null
         wait "$CUBE_PID" 2>/dev/null
         if [ -n "$problems" ]; then
@@ -1509,6 +1527,7 @@ PYEOF
         hdr_cube autohdr-paper-white "effects=autohdr;autoHdrPaperWhite=100" 2 4 300 1000
         # upscaled after Auto HDR's pass, in the HDR10 format
         hdr_cube autohdr-upscale "effects=cas:autohdr;upscale=fsr;renderScale=0.5" 5 7 400 1000
+        hdr_cube autohdr-supersampling "effects=cas:autohdr;supersampling=1.5" 5 7 400 1000
         hdr_cube autohdr-effects-off "effects=autohdr;enableOnLaunch=off" 5 7 100 200
         hdr_cube autohdr-split "effects=taa:autohdr;splitView=on;screenshotAtFrame=20;screenshotOriginal=on;screenshotDir=$WORK/hdr-shots" 5 7 100 1000
         ls "$WORK"/hdr-shots/*_original.png >/dev/null 2>&1 || { echo "FAIL  autohdr-screenshots: no screenshot"; FAILED=$((FAILED + 1)); FAILED_NAMES+=("autohdr-screenshots"); }

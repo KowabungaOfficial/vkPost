@@ -61,6 +61,7 @@
 #include "effect_grain.hpp"
 #include "effect_rcas.hpp"
 #include "effect_upscale.hpp"
+#include "supersampling.hpp"
 #include "presentation.hpp"
 #include "program_end.hpp"
 #include "run_record.hpp"
@@ -576,7 +577,8 @@ namespace vkPost
                             pLogicalSwapchain->commandBuffersEffect,
                             pLogicalSwapchain->timestampPool,
                             0,
-                            false);
+                            false,
+                            pLogicalSwapchain->downscale);
         Logger::debug("wrote effect command buffers");
     }
 
@@ -593,7 +595,8 @@ namespace vkPost
                             {pLogicalSwapchain->commandBuffersEffect[index]},
                             pLogicalSwapchain->timestampPool,
                             index,
-                            false);
+                            false,
+                            pLogicalSwapchain->downscale);
     }
 
     // The GPU time of each effect from the last submission of image index (whose fence was waited for), for the on-screen
@@ -707,14 +710,77 @@ namespace vkPost
         return pass;
     }
 
-    // upscale from the config (Off if unknown, its error recorded)
-    UpscaleMode configuredUpscale(std::vector<std::string>* errors = nullptr)
+    // upscale and supersampling from the config (Off if unknown, its error recorded): a game renders smaller or larger than its
+    // window, supersampling goes first. windowsGame: it chooses the resolution it renders at itself, nothing to tell it here
+    // for supersampling, see tellSupersampling
+    UpscaleMode configuredUpscale(bool windowsGame, std::vector<std::string>* errors = nullptr)
     {
-        std::string       error;
-        const UpscaleMode mode = parseUpscaleMode(pConfig->getOption<std::string>("upscale", "off"), &error);
-        if (!error.empty() && errors)
-            errors->push_back(error);
+        std::string         upscaleError, supersamplingError;
+        static bool         told          = false;
+        UpscaleMode         mode          = parseUpscaleMode(pConfig->getOption<std::string>("upscale", "off"), &upscaleError);
+        const Supersampling supersampling = parseSupersampling(pConfig->getOption<std::string>("supersampling", "off"), &supersamplingError);
+        if (supersampling.on() && !windowsGame)
+        {
+            if (mode != UpscaleMode::Off && !told)
+                Logger::info("supersampling is on, so upscale isn't used");
+            told = mode != UpscaleMode::Off;
+            mode = UpscaleMode::Supersample;
+        }
+        for (const std::string& error : {upscaleError, supersamplingError})
+            if (!error.empty() && errors)
+                errors->push_back(error);
         return mode;
+    }
+
+    bool isD3d(const LogicalDevice* pLogicalDevice)
+    {
+        return pLogicalDevice->instance != VK_NULL_HANDLE && d3dInstances.count(GetKey(pLogicalDevice->instance));
+    }
+
+    // a game in Wine or Proton (Wine tells it the size of its window itself), or one that draws with DXVK
+    bool isWindowsGame(const LogicalDevice* pLogicalDevice)
+    {
+        return inWine() || isD3d(pLogicalDevice);
+    }
+
+    // supersampling in a Windows game: how it's done there, said once, and on the screen when it was
+    // turned on while the game runs
+    void tellSupersampling(const LogicalSwapchain* pLogicalSwapchain)
+    {
+        static std::string  told  = "off"; // the setting it was said for
+        static bool         first = true;
+        const std::string   value         = pConfig->getOption<std::string>("supersampling", "off");
+        const Supersampling supersampling = parseSupersampling(value);
+        const bool          starting      = first;
+        first                             = false;
+        if (!isWindowsGame(pLogicalSwapchain->pLogicalDevice) || told == value)
+            return;
+        told = value;
+        if (!supersampling.on())
+            return;
+        VkExtent2D size = pLogicalSwapchain->outputExtent;
+        supersampling.scale(size.width, size.height);
+        const std::string resolution = std::to_string(size.width) + "x" + std::to_string(size.height);
+        // the library of the vkpost command puts the resolution into the game's list, and says so
+        if (!dlsym(RTLD_DEFAULT, "vkPostAddsModes"))
+            Logger::warn("supersampling: a Windows game renders at the resolution set in it. Start it with vkpost %command% (and Proton 10 or "
+                         "later), then " + resolution + " is in its list of resolutions");
+        if (!starting)
+            control.notify("supersampling: start the game again, then choose " + resolution + " in its settings");
+    }
+
+    // the first pass with supersampling, into the images of the window's size that the effects read
+    std::shared_ptr<Effect> createDownscale(LogicalSwapchain* pLogicalSwapchain)
+    {
+        return std::make_shared<SupersampleEffect>(pLogicalSwapchain->pLogicalDevice,
+                                                   convertToUNORM(pLogicalSwapchain->format),
+                                                   pLogicalSwapchain->gameExtent,
+                                                   pLogicalSwapchain->imageExtent,
+                                                   pLogicalSwapchain->gameImages,
+                                                   pLogicalSwapchain->fakeImages,
+                                                   pLogicalSwapchain->swapchainCreateInfo,
+                                                   pConfig.get(),
+                                                   colorEncodingOf(pLogicalSwapchain));
     }
 
     // the last pass of an upscaled swapchain: source (the game's size, the window's format) into the swapchain images;
@@ -726,7 +792,7 @@ namespace vkPost
                                           bool                    toSwapchain = false)
     {
         // turned off: bilinear until the game makes its swapchain again
-        if (mode == UpscaleMode::Off)
+        if (mode == UpscaleMode::Off || mode == UpscaleMode::Supersample)
             mode = UpscaleMode::Bilinear;
         return std::make_shared<UpscaleEffect>(pLogicalSwapchain->pLogicalDevice,
                                                mode,
@@ -841,26 +907,22 @@ namespace vkPost
         }
         // autohdr turned on (for a window that can show HDR) or off since the swapchain was made: the game is asked to make
         // it again (and asked again now and then, until it does)
-        // the same for upscaling: the game must take the new size of the window that vkPost tells it
-        const UpscaleMode upscaleMode = configuredUpscale(&pLogicalSwapchain->effectErrors);
+        // the same for upscaling and supersampling: the game must take the new size of the window that vkPost tells it
+        const UpscaleMode upscaleMode = configuredUpscale(isWindowsGame(pLogicalDevice), &pLogicalSwapchain->effectErrors);
+        const bool        scaled      = pLogicalSwapchain->upscaled || pLogicalSwapchain->supersampled;
         bool              newUpscale  = false;
-        if (upscaleMode != UpscaleMode::Off && !pLogicalSwapchain->upscaled)
+        tellSupersampling(pLogicalSwapchain);
+        if (upscaleMode != UpscaleMode::Off && !scaled && !pLogicalSwapchain->upscaleError.empty())
         {
-            // (a size of the window's: nothing to upscale, nothing to ask for)
-            const VkExtent2D size = upscaleRenderSize(pConfig.get(), upscaleMode, pLogicalSwapchain->outputExtent);
-            if (!pLogicalSwapchain->upscaleError.empty())
-                pLogicalSwapchain->effectErrors.push_back(pLogicalSwapchain->upscaleError);
-            else if (size.width != pLogicalSwapchain->outputExtent.width || size.height != pLogicalSwapchain->outputExtent.height)
-                newUpscale = true;
+            pLogicalSwapchain->effectErrors.push_back(pLogicalSwapchain->upscaleError);
         }
-        else if (upscaleMode == UpscaleMode::Off && pLogicalSwapchain->upscaled)
+        else if (upscaleMode != UpscaleMode::Off || scaled)
         {
-            newUpscale = true;
-        }
-        else if (pLogicalSwapchain->upscaled)
-        {
-            const VkExtent2D size = upscaleRenderSize(pConfig.get(), upscaleMode, pLogicalSwapchain->outputExtent);
-            newUpscale = size.width != pLogicalSwapchain->imageExtent.width || size.height != pLogicalSwapchain->imageExtent.height;
+            // (the size it has already: nothing to scale, nothing to ask for)
+            const VkExtent2D size = upscaleMode == UpscaleMode::Off
+                                        ? pLogicalSwapchain->outputExtent
+                                        : upscaleRenderSize(pConfig.get(), upscaleMode, pLogicalSwapchain->outputExtent);
+            newUpscale = !sameExtent(size, pLogicalSwapchain->gameExtent);
         }
         // and for the frames presented in between (the image count and present mode change)
         const PresentationMode configured      = configuredPresentation(pConfig.get(), &pLogicalSwapchain->effectErrors);
@@ -875,7 +937,10 @@ namespace vkPost
                                                      ? pLogicalSwapchain->presentation.name() + " off"
                                                      : configured.name() + " (" + configured.rate() + "): a new swapchain for it";
         else if (newUpscale)
-            pLogicalSwapchain->recreateMessage = upscaleMode == UpscaleMode::Off ? "upscale off" : "upscale: a new swapchain for the new size";
+            pLogicalSwapchain->recreateMessage = upscaleMode == UpscaleMode::Supersample ? "supersampling: a new swapchain for the new size"
+                                                 : upscaleMode != UpscaleMode::Off       ? "upscale: a new swapchain for the new size"
+                                                 : pLogicalSwapchain->supersampled       ? "supersampling off"
+                                                                                         : "upscale off";
         if (newSwapchain != pLogicalSwapchain->recreateRequested)
         {
             pLogicalSwapchain->recreateRequested = newSwapchain;
@@ -890,6 +955,9 @@ namespace vkPost
                                       : upscaleMode == UpscaleMode::Off ? wayland.window
                                                                         : upscaleRenderSize(pConfig.get(), upscaleMode, wayland.window);
         }
+
+        if (pLogicalSwapchain->supersampled)
+            pLogicalSwapchain->downscale = createDownscale(pLogicalSwapchain);
 
         // images between effects; without mutable format support (or with Auto HDR's pass after them) the last effect can't
         // write the swapchain image directly and renders into one more set of images that is then copied (or converted)
@@ -1822,8 +1890,11 @@ namespace vkPost
         // Upscaling: the game took the smaller size that vkPost told it (vkPost_GetPhysicalDeviceSurfaceCapabilitiesKHR),
         // the swapchain gets the window's size and the last pass upscales into it
         bool              upscaled = false;
+        bool              supersampled = false; // the same with a larger size, and the first pass scales it down
         std::string       upscaleError;
-        const UpscaleMode upscaleMode = configuredUpscale();
+        const UpscaleMode upscaleMode = configuredUpscale(isWindowsGame(pLogicalDevice));
+        const bool        larger      = upscaleMode == UpscaleMode::Supersample;
+        const std::string option      = larger ? "supersampling" : "upscale";
         VkExtent2D        window      = capabilities.currentExtent;
         const bool        zink        = pLogicalDevice->instance != VK_NULL_HANDLE && zinkInstances.count(GetKey(pLogicalDevice->instance));
         bool              refused     = false;
@@ -1866,11 +1937,11 @@ namespace vkPost
             const bool       native = capabilities.currentExtent.width == 0xFFFFFFFF;
             if (zink)
             {
-                upscaleError = "upscale: not for OpenGL games";
+                upscaleError = option + ": not for OpenGL games";
             }
             else if (!haveCapabilities)
             {
-                upscaleError = "upscale: the size of the window isn't known";
+                upscaleError = option + ": the size of the window isn't known";
             }
             else if (wine && !window.width)
             {
@@ -1881,7 +1952,7 @@ namespace vkPost
             {
                 // the first swapchain of a native Wayland window (of this size): the game is asked for the next one
                 if (refused)
-                    upscaleError = "upscale: the game renders at the size of its window whatever it is told (native Wayland)";
+                    upscaleError = option + ": the game renders at the size of its window whatever it is told (native Wayland)";
             }
             else
             {
@@ -1889,6 +1960,13 @@ namespace vkPost
                 if (size.width == window.width && size.height == window.height)
                 {
                     // renderScale 1.0: nothing to upscale
+                }
+                else if (asked.width == size.width && asked.height == size.height && larger)
+                {
+                    supersampled                   = true;
+                    modifiedCreateInfo.imageExtent = window;
+                    Logger::info("supersampling: the game renders at " + std::to_string(size.width) + "x" + std::to_string(size.height) + ", scaled down to "
+                                 + std::to_string(window.width) + "x" + std::to_string(window.height));
                 }
                 else if (asked.width == size.width && asked.height == size.height)
                 {
@@ -1898,7 +1976,7 @@ namespace vkPost
                     Logger::info("upscale: the game renders at " + std::to_string(size.width) + "x" + std::to_string(size.height) + ", upscaled to "
                                  + std::to_string(window.width) + "x" + std::to_string(window.height));
                     static bool hinted = false;
-                    if (!hinted && !wine && pLogicalDevice->instance != VK_NULL_HANDLE && d3dInstances.count(GetKey(pLogicalDevice->instance)))
+                    if (!hinted && !wine && isD3d(pLogicalDevice))
                     {
                         hinted = true;
                         Logger::warn("upscale: DXVK and VKD3D-Proton games render at the resolution set in the game and scale it to their "
@@ -1908,7 +1986,7 @@ namespace vkPost
                 }
                 else
                 {
-                    upscaleError = "upscale: the game didn't take the smaller size (it asked for " + std::to_string(asked.width) + "x"
+                    upscaleError = option + ": the game didn't take the " + (larger ? "larger" : "smaller") + " size (it asked for " + std::to_string(asked.width) + "x"
                                    + std::to_string(asked.height) + ", not " + std::to_string(size.width) + "x" + std::to_string(size.height) + ")";
                 }
             }
@@ -2017,9 +2095,12 @@ namespace vkPost
         pLogicalSwapchain->swapchainCreateInfo.pQueueFamilyIndices =
             pLogicalSwapchain->queueFamilyIndices.empty() ? nullptr : pLogicalSwapchain->queueFamilyIndices.data();
         pLogicalSwapchain->swapchainCreateInfo.queueFamilyIndexCount = pLogicalSwapchain->queueFamilyIndices.size();
-        pLogicalSwapchain->imageExtent                               = pCreateInfo->imageExtent;
+        pLogicalSwapchain->gameExtent                                = pCreateInfo->imageExtent;
         pLogicalSwapchain->outputExtent                              = modifiedCreateInfo.imageExtent;
+        pLogicalSwapchain->imageExtent                               = supersampled ? pLogicalSwapchain->outputExtent : pCreateInfo->imageExtent;
+        pLogicalSwapchain->swapchainCreateInfo.imageExtent           = pLogicalSwapchain->imageExtent;
         pLogicalSwapchain->upscaled                                  = upscaled;
+        pLogicalSwapchain->supersampled                              = supersampled;
         pLogicalSwapchain->upscaleError                              = upscaleError;
         pLogicalSwapchain->presentation                              = presentation;
         pLogicalSwapchain->presentMode                               = modifiedCreateInfo.presentMode;
@@ -2032,7 +2113,7 @@ namespace vkPost
         pLogicalSwapchain->canReadBack                               = canReadBack;
         pLogicalSwapchain->imageCount                                = 0;
         // without vkPost the game can only have the swapchain's own images if they are what it asked for
-        pLogicalSwapchain->plainImagesFit = !autoHdr && !upscaled && (pCreateInfo->imageUsage & ~modifiedCreateInfo.imageUsage) == 0;
+        pLogicalSwapchain->plainImagesFit = !autoHdr && !upscaled && !supersampled && (pCreateInfo->imageUsage & ~modifiedCreateInfo.imageUsage) == 0;
         auto x11Window                                               = x11Windows.find(pCreateInfo->surface);
         pLogicalSwapchain->x11Window                                 = x11Window != x11Windows.end() ? x11Window->second : 0;
 
@@ -2067,6 +2148,14 @@ namespace vkPost
         pLogicalSwapchain->images.resize(pLogicalSwapchain->imageCount);
         result = pLogicalDevice->vkd.GetSwapchainImagesKHR(device, swapchain, &pLogicalSwapchain->imageCount, pLogicalSwapchain->images.data());
         ASSERT_VULKAN(result);
+
+        // with supersampling: the larger images the application renders into, and vkPost scales down into the ones below
+        if (pLogicalSwapchain->supersampled)
+        {
+            VkSwapchainCreateInfoKHR info   = pLogicalSwapchain->swapchainCreateInfo;
+            info.imageExtent                = pLogicalSwapchain->gameExtent;
+            pLogicalSwapchain->gameImages   = createFakeSwapchainImages(pLogicalDevice, info, pLogicalSwapchain->imageCount, pLogicalSwapchain->gameImageMemory);
+        }
 
         // the images the application renders into
         pLogicalSwapchain->fakeImages = createFakeSwapchainImages(
@@ -2124,8 +2213,8 @@ namespace vkPost
         if (pLogicalSwapchain->upscaled)
             pLogicalSwapchain->defaultTransfer =
                 pLogicalSwapchain->autoHdr
-                    ? createUpscale(pLogicalSwapchain, configuredUpscale(), pLogicalSwapchain->upscaleInputs, createAutoHdrPass(pLogicalSwapchain, 0, false), true)
-                    : createUpscale(pLogicalSwapchain, configuredUpscale(), pLogicalSwapchain->fakeImages, nullptr, true);
+                    ? createUpscale(pLogicalSwapchain, configuredUpscale(isWindowsGame(pLogicalDevice)), pLogicalSwapchain->upscaleInputs, createAutoHdrPass(pLogicalSwapchain, 0, false), true)
+                    : createUpscale(pLogicalSwapchain, configuredUpscale(isWindowsGame(pLogicalDevice)), pLogicalSwapchain->fakeImages, nullptr, true);
         else if (pLogicalSwapchain->autoHdr)
             pLogicalSwapchain->defaultTransfer = createAutoHdrPass(pLogicalSwapchain, 0, false, nullptr, true);
         else
@@ -2137,7 +2226,10 @@ namespace vkPost
                                                                                   pConfig.get());
         pLogicalSwapchain->commandBuffersNoEffect = allocateCommandBuffer(pLogicalDevice, pLogicalSwapchain->imageCount);
 
-        writeCommandBuffers(pLogicalDevice, {pLogicalSwapchain->defaultTransfer}, VK_NULL_HANDLE, pLogicalSwapchain->commandBuffersNoEffect);
+        if (pLogicalSwapchain->supersampled)
+            pLogicalSwapchain->defaultDownscale = createDownscale(pLogicalSwapchain);
+        writeCommandBuffers(pLogicalDevice, {pLogicalSwapchain->defaultTransfer}, VK_NULL_HANDLE, pLogicalSwapchain->commandBuffersNoEffect,
+                            VK_NULL_HANDLE, 0, true, pLogicalSwapchain->defaultDownscale);
 
         pLogicalSwapchain->overlay = std::make_unique<SwapchainOverlay>(pLogicalSwapchain, pLogicalSwapchain->canReadBack);
         if (!pLogicalSwapchain->overlay->supportsText())
@@ -2145,6 +2237,12 @@ namespace vkPost
             Logger::info("on-screen messages, the before/after view and screenshots are not supported for swapchain format "
                          + std::to_string(pLogicalSwapchain->format));
         }
+    }
+
+    // the images the application gets
+    const std::vector<VkImage>& imagesOfGame(const LogicalSwapchain* pLogicalSwapchain)
+    {
+        return pLogicalSwapchain->supersampled ? pLogicalSwapchain->gameImages : pLogicalSwapchain->fakeImages;
     }
 
     VKAPI_ATTR VkResult VKAPI_CALL vkPost_GetSwapchainImagesKHR(VkDevice       device,
@@ -2167,7 +2265,7 @@ namespace vkPost
         if (pLogicalSwapchain->fakeImages.size())
         {
             *pCount = std::min<uint32_t>(*pCount, pLogicalSwapchain->imageCount);
-            std::memcpy(pSwapchainImages, pLogicalSwapchain->fakeImages.data(), sizeof(VkImage) * (*pCount));
+            std::memcpy(pSwapchainImages, imagesOfGame(pLogicalSwapchain).data(), sizeof(VkImage) * (*pCount));
             return *pCount < pLogicalSwapchain->imageCount ? VK_INCOMPLETE : VK_SUCCESS;
         }
 
@@ -2190,7 +2288,7 @@ namespace vkPost
         }
 
         *pCount = std::min<uint32_t>(*pCount, pLogicalSwapchain->imageCount);
-        std::memcpy(pSwapchainImages, pLogicalSwapchain->fakeImages.data(), sizeof(VkImage) * (*pCount));
+        std::memcpy(pSwapchainImages, imagesOfGame(pLogicalSwapchain).data(), sizeof(VkImage) * (*pCount));
         return *pCount < pLogicalSwapchain->imageCount ? VK_INCOMPLETE : VK_SUCCESS;
     }
 
@@ -3108,7 +3206,7 @@ namespace vkPost
             return;
         LogicalDevice* pLogicalDevice = pLogicalSwapchain->pLogicalDevice;
         // chosen also while depthCapture is off, so that the choice is ready when it is turned on
-        DepthTracker::Choice choice = pLogicalDevice->depthTracker.choose(pLogicalSwapchain->imageExtent, depthCaptureOn && pLogicalSwapchain->usesDepth);
+        DepthTracker::Choice choice = pLogicalDevice->depthTracker.choose(pLogicalSwapchain->gameExtent, depthCaptureOn && pLogicalSwapchain->usesDepth);
         if (!depthCaptureOn)
             choice = {};
         if (choice.needsCopy && !pLogicalDevice->depthCopies.count(choice.image))
@@ -3775,7 +3873,8 @@ namespace vkPost
         return pLogicalDevice->vkd.QueueSubmit2KHR(queue, submitCount, pSubmits, fence);
     }
 
-    // Upscaling: the game is told that the window is smaller (renderScale, renderResolution), so it renders at that size;
+    // Upscaling: the game is told that the window is smaller (renderScale, renderResolution), so it renders at that size, or
+    // larger for supersampling;
     // the swapchain gets the window's size (vkPost_CreateSwapchainKHR). On X11 and XWayland that size is known; on native
     // Wayland the game chooses it, see WaylandUpscale.
     void scaleSurfaceCapabilities(void* instanceKey, VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR& capabilities)
@@ -3784,7 +3883,7 @@ namespace vkPost
         // not for OpenGL games on Zink: their picture has the size of the window
         if (zinkInstances.count(instanceKey))
             return;
-        const UpscaleMode mode = configuredUpscale();
+        const UpscaleMode mode = configuredUpscale(inWine() || d3dInstances.count(instanceKey) != 0);
         if (capabilities.currentExtent.width == 0xFFFFFFFF)
         {
             // native Wayland: only the size for the swapchain it was asked to make
