@@ -1,0 +1,33 @@
+name: Exit debug
+on:
+  push:
+    branches: [exit-debug]
+permissions:
+  contents: read
+jobs:
+  exit:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
+            libwayland-dev wayland-protocols libxkbcommon-dev libstb-dev xvfb libgl-dev libegl-dev libsdl2-dev libgl1-mesa-dri libegl-mesa0 mesa-utils gdb debuginfod >/dev/null
+          meson setup --buildtype=debugoptimized -Dtests=true build >/dev/null
+          ninja -C build | tail -1
+          lscpu | grep -E "Model name|^CPU\(s\)|Flags" | cut -c1-1500
+      - run: |
+          mkdir -p /tmp/cores; sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%e.%p kernel.core_uses_pid=0
+          Xvfb :80 -screen 0 1280x1024x24 >/dev/null 2>&1 & sleep 2
+          export MESA_SHADER_CACHE_DISABLE=1 VKPOST_CONFIG_FILE=/dev/null VKPOST_CRASH_GUARD=0 DISPLAY=:80 SDL_VIDEODRIVER=x11 VKPOST_CONFIG="effects=cas:smaa:taa:deband:grain"
+          ulimit -c unlimited
+          run() { k=0; l=""; for i in $(seq $1); do n=$((i % 15 + 1)); LD_PRELOAD="$2" timeout 60 build/tests/vkpost-gl-sdl-test --frames 100000 --wait-ms 1 --exit $((n * 20)) >/tmp/x.log 2>&1 || { k=$((k+1)); l+="$((n * 20)) "; }; done 2>/dev/null; echo "$3: $k of $1 crashed: $l"; }
+          run 400 "$PWD/build/src/libvkpost-gl.so" "with vkPost"
+          mv /tmp/cores /tmp/cores-with; mkdir /tmp/cores
+          run 400 "" "without vkPost"
+          export DEBUGINFOD_URLS="https://debuginfod.ubuntu.com"
+          for d in /tmp/cores-with /tmp/cores; do echo "======== $d"; for c in $(ls $d/* 2>/dev/null | head -6); do echo "#### $c"; gdb -batch -iex "set debuginfod enabled on" -ex "bt 40" -ex "echo \n---- others\n" -ex "thread apply all -s bt 16" build/tests/vkpost-gl-sdl-test $c 2>/dev/null | grep -E "^#|^Thread|signal|others" | cut -c1-230 | head -120; done; done
