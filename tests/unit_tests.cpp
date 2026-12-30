@@ -20,6 +20,7 @@
 #include "run_record.hpp"
 #include "runtime_control.hpp"
 #include "settings.hpp"
+#include "larger_screen.hpp"
 #include "supersampling.hpp"
 #include "effect_params.hpp"
 #include "frame_limiter.hpp"
@@ -1790,6 +1791,85 @@ namespace
         CHECK(!empty.frame(1) && !empty.frame(2000000000));
     }
 
+    void testLargerScreen()
+    {
+        // off: nothing changes
+        LargerScreen none, off(parseSupersampling("off"), 1920, 1080), nowhere(parseSupersampling("2"), 0, 1080);
+        CHECK(!none.on() && !off.on() && !nowhere.on() && off.largerX(17) == 17 && off.realWidth(33) == 33);
+
+        const LargerScreen twice(parseSupersampling("2"), 1920, 1080);
+        CHECK(twice.on() && twice.width() == 3840 && twice.height() == 2160);
+        CHECK(twice.largerX(960) == 1920 && twice.realY(1080) == 540 && twice.largerX(-7) == -14 && twice.realX(-14) == -7);
+        CHECK(twice.largerX(0.5) == 1.0 && twice.realY(3.0) == 1.5);
+
+        // a resolution of another shape: each direction has its own factor
+        const LargerScreen shape(parseSupersampling("2560x2160"), 1280, 720);
+        CHECK(shape.width() == 2560 && shape.height() == 2160 && shape.largerX(100) == 200 && shape.largerY(100) == 300);
+        unsigned width = 1280, height = 720;
+        shape.largerMode(width, height);
+        CHECK(width == 2560 && height == 2160);
+        // a turned monitor has the modes of one that isn't
+        const LargerScreen turned(parseSupersampling("1440x3840"), 720, 1280);
+        width  = 1280;
+        height = 720;
+        turned.largerMode(width, height);
+        CHECK(width == 3840 && height == 1440);
+
+        for (const char* factor : {"1.25", "1.3", "1.5", "1.7", "2", "2.5", "3", "4", "3000x1700"})
+        {
+            for (const auto& [monitorWidth, monitorHeight] : {std::pair{1920, 1080}, {1366, 768}, {1280, 800}, {2560, 1440}, {1080, 1920}, {3440, 1440}})
+            {
+                const LargerScreen screen(parseSupersampling(factor), monitorWidth, monitorHeight);
+                CHECK(screen.on());
+                // the screen itself is exact in both directions, and so is every real size and place
+                CHECK(screen.largerWidth(monitorWidth) == screen.width() && screen.largerHeight(monitorHeight) == screen.height());
+                CHECK(screen.realWidth(screen.width()) == monitorWidth && screen.realHeight(screen.height()) == monitorHeight);
+                bool exact = true, asked = true;
+                for (int real = 0; real <= monitorWidth; real++)
+                    exact = exact && screen.realX(screen.largerX(real)) == real && screen.realWidth(screen.largerWidth(real)) == real;
+                // the game finds the size it asked for, whatever became of it by rounding
+                for (int size = 1; size <= screen.width(); size++)
+                    asked = asked && screen.largerWidth(screen.realWidth(size), size) == size && screen.realWidth(size) >= 1;
+                CHECK(exact && asked);
+                // but not after somebody else changed it
+                CHECK(screen.largerWidth(500, 100) == screen.largerX(500));
+
+                // the mouse: where the game puts it, it finds it, and the last pixel is within reach
+                LargerPointer pointer;
+                const int     w = screen.width(), h = screen.height();
+                double        x = 0, y = 0;
+                int           realX = 0, realY = 0;
+                bool          found = true;
+                for (int at = 0; at < w; at += 7)
+                {
+                    pointer.warp(screen, 5, at, h / 2, realX, realY);
+                    pointer.position(screen, 5, realX, realY, monitorWidth, monitorHeight, w, h, x, y);
+                    found = found && x == at && y == h / 2 && realX >= 0 && realX < monitorWidth;
+                }
+                pointer.warp(screen, 5, w - 1, h - 1, realX, realY);
+                CHECK(found && realX == monitorWidth - 1 && realY == monitorHeight - 1);
+                pointer.position(screen, 5, monitorWidth - 1, monitorHeight - 1, monitorWidth, monitorHeight, w, h, x, y);
+                CHECK(std::lround(x) == w - 1 && std::lround(y) == h - 1);
+                pointer.position(screen, 5, 0, 0, monitorWidth, monitorHeight, w, h, x, y);
+                CHECK(x == 0 && y == 0);
+                // another window has nothing to do with where it was put in the first one
+                pointer.warp(screen, 5, 3, 3, realX, realY);
+                pointer.position(screen, 6, realX, realY, 0, 0, 0, 0, x, y);
+                CHECK(x == screen.largerX(double(realX)) && y == screen.largerY(double(realY)));
+                // it never goes back when it moves on
+                double before = -1.0;
+                bool   forward = true;
+                for (int at = 0; at < monitorWidth; at++)
+                {
+                    pointer.position(screen, 7, at, 0, monitorWidth, monitorHeight, w, h, x, y);
+                    forward = forward && x > before && x <= w - 1;
+                    before  = x;
+                }
+                CHECK(forward);
+            }
+        }
+    }
+
     void testRunRecord()
     {
         Sandbox sandbox;
@@ -1827,6 +1907,14 @@ namespace
         text = read();
         CHECK(text.find("effects=none\n") != std::string::npos);
         CHECK(text.find("error=") == std::string::npos);
+
+        // what a game drew with the last time
+        CHECK(RunRecord::lastApi("UnitTestApp") == "vulkan" && RunRecord::lastApi("NeverSeen").empty());
+        sandbox.write("cache/vkPost/games/OnZink", "api=vulkan\napp=OnZink\nthrough=Zink (OpenGL)\n");
+        sandbox.write("cache/vkPost/games/OnOpenGL", "api=opengl\n");
+        CHECK(RunRecord::lastApi("OnZink") == "opengl" && RunRecord::lastApi("OnOpenGL") == "opengl");
+        fs::remove(sandbox.dir / "cache/vkPost/games/OnZink");
+        fs::remove(sandbox.dir / "cache/vkPost/games/OnOpenGL");
 
         // the oldest ones go
         const fs::path games = sandbox.dir / "cache/vkPost/games";
@@ -3583,6 +3671,7 @@ int main(int argc, char** argv)
     testEarlyClear();
     testPerformanceMode();
     testRunRecord();
+    testLargerScreen();
     testTimings();
     testFrameLimiter();
     testShaderHotReload();
