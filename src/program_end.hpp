@@ -10,7 +10,7 @@ namespace vkPost
 {
     // What vkPost has to do before the program ends or its library is unloaded: the Vulkan layer and the OpenGL library
     // have one each. The first call counts; other threads may still draw, and get no effects from then on. longest: how
-    // long it may wait for what another thread does in vkPost right now
+    // long it may take, for what another thread does in vkPost right now and for the frames that are being drawn
     void finishAtEnd(std::chrono::milliseconds longest);
 
     // exit() calls finishAtEnd() before the graphics driver takes itself apart: the driver would crash in vkPost's calls then
@@ -21,10 +21,6 @@ namespace vkPost
     // exit() begins, nothing has been taken apart yet: called by the OpenGL library, which is there before the C library.
     // What the driver registers in the middle of a call is newer than what watchForEnd() did, and comes before it
     void programEnds();
-
-    // The threads of this program: this one's number, and whether one has ended (0: none, which hasn't)
-    pid_t threadId();
-    bool  threadEnded(pid_t thread);
 
     // vkPost's library isn't unloaded before the program ends
     void stayLoaded();

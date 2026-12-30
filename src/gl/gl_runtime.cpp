@@ -1489,11 +1489,12 @@ void main()
         static std::atomic<bool> done{false};
         if (done.exchange(true))
             return;
-        bypassed = true;
+        bypassed       = true;
+        const auto end = std::chrono::steady_clock::now() + longest;
         // the frame another thread is at, whose shaders may just be compiled, and its way to the screen: the driver does
         // some of its work only there
         const bool locked = mutex.lockAtEnd(longest);
-        for (int i = 0; locked && longest.count() > 0 && i < 125 && swapping > (swaps ? 1 : 0); i++)
+        for (int i = 0; locked && i < 125 && swapping > (swaps ? 1 : 0) && std::chrono::steady_clock::now() < end; i++)
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         ScreenshotWriter::finish();
         if (!locked)
