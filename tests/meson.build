@@ -110,7 +110,7 @@ if get_option('opengl') and gl_dep.found() and egl_dep.found()
     if sdl_dep.found()
         executable('vkpost-gl-sdl-test',
             'gl/gl_sdl_test.c',
-            dependencies : [sdl_dep],
+            dependencies : [sdl_dep, dependency('dl')],
             install : false)
         executable('vkpost-gl-reload-test',
             'gl/reload_test.c',

@@ -3,6 +3,7 @@
 // (EGL, SDL_VIDEODRIVER=wayland).
 //
 //   gl_sdl_test [--frames N] [--wait-ms N] [--profile core|compat] [--stop-file PATH] [--input 1|2] [--again N] [--exit MILLISECONDS]
+//               [--exit-later MILLISECONDS]
 //
 // With --stop-file it ends cleanly once that file exists (signals are no good for that: SDL turns SIGTERM into a quit
 // event, but timeout(1) programs differ in the exit code they return after passing a signal on).
@@ -12,8 +13,11 @@
 // --again: ends SDL's video, its connection to the compositor with it, and starts it again that many times, as games do
 // that show a window with settings first (--stop-file goes to the next one then, and the file is removed).
 // --exit: that long after its first frame begins, another thread ends the program with exit(), while this one draws.
+// --exit-later: that long after its tenth frame, and with an exit() that no preloaded library sees, like the one of a program
+// that returns from main().
 
 #include <SDL2/SDL.h>
+#include <dlfcn.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -31,7 +35,7 @@ typedef void (*ViewportFn)(int, int, int, int);
 static int again;
 static int run(int argc, char** argv);
 
-static int          exitAfter;
+static int          exitAfter, exitLater;
 static SDL_atomic_t ending;
 static int          exitThread(void* milliseconds)
 {
@@ -39,6 +43,8 @@ static int          exitThread(void* milliseconds)
     printf("exit\n");
     fflush(stdout);
     SDL_AtomicSet(&ending, 1);
+    if (exitLater)
+        ((void (*)(int)) dlsym(dlopen("libc.so.6", RTLD_NOW), "exit"))(0);
     exit(0);
     return 0;
 }
@@ -51,6 +57,8 @@ int main(int argc, char** argv)
             again = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--exit"))
             exitAfter = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--exit-later"))
+            exitLater = atoi(argv[i + 1]);
     for (int i = 0; i <= again && result == 0; i++)
         result = run(argc, argv);
     return result;
@@ -143,6 +151,8 @@ static int run(int argc, char** argv)
             compileShader(shader);
             SDL_DetachThread(SDL_CreateThread(exitThread, "exit", (void*) (size_t) exitAfter));
         }
+        if (frame == 9 && exitLater)
+            SDL_DetachThread(SDL_CreateThread(exitThread, "exit", (void*) (size_t) exitLater));
         SDL_GL_SwapWindow(window);
         if (frame == 9)
         {

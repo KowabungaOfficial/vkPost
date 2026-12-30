@@ -18,6 +18,10 @@ namespace vkPost
     // driver has just been loaded, or did something that it may have done for the first time
     void watchForEnd(bool reason = false);
 
+    // exit() begins, nothing has been taken apart yet: called by the OpenGL library, which is there before the C library.
+    // What the driver registers in the middle of a call is newer than what watchForEnd() did, and comes before it
+    void programEnds();
+
     // vkPost's library isn't unloaded before the program ends
     void stayLoaded();
 

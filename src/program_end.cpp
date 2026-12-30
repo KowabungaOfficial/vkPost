@@ -38,9 +38,7 @@ namespace vkPost
 
         void atExit(void*)
         {
-            // (a child that the program forked has no other threads and nothing to finish)
-            if (watched.load() == getpid())
-                finishAtEnd(std::chrono::seconds(2));
+            programEnds();
         }
 
         pid_t threadId()
@@ -48,6 +46,13 @@ namespace vkPost
             return pid_t(syscall(SYS_gettid));
         }
     } // namespace
+
+    void programEnds()
+    {
+        // (a child that the program forked has no other threads and nothing to finish)
+        if (watched.load() == getpid())
+            finishAtEnd(std::chrono::seconds(2));
+    }
 
     void stayLoaded()
     {

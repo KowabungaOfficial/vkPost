@@ -988,14 +988,16 @@ if [ -f "$SDL_APP" ]; then
     color_near "$(png_pixel "$WORK/sdl-x11.png" 160 60)" "$GRAY_TOP" || problems+="top is $(png_pixel "$WORK/sdl-x11.png" 160 60); "
     if [ -z "$problems" ]; then pass sdl-x11; else fail sdl-x11 "$problems"; fi
 
-    # exit() in one thread while another one draws, from its first frame on, whose shaders the driver compiles: vkPost
-    # finishes first (src/program_end.cpp). One in 15 may be the driver's own, which some are without vkPost, too
-    bad=0
-    for n in $(seq 15); do
-        MESA_SHADER_CACHE_DISABLE=1 VKPOST_CONFIG="effects=cas:smaa:taa:deband:grain" LD_PRELOAD="$PRELOAD" SDL_VIDEODRIVER=x11 timeout 60 "$SDL_APP" --frames 100000 --wait-ms 1 \
-            --exit $((n * 20)) >"$WORK/sdl-exit-$n.log" 2>&1 || bad=$((bad + 1))
+    # exit() in one thread while another one draws: vkPost finishes first (src/program_end.cpp). From the first frame on, whose
+    # shaders the driver compiles, and later with the C library's own exit(), as when a program returns from main()
+    for way in exit exit-later; do
+        bad=0
+        for n in $(seq 15); do
+            MESA_SHADER_CACHE_DISABLE=1 VKPOST_CONFIG="effects=cas:smaa:taa:deband:grain" LD_PRELOAD="$PRELOAD" SDL_VIDEODRIVER=x11 timeout 60 "$SDL_APP" --frames 100000 \
+                --wait-ms 1 "--$way" $((n * 20)) >"$WORK/sdl-$way-$n.log" 2>&1 || bad=$((bad + 1))
+        done
+        if [ "$bad" -eq 0 ] && grep -q '^exit$' "$WORK/sdl-$way-1.log"; then pass "sdl-$way"; else fail "sdl-$way" "$bad of 15 crashed (sdl-$way-*.log)"; fi
     done
-    if [ "$bad" -le 1 ]; then pass sdl-exit; else fail sdl-exit "$bad of 15 crashed (sdl-exit-*.log)"; fi
 
     if command -v sway >/dev/null && command -v grim >/dev/null; then
         WL_RUNTIME="$WORK/wayland"

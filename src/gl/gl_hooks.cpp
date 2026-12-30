@@ -1,7 +1,8 @@
 // The entry points of libvkpost-gl.so, loaded into OpenGL applications with LD_PRELOAD (see the vkpost launcher):
 // glXSwapBuffers and eglSwapBuffers apply the effects before the real swap. Applications that load OpenGL themselves
 // (SDL, Wine, ...) get these functions from glXGetProcAddress, eglGetProcAddress or dlsym, which are hooked too.
-// wl_display_disconnect is one of them because vkPost listens to the keyboard on the application's connection.
+// wl_display_disconnect is one of them because vkPost listens to the keyboard on the application's connection, and exit
+// because the driver takes itself apart in it.
 
 #include <atomic>
 #include <initializer_list>
@@ -12,9 +13,11 @@
 
 #include <dlfcn.h>
 #include <link.h>
+#include <unistd.h>
 
 #include "gl_runtime.hpp"
 #include "logger.hpp"
+#include "program_end.hpp"
 
 #define VKPOST_EXPORT extern "C" __attribute__((visibility("default")))
 // dlsym can be called before vkPost's library is initialized, e.g. by AddressSanitizer or ThreadSanitizer while they start
@@ -475,6 +478,15 @@ VKPOST_EXPORT void wl_display_disconnect(wl_display* display)
     vkPost::gl::waylandDisplayCloses(display);
     if (auto real = as<void (*)(wl_display*)>(realWlDisplayDisconnect.get()))
         real(display);
+}
+
+// The program ends, maybe in one thread while another one still draws: vkPost finishes first
+VKPOST_EXPORT void exit(int code) noexcept
+{
+    vkPost::programEnds();
+    if (auto real = as<void (*)(int)>(realDlsym(RTLD_NEXT, "exit")))
+        real(code);
+    _exit(code);
 }
 
 VKPOST_EXPORT EGLDisplay eglGetDisplay(void* native)
