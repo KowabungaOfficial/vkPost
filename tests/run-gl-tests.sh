@@ -964,8 +964,8 @@ if [ -f "$SDL_APP" ]; then
     # finishes first (src/program_end.cpp). One in 15 may be the driver's own, which some are without vkPost, too
     bad=0
     for n in $(seq 15); do
-        VKPOST_CONFIG="effects=cas:smaa:bloom" LD_PRELOAD="$PRELOAD" SDL_VIDEODRIVER=x11 timeout 60 "$SDL_APP" --frames 100000 --wait-ms 1 \
-            --exit $((n * n * 4)) >"$WORK/sdl-exit-$n.log" 2>&1 || bad=$((bad + 1))
+        MESA_SHADER_CACHE_DISABLE=1 VKPOST_CONFIG="effects=cas:smaa:taa:bloom:deband:crt" LD_PRELOAD="$PRELOAD" SDL_VIDEODRIVER=x11 timeout 60 "$SDL_APP" --frames 100000 --wait-ms 1 \
+            --exit $((n * 20)) >"$WORK/sdl-exit-$n.log" 2>&1 || bad=$((bad + 1))
     done
     if [ "$bad" -le 1 ]; then pass sdl-exit; else fail sdl-exit "$bad of 15 crashed (sdl-exit-*.log)"; fi
 
