@@ -3,18 +3,21 @@
 // menu's save (Config::saveOptions), which has to read back what it wrote.
 // Build and run (from the source directory, after meson setup build):
 //   clang++ -g -O1 -std=c++20 -fsanitize=fuzzer,address,undefined -Isrc -Ibuild/src tests/fuzz/fuzz_text.cpp \
-//       src/pixels.cpp src/settings.cpp src/config.cpp src/logger.cpp src/app_info.cpp -o fuzz_text
+//       src/pixels.cpp src/settings.cpp src/supersampling.cpp src/config.cpp src/logger.cpp src/app_info.cpp src/effect_params.cpp \
+//       src/translations.cpp src/lut_cube.cpp stb_image.o -o fuzz_text
 //   mkdir -p corpus-text && ./fuzz_text -max_total_time=120 corpus-text
 #include "config.hpp"
 #include "logger.hpp"
 #include "pixels.hpp"
 #include "settings.hpp"
+#include "supersampling.hpp"
 #include "translations.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -60,6 +63,58 @@ namespace
             return s;
         }
     };
+
+    // supersampling: any text, and any list of screen modes (Wine's, or something else of that size)
+    void checkSupersampling(Input& input)
+    {
+        using namespace vkPost;
+        const Supersampling supersampling = parseSupersampling(input.byte() % 2 ? input.from("0123456789.xXonf ", 14) : input.text(24));
+        const std::string   choice        = supersamplingChoice(input.from("0123456789.x", 11));
+        if (choice != "off" && !(std::atof(choice.c_str()) >= 1.25 && std::atof(choice.c_str()) <= 4.0))
+            std::abort();
+        auto           number = [&]() { return uint32_t(input.byte()) << 8 | input.byte(); };
+        const uint32_t w = number(), h = number();
+        uint32_t       scaledW = w, scaledH = h;
+        supersampling.scale(scaledW, scaledH);
+        if (scaledW < w || scaledH < h || (scaledW > 16384 && scaledW != w) || (scaledH > 16384 && scaledH != h) || (!supersampling.on() && (scaledW != w || scaledH != h)))
+            std::abort();
+
+        static const uint32_t sizes[][2] = {{1920, 800}, {1440, 960}, {960, 540}, {1280, 1024}, {1280, 720}, {1920, 1080}, {800, 600}, {1080, 1920}, {800, 1920}};
+        const size_t          count      = input.byte() % 20;
+        const bool            real       = input.byte() % 4;
+        std::vector<uint8_t>  modes(count * 220);
+        for (size_t i = 0; i < count; i++)
+        {
+            uint8_t* mode = &modes[i * 220];
+            for (size_t k = 0; k < 220 && !real; k += 9)
+                mode[k] = input.byte();
+            const uint16_t size    = real ? 220 : number();
+            const uint8_t  which   = input.byte();
+            const uint32_t width   = which < 200 ? sizes[which % 9][0] : number();
+            const uint32_t height  = which < 200 ? sizes[which % 9][1] : number();
+            std::memcpy(mode + 68, &size, 2);
+            std::memcpy(mode + 172, &width, 4);
+            std::memcpy(mode + 176, &height, 4);
+        }
+        const std::vector<uint8_t> before = modes;
+        uint32_t                   newW = 0, newH = 0;
+        const bool                 changed = addSupersampledMode(modes.data(), count, 220, supersampling, newW, newH);
+        size_t                     larger  = 0;
+        for (size_t i = 0; i < modes.size(); i += 220)
+        {
+            uint32_t width, height;
+            std::memcpy(&width, &modes[i + 172], 4);
+            std::memcpy(&height, &modes[i + 176], 4);
+            const bool same = std::equal(modes.begin() + i, modes.begin() + i + 220, before.begin() + i);
+            larger += !same;
+            // only sizes change, and only into the new one
+            if (!same && (width != newW || height != newH || !std::equal(modes.begin() + i, modes.begin() + i + 172, before.begin() + i)
+                          || !std::equal(modes.begin() + i + 180, modes.begin() + i + 220, before.begin() + i + 180)))
+                std::abort();
+        }
+        if (changed != (larger > 0))
+            std::abort();
+    }
 
     std::string tempPath()
     {
@@ -119,6 +174,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 {
     using namespace vkPost;
     Input in{data, size};
+    Input again{data, size};
+    checkSupersampling(again);
 
     // a box of any text
     {
