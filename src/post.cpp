@@ -62,6 +62,7 @@
 #include "effect_rcas.hpp"
 #include "effect_upscale.hpp"
 #include "presentation.hpp"
+#include "program_end.hpp"
 #include "run_record.hpp"
 #include "effect_vignette.hpp"
 #include "effect_simple.hpp"
@@ -169,6 +170,13 @@ namespace vkPost
             mutex.lock();
             owner.store(std::this_thread::get_id(), std::memory_order_relaxed);
         }
+        bool try_lock()
+        {
+            if (!mutex.try_lock())
+                return false;
+            owner.store(std::this_thread::get_id(), std::memory_order_relaxed);
+            return true;
+        }
         void unlock()
         {
             owner.store(std::thread::id(), std::memory_order_relaxed);
@@ -192,6 +200,22 @@ namespace vkPost
     bool bypassEnabled = false;
 
     RuntimeControl control;
+
+    void finishAtEnd()
+    {
+        ScreenshotWriter::finish();
+        // another thread may be drawing; one that was ended in the middle of it, or is this one, never gives the lock back
+        for (int i = 0; i < 100; i++)
+        {
+            if (globalLock.try_lock())
+            {
+                control.end();
+                globalLock.unlock();
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
 
     // vkPost failed in this run: new swapchains are the game's own, the ones it has get no effects
     std::atomic<bool> turnedOff{false};

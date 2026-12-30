@@ -14,6 +14,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -27,6 +28,7 @@
 #include "guarded.hpp"
 #include "logger.hpp"
 #include "pixels.hpp"
+#include "program_end.hpp"
 #include "run_record.hpp"
 #include "runtime_control.hpp"
 #include "screenshot.hpp"
@@ -1460,6 +1462,21 @@ void main()
         contexts.erase(found);
     }
 
+    void finishControl()
+    {
+        // another thread may be drawing; one that was ended in the middle of it, or is this one, never gives the lock back
+        for (int i = 0; i < 100; i++)
+        {
+            if (mutex.try_lock())
+            {
+                control.end();
+                mutex.unlock();
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+
     void useWaylandDisplay(wl_display* display)
     {
 #if VKPOST_WAYLAND
@@ -1474,6 +1491,12 @@ void main()
 
 namespace vkPost
 {
+    void finishAtEnd()
+    {
+        ScreenshotWriter::finish();
+        gl::finishControl();
+    }
+
     void turnOff(const char* where, const std::string& why)
     {
         if (gl::bypassed.exchange(true))

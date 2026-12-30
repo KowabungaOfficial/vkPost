@@ -16,6 +16,8 @@
 #include <mutex>
 #include <thread>
 
+#include <unistd.h>
+
 #include "avif_writer.hpp"
 #include "guarded.hpp"
 #include "logger.hpp"
@@ -111,9 +113,12 @@ namespace vkPost
         class Writer
         {
         public:
-            ~Writer()
+            // the library is unloaded or the game ends: finishes the screenshots that were taken
+            void finish()
             {
-                // runs when the layer is unloaded or the game exits: finish the screenshots that were taken
+                // a child that the game forked has a copy of this, but not the thread
+                if (process != getpid())
+                    return;
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     stopping = true;
@@ -129,6 +134,8 @@ namespace vkPost
             {
                 {
                     std::lock_guard<std::mutex> lock(mutex);
+                    if (stopping)
+                        return;
                     jobs.push_back(std::move(job));
                     if (!thread.joinable())
                     {
@@ -159,6 +166,7 @@ namespace vkPost
             std::deque<Job>                      jobs;
             std::deque<ScreenshotWriter::Result> results;
             std::thread                          thread;
+            const pid_t                          process      = getpid();
             bool                                 stopping     = false;
             bool                                 busy         = false;
             bool                                 avifToldOnce = false;
@@ -473,6 +481,11 @@ namespace vkPost
         void flush()
         {
             writer().flush();
+        }
+
+        void finish()
+        {
+            writer().finish();
         }
     } // namespace ScreenshotWriter
 } // namespace vkPost

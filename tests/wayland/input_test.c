@@ -1,11 +1,14 @@
 // A native Wayland window drawn with Vulkan that prints the keys, clicks and movements it gets, for the settings menu's
 // test in tests/run-runtime-tests.sh: which of them reach a program while vkPost's menu is open.
 //
-//   vkpost-wayland-input-test [--lock 1] [--dispatcher 1] [--hide 1] [--again SECONDS] [--late N] [--scale N] [--churn 1] [--seconds N]
+//   vkpost-wayland-input-test [--lock 1] [--dispatcher 1] [--hide 1] [--again SECONDS] [--late N] [--scale N] [--churn 1] [--exit SECONDS] [--global 1] [--seconds N]
 //     --lock:       locks the mouse like a first-person game (its movements come as zwp_relative_pointer_v1)
 //     --dispatcher: one function for all events of an object, as Rust's and C++'s Wayland libraries do, instead of a table
 //     --hide:       hides the mouse's pointer
 //     --churn:      reads its events in a thread of its own (as Wine does) and makes new objects there all the time
+//     --exit:       another thread ends the program with exit() then, while this one goes on drawing
+//     --global:     ends with return from main() and destroys its Vulkan objects only after that, as the destructor of a
+//                   global object does
 //     --scale:      its image has that many pixels for a unit of the window, as on a screen with a scale
 //     --late:       reads its events every N frames only, when vkPost has long seen them
 //     --again:      after that many seconds, it destroys its keyboard and pointer and makes new ones
@@ -31,6 +34,16 @@
 #include "relative-pointer-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
+// the program ends once: exit() in two threads at the same time isn't allowed (before glibc 2.41)
+static int  ending;
+static void endWith(int code)
+{
+    if (__atomic_exchange_n(&ending, 1, __ATOMIC_ACQ_REL))
+        for (;;)
+            pause();
+    exit(code);
+}
+
 #define CHECK(call)                                                      \
     do                                                                   \
     {                                                                    \
@@ -38,7 +51,7 @@
         if (result_ < 0)                                                 \
         {                                                                \
             printf("%s failed: %d\n", #call, (int) result_);             \
-            exit(1);                                                     \
+            endWith(1);                                                  \
         }                                                                \
     } while (0)
 
@@ -238,6 +251,16 @@ static double now(void)
     return (double) t.tv_sec + (double) t.tv_nsec / 1e9;
 }
 
+static double exitAfter;
+static void*  exitThread(void* data)
+{
+    usleep((useconds_t) (exitAfter * 1e6));
+    printf("done with exit()\n");
+    fflush(stdout);
+    endWith(0);
+    return NULL;
+}
+
 static struct wl_display* churnDisplay;
 static int                churnEnds;
 static long               churned;
@@ -259,7 +282,7 @@ static void* churnThread(void* data)
         if (wl_display_roundtrip(churnDisplay) < 0)
         {
             printf("the connection is broken: %d\n", wl_display_get_error(churnDisplay));
-            exit(1);
+            endWith(1);
         }
         churned++;
         // (the compositor sends every keyboard of the connection a keymap for each new one, with a file descriptor that waits
@@ -267,6 +290,33 @@ static void* churnThread(void* data)
         usleep(2500);
     }
     return NULL;
+}
+
+// what is destroyed at the end
+static VkInstance       instance;
+static VkDevice         device;
+static VkSurfaceKHR     vkSurface;
+static VkSwapchainKHR   swapchain;
+static VkCommandPool    pool;
+static VkSemaphore      acquired, drawn[8];
+static uint32_t         imageCount;
+static int              global;
+
+static void destroyVulkan(void)
+{
+    if (!device)
+        return;
+    vkDeviceWaitIdle(device);
+    for (uint32_t i = 0; i < imageCount; i++)
+        vkDestroySemaphore(device, drawn[i], NULL);
+    vkDestroySemaphore(device, acquired, NULL);
+    vkDestroyCommandPool(device, pool, NULL);
+    vkDestroySwapchainKHR(device, swapchain, NULL);
+    vkDestroyDevice(device, NULL);
+    vkDestroySurfaceKHR(instance, vkSurface, NULL);
+    vkDestroyInstance(instance, NULL);
+    if (global)
+        printf("destroyed at the end\n");
 }
 
 int main(int argc, char** argv)
@@ -288,12 +338,19 @@ int main(int argc, char** argv)
             scale = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--churn"))
             churn = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--exit"))
+            exitAfter = atof(argv[i + 1]);
+        else if (!strcmp(argv[i], "--global"))
+            global = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--late"))
             late = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--seconds"))
             seconds = atof(argv[i + 1]);
     }
 
+    // (registered before any library of Vulkan is loaded: it runs after their destructors)
+    if (global)
+        atexit(destroyVulkan);
     struct wl_display* display = wl_display_connect(NULL);
     if (!display)
     {
@@ -324,7 +381,6 @@ int main(int argc, char** argv)
 
     const char*                instanceExtensions[] = {"VK_KHR_surface", "VK_KHR_wayland_surface"};
     const VkInstanceCreateInfo instanceInfo = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .enabledExtensionCount = 2, .ppEnabledExtensionNames = instanceExtensions};
-    VkInstance instance;
     CHECK(vkCreateInstance(&instanceInfo, NULL, &instance));
     uint32_t         count = 1;
     VkPhysicalDevice gpu;
@@ -334,13 +390,11 @@ int main(int argc, char** argv)
     const char*                   deviceExtension = "VK_KHR_swapchain";
     const VkDeviceCreateInfo      deviceInfo = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queueInfo,
                                                 .enabledExtensionCount = 1, .ppEnabledExtensionNames = &deviceExtension};
-    VkDevice device;
     CHECK(vkCreateDevice(gpu, &deviceInfo, NULL, &device));
     VkQueue queue;
     vkGetDeviceQueue(device, 0, 0, &queue);
 
     const VkWaylandSurfaceCreateInfoKHR surfaceInfo = {.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR, .display = display, .surface = surface};
-    VkSurfaceKHR vkSurface;
     CHECK(vkCreateWaylandSurfaceKHR(instance, &surfaceInfo, NULL, &vkSurface));
     VkBool32 supported = VK_FALSE;
     CHECK(vkGetPhysicalDeviceSurfaceSupportKHR(gpu, 0, vkSurface, &supported));
@@ -350,20 +404,18 @@ int main(int argc, char** argv)
         .imageFormat = VK_FORMAT_B8G8R8A8_UNORM, .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, .imageExtent = {640, 480}, .imageArrayLayers = 1,
         .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, .preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = VK_PRESENT_MODE_FIFO_KHR, .clipped = VK_TRUE};
-    VkSwapchainKHR swapchain;
     CHECK(vkCreateSwapchainKHR(device, &swapchainInfo, NULL, &swapchain));
     VkImage images[8];
     count = 8;
     CHECK(vkGetSwapchainImagesKHR(device, swapchain, &count, images));
 
     const VkCommandPoolCreateInfo poolInfo = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT};
-    VkCommandPool pool;
     CHECK(vkCreateCommandPool(device, &poolInfo, NULL, &pool));
     const VkCommandBufferAllocateInfo commandInfo = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .commandBufferCount = 1};
     VkCommandBuffer commands;
     CHECK(vkAllocateCommandBuffers(device, &commandInfo, &commands));
     const VkSemaphoreCreateInfo semaphoreInfo = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    VkSemaphore acquired, drawn[8];
+    imageCount = count;
     CHECK(vkCreateSemaphore(device, &semaphoreInfo, NULL, &acquired));
     for (uint32_t i = 0; i < count; i++)
         CHECK(vkCreateSemaphore(device, &semaphoreInfo, NULL, &drawn[i]));
@@ -387,7 +439,7 @@ int main(int argc, char** argv)
         if (!churn && frame % late == 0 && wl_display_dispatch_pending(display) < 0)
         {
             printf("the connection is broken: %d\n", wl_display_get_error(display));
-            return 1;
+            endWith(1);
         }
         if (again > 0 && now() - start > again)
         {
@@ -427,6 +479,9 @@ int main(int argc, char** argv)
             if (useLock)
                 makeInput(1);
             printf("10 frames drawn\n");
+            pthread_t end;
+            if (exitAfter > 0 && pthread_create(&end, NULL, exitThread, NULL) != 0)
+                return 1;
             churnDisplay = display;
             if (churn && pthread_create(&thread, NULL, churnThread, NULL) != 0)
                 churn = 0;
@@ -439,15 +494,12 @@ int main(int argc, char** argv)
         pthread_join(thread, NULL);
         printf("%ld times new objects\n", churned);
     }
-    vkDeviceWaitIdle(device);
-    for (uint32_t i = 0; i < count; i++)
-        vkDestroySemaphore(device, drawn[i], NULL);
-    vkDestroySemaphore(device, acquired, NULL);
-    vkDestroyCommandPool(device, pool, NULL);
-    vkDestroySwapchainKHR(device, swapchain, NULL);
-    vkDestroyDevice(device, NULL);
-    vkDestroySurfaceKHR(instance, vkSurface, NULL);
-    vkDestroyInstance(instance, NULL);
+    if (global)
+    {
+        printf("done\n");
+        return 0;
+    }
+    destroyVulkan();
     // vkPost's library may be gone now, the objects are still there: their events have to go somewhere
     wl_display_roundtrip(display);
     makeInput(useLock);

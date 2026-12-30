@@ -871,7 +871,11 @@ namespace vkPost
         {
             while (wl_display_prepare_read_queue(wayland.display, wayland.queue) != 0)
             {
-                wl_display_dispatch_queue_pending(wayland.display, wayland.queue);
+                // (it fails when the connection is broken, and what waits in the queue stays there)
+                if (wl_display_dispatch_queue_pending(wayland.display, wayland.queue) < 0)
+                {
+                    return;
+                }
             }
             wl_display_flush(wayland.display);
 

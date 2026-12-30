@@ -94,7 +94,7 @@ start() {
     problems+="no frames drawn; "
     return 1
 }
-vulkan() { ENABLE_VKPOST=1 VK_INSTANCE_LAYERS="${LAYERS:-VK_LAYER_KHRONOS_validation}" exec "$VULKAN_APP" "$@"; }
+vulkan() { ENABLE_VKPOST=1 VK_INSTANCE_LAYERS="${LAYERS-VK_LAYER_KHRONOS_validation}" exec "$VULKAN_APP" "$@"; }
 export -f vulkan
 export VULKAN_APP
 
@@ -112,15 +112,55 @@ send() {
 # what the program printed about its input since the last call (a number of movements in a row is one)
 got() {
     sleep "${WAIT:-0.3}"
+    printed_now
+}
+printed_now() {
     local lines
     lines="$(grep -E "^(key|button|wheel|motion|relative)" "$WORK/$name.log")"
     printed="$(tail -n "+$((SEEN + 1))" <<<"$lines" | sed -E 's/^(motion|relative) .*/\1/;s/^wheel.*/wheel/' | uniq | paste -sd, -)"
-    SEEN="$(grep -c . <<<"$lines")"
+    NEXT="$(grep -c . <<<"$lines")"
 }
-# expect <expected> <when>
+# where the program is, if it stands still
+where_is_it() {
+    local before
+    before="$(wc -c <"$WORK/$name.log")"
+    echo "---- $name (process $APP_PID, $(ps -o stat=,time= -p "$APP_PID")):"
+    if command -v gdb >/dev/null; then
+        timeout 60 gdb -p "$APP_PID" -batch -ex "thread apply all bt 24" 2>/dev/null | grep -E '^(Thread|#)' | cut -c1-160 | head -n 60
+    else
+        for thread in /proc/"$APP_PID"/task/*; do echo "$(cat "$thread/comm" "$thread/wchan" "$thread/syscall" 2>/dev/null | tr '\n' ' ')"; done
+    fi
+    sleep 2
+    echo "---- it printed $(($(wc -c <"$WORK/$name.log") - before)) bytes in 2 more seconds"
+}
+# expect <expected> <when>: within 10 seconds (a machine may stand still for a moment), and nothing more after it
 expect() {
     got
-    [ "$printed" = "$1" ] || problems+="$2: the program got \"$printed\" instead of \"$1\"; "
+    for _ in $(seq 50); do
+        [ "$printed" = "$1" ] && break
+        sleep 0.2
+        printed_now
+    done
+    if [ "$printed" = "$1" ]; then
+        sleep 0.2
+        printed_now
+    fi
+    SEEN="$NEXT"
+    [ "$printed" = "$1" ] && return
+    problems+="$2: the program got \"$printed\" instead of \"$1\"; "
+    where_is_it
+}
+# menu <opened|closed>: presses its key and waits until it is
+menu() {
+    local before
+    before="$(grep -c "settings menu $1" "$WORK/$name.log")"
+    send "key 107"
+    for _ in $(seq 100); do
+        [ "$(grep -c "settings menu $1" "$WORK/$name.log")" -gt "$before" ] && return
+        sleep 0.1
+    done
+    problems+="the menu wasn't $1; "
+    where_is_it
 }
 finish() {
     if [ -n "$APP_PID" ]; then
@@ -155,20 +195,24 @@ KEY="key 103 down,key 103 up" CLICK="button 272 down,button 272 up" OPENS="key 1
 # round <movement>: without the menu, with it, after it. movement: what the program calls the mouse's movements
 round() {
     send "at 300 300 640 480" "sleep 300"
-    got
+    got; SEEN="$NEXT"
     send "key 103" "click" "wheel 1" "move 4 4"
     expect "$KEY,$CLICK,wheel,$1" "without the menu"
-    send "key 107" "sleep 300" "key 103" "key 108" "click" "click 273" "wheel 1" "move 5 6" "key 30"
+    menu opened
+    send "sleep 200" "key 103" "key 108" "click" "click 273" "wheel 1" "move 5 6" "key 30"
     expect "$OPENS,$OTHER" "with the menu (only the key that opens it and another key)"
-    grep -q 'settings menu opened' "$WORK/$name.log" || problems+="the menu didn't open; "
     # a key and a button that are let go of only after the menu is closed: the program doesn't know that they were down
-    send "down 108" "button 272 1" "key 107" "sleep 200" "up 108" "button 272 0"
+    send "down 108" "button 272 1"
+    menu closed
+    send "sleep 100" "up 108" "button 272 0"
     expect "" "closing the menu"
-    grep -q 'settings menu closed' "$WORK/$name.log" || problems+="the menu didn't close; "
     send "key 103" "click" "wheel 1" "move 4 4"
     expect "$KEY,$CLICK,wheel,$1" "after the menu"
     # one that was down before is let go of for the program, too, while the menu is open
-    send "down 103" "button 272 1" "key 107" "sleep 200" "up 103" "button 272 0" "sleep 100" "key 107"
+    send "down 103" "button 272 1"
+    menu opened
+    send "sleep 100" "up 103" "button 272 0" "sleep 100"
+    menu closed
     expect "key 103 down,button 272 down,$OPENS,key 103 up,button 272 up" "a key and a button held while the menu opens"
 }
 
@@ -187,18 +231,19 @@ for dispatcher in 0 1; do
     if start "$kind-locked" "" bash -c "vulkan --lock 1 --hide 1 --dispatcher $dispatcher"; then
         round relative
         # the mouse works in the menu, with a pointer that vkPost draws: from a quarter of the picture to an empty place
-        send "key 107" "sleep 300" "move 400 280" "sleep 300"
+        menu opened
+        send "sleep 200" "move 400 280" "sleep 300"
         shot locked
         [ "$(color_at locked 562 406)" = "247,236,237" ] || problems+="no pointer where the mouse is ($(color_at locked 562 406)); "
         [ "$(color_at locked 540 406)" = "$(color_at locked 600 20)" ] || problems+="something else is drawn there; "
-        send "key 107"
+        menu closed
     fi
     finish
 
     if start "$kind-late" "" bash -c "vulkan --late 60 --dispatcher $dispatcher"; then
         # it reads its events only every second: vkPost has opened and closed the menu long before
         WAIT=2
-        got
+        got; SEEN="$NEXT"
         send "key 103" "key 107" "sleep 150" "key 108" "click" "key 107" "sleep 100" "key 103"
         expect "$KEY,$OPENS,$KEY" "all at once"
         WAIT=0.3
@@ -217,15 +262,17 @@ for dispatcher in 0 1; do
     finish
 
     if start "$kind-new-objects" "" bash -c "vulkan --again 4 --lock 1 --dispatcher $dispatcher"; then
-        send "at 300 300 640 480" "key 107" "sleep 200"
-        got
+        send "at 300 300 640 480"
+        menu opened
+        got; SEEN="$NEXT"
         for _ in $(seq 100); do grep -q 'new objects' "$WORK/$name.log" && break; sleep 0.1; done
         grep -q 'new objects' "$WORK/$name.log" || problems+="it has no new objects; "
         sleep 0.5
-        got
+        got; SEEN="$NEXT"
         send "key 103" "click" "wheel 1" "move 5 5" "key 30"
         expect "$OTHER" "with a new keyboard and mouse"
-        send "key 107" "key 103" "click" "move 5 5"
+        menu closed
+        send "key 103" "click" "move 5 5"
         expect "$KEY,$CLICK,relative" "after the menu"
     fi
     finish
@@ -234,7 +281,9 @@ for dispatcher in 0 1; do
         round motion
         [ "$(grep -c 'settings menu opened' "$WORK/$name.log")" = 4 ] || problems+="not both of them opened their menus; "
         # (they look for new objects all the time while the menu is open)
-        send "key 107" "sleep 1500" "key 103" "key 107"
+        menu opened
+        send "sleep 1500" "key 103"
+        menu closed
         expect "$OPENS" "a longer time"
     fi
     finish
@@ -266,11 +315,13 @@ echo "== the pointer over the menu"
 if start hidden-pointer "" bash -c "vulkan --hide 1"; then
     send "at 560 400 640 480" "sleep 300"
     shot before -c
-    send "key 107" "sleep 500"
+    menu opened
+    send "sleep 500"
     shot during -c
     [ "$(color_at before 562 406)" = "$(color_at before 600 20)" ] || problems+="the program doesn't hide the pointer; "
     [ "$(color_at during 562 406)" != "$(color_at during 600 20)" ] || problems+="no pointer with the menu; "
-    send "key 107" "move -200 0" "sleep 300"
+    menu closed
+    send "move -200 0" "sleep 300"
     shot after -c
     [ "$(color_at after 362 406)" = "$(color_at after 600 20)" ] || problems+="the pointer stays after the menu; "
 fi
@@ -285,8 +336,10 @@ clicks() {
     # (the windows at 40,30)
     compositor "$pixels" "$scale" "$([[ "$label" = *-window ]] && echo 'for_window [title="input test"] floating enable, move absolute position 40 30')"
     if start "$label" "" bash -c "vulkan --scale $own"; then
-        send "$@" "at $x $y $units" "sleep 300" "key 107" "sleep 500" "click" "click" "sleep 300"
-        got
+        send "$@" "at $x $y $units" "sleep 300"
+        menu opened
+        send "sleep 300" "click" "sleep 100" "click" "sleep 300"
+        got; SEEN="$NEXT"
         for _ in $(seq 30); do
             changed="$(sed -n 's/^changed=//p' "$WORK"/cache/vkPost/control/*/state 2>/dev/null)"
             [ -n "$changed" ] && break
@@ -306,15 +359,17 @@ clicks scale-1.5-window 1200x900 1.5 1 "800 600" 80 93
 compositor 640x480 1
 echo "== options, an unknown libwayland, a crash"
 if start menu-blocks-game-off "menuBlocksGame=off" bash -c "vulkan"; then
-    send "at 300 300 640 480" "key 107" "sleep 300"
-    got
+    send "at 300 300 640 480"
+    menu opened
+    got; SEEN="$NEXT"
     send "key 103" "click" "wheel 1" "move 4 4"
     expect "$KEY,$CLICK,wheel,motion" "with menuBlocksGame = off"
 fi
 finish
 if start unknown-libwayland "" env VKPOST_TEST_NO_WAYLAND_HOLD=1 bash -c "vulkan"; then
-    send "at 300 300 640 480" "key 107" "sleep 300"
-    got
+    send "at 300 300 640 480"
+    menu opened
+    got; SEEN="$NEXT"
     send "key 103" "click"
     expect "$KEY,$CLICK" "when it can't be done"
     [ "$(grep -c "the settings menu's keys and clicks reach the game too" "$WORK/$name.log")" = 1 ] || problems+="no message, or more than one; "
@@ -330,8 +385,9 @@ if [ -n "${SANITIZER_PRELOAD:-}" ]; then
     echo "SKIP  crash (a build with sanitizers)"
 elif start crash "depthCaptureLive=off;osd=off" env VKPOST_CRASH_GUARD=1 LAYERS=VK_LAYER_VKPOST_test_fault VK_LAYER_PATH="$WORK/layers" \
     VKPOST_TEST_FAULT=crash VKPOST_TEST_FAULT_AT=1 VKPOST_TEST_FAULT_WHEN="$WORK/now" bash -c "vulkan"; then
-    send "at 300 300 640 480" "key 107" "sleep 300"
-    got
+    send "at 300 300 640 480"
+    menu opened
+    got; SEEN="$NEXT"
     send "key 103" "click"
     expect "" "with the menu"
     touch "$WORK/now" # the next call that vkPost makes, for the menu's text
@@ -345,6 +401,27 @@ else
     finish
 fi
 
+echo "== the end of the program (src/program_end.cpp)"
+# exit() in one thread while another one is drawing, and Vulkan objects that are destroyed after main(), as in the
+# destructor of a global object. Without the validation layer, whose own data is gone then
+bad=0
+for n in $(seq "${EXITS:-30}"); do
+    start exit "fpsLimit=0" env LAYERS= bash -c "vulkan --exit 0.$((n % 4))$((RANDOM % 9 + 1))" || break
+    for _ in $(seq 100); do kill -0 "$APP_PID" 2>/dev/null || break; sleep 0.1; done
+    kill -0 "$APP_PID" 2>/dev/null && { where_is_it; kill -9 "$APP_PID"; }
+    wait "$APP_PID" 2>/dev/null || bad=$((bad + 1))
+    APP_PID=""
+    [ -z "$(ls "$WORK/cache/vkPost/control" 2>/dev/null)" ] || { problems+="the folder of its commands is still there; "; break; }
+done
+[ "$bad" = 0 ] || problems+="$bad of ${EXITS:-30} crashed or didn't end; "
+report
+start global-objects "screenshotAtFrame=12;screenshotDir=$WORK/shots" env LAYERS= bash -c "vulkan --global 1 --seconds 0.5"
+wait "$APP_PID" || problems+="exit code $?; "
+APP_PID=""
+grep -q '^destroyed at the end' "$WORK/$name.log" || problems+="it didn't destroy its objects; "
+[ -n "$(ls "$WORK/shots" 2>/dev/null)" ] || problems+="its last screenshot isn't there; "
+report
+
 if [ "$SDL" = 1 ]; then
     echo "== SDL with OpenGL"
     KEY="key Up down,key Up up" CLICK="button 1 down,button 1 up" OPENS="key End down,key End up" OTHER="key A down,key A up"
@@ -355,14 +432,16 @@ if [ "$SDL" = 1 ]; then
     for mode in 1 2; do
         if sdl "$([ "$mode" = 1 ] && echo sdl || echo sdl-relative)" "$mode"; then
             send "at 300 300 640 480" "sleep 300"
-            got
+            got; SEEN="$NEXT"
             send "key 103" "click" "wheel 1" "move 4 4"
             movement="$([ "$mode" = 1 ] && echo motion || echo relative)"
             expect "$KEY,$CLICK,wheel,$movement" "without the menu"
-            send "key 107" "sleep 300" "key 103" "key 108" "click" "wheel 1" "move 5 6" "key 30"
+            menu opened
+            send "sleep 200" "key 103" "key 108" "click" "wheel 1" "move 5 6" "key 30"
             expect "$OPENS,$OTHER" "with the menu"
-            grep -q 'settings menu opened' "$WORK/$name.log" || problems+="the menu didn't open; "
-            send "down 108" "button 272 1" "key 107" "sleep 200" "up 108" "button 272 0"
+            send "down 108" "button 272 1"
+            menu closed
+            send "sleep 100" "up 108" "button 272 0"
             expect "" "closing the menu"
             send "key 103" "wheel 1" "move 4 4"
             expect "$KEY,wheel,$movement" "after the menu"

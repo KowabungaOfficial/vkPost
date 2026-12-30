@@ -43,6 +43,8 @@ namespace vkPost
 
         // waits until every queued screenshot is written
         void flush();
+        // the same before the program ends or the library is unloaded; screenshots after it aren't written
+        void finish();
     } // namespace ScreenshotWriter
 
     // Writes an 8-bit RGB PNG, creating the directory if needed. Returns an error message, empty on success.

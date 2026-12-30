@@ -493,7 +493,7 @@ namespace vkPost
             releaseInput();
 
         // commands from outside, and what this process shows for them
-        if (remoteEnabled)
+        if (remoteEnabled && !ended)
         {
             const uint64_t now = nowNs();
             if (!remote)
@@ -937,6 +937,14 @@ namespace vkPost
 #if VKPOST_XCB
         x11::releaseInput();
 #endif
+    }
+
+    void RuntimeControl::end()
+    {
+        ended = true;
+        releaseInput();
+        gamepad.enable(false);
+        remote.reset();
     }
 
     void RuntimeControl::dropInput()

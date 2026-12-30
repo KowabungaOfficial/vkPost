@@ -18,6 +18,8 @@
 
 ### Fixed
 - Adding the first effect in the settings menu without a config took `cas` away, which is on by default
+- Games could crash when they are quit: when one thread ends the program while another one still draws, and when the game destroys its Vulkan objects at the very end. vkPost stays usable until the process is gone now, and still finishes its last screenshot
+- vkPost could loop forever when the connection to a Wayland compositor breaks while input is waiting
 - What a game writes to the terminal could end up in the middle of one of vkPost's log lines: each line is written in one piece now
 - A quick tap of a menu key could get lost in native Wayland windows while the menu was open, and the keyboard's layout was read again (a few milliseconds) each time the compositor sent it, also when it hadn't changed
 - The mouse in the settings menu pointed at the wrong row in native Wayland windows on screens with a scale (125%, 150%, 200%)
@@ -39,6 +41,7 @@
 - `hud` on moving scenes with a HUD, with one that disappears and on still pictures, in SDR, HDR10 and scRGB, alone and before frame generation and temporal upscaling
 - What a program gets with the settings menu open: native Vulkan and OpenGL programs, a Direct3D 11 program in Wine, and after a crash in vkPost
 - `tests/run-wayland-menu-tests.sh`, in CI: the same in native Wayland windows, with programs of both kinds of listeners, a locked mouse, late reading, new input objects, two vkPosts in one process, scaled screens, a crash in vkPost, SDL with OpenGL, and in `tests/run-proton-wayland-tests.sh` a Direct3D 11 program in GE-Proton, 64 and 32-bit, also with raw input
+- Programs that are quit while they draw, and that destroy their Vulkan objects after `main()`
 - Upscaling in a native Wayland window with resizes, with programs that keep to their own size, and in GE-Proton's Wayland mode
 - The performance mode with a simulated game (vsync, a slow processor, loading screens) and in Vulkan and OpenGL programs
 - Programs that clear their depth in the middle of a frame, in eleven ways in Vulkan, in Direct3D 9, 11 and 12, and in OpenGL and OpenGL ES

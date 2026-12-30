@@ -50,6 +50,7 @@ vkPost_src = [
     'pixels.cpp',
     'presentation.cpp',
     'post.cpp',
+    'program_end.cpp',
     'renderpass.cpp',
     'reshade_common.cpp',
     'reshade_preset.cpp',
@@ -197,6 +198,7 @@ if get_option('opengl')
         'gl/gl_retroarch.cpp',
         'gl/gl_runtime.cpp',
         'gl/gl_state.cpp',
+        'program_end.cpp',
     ]
 
     # the built-in shaders as OpenGL GLSL (see gl/embed_shaders.py)

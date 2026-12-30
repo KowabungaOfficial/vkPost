@@ -40,6 +40,9 @@ namespace vkPost::gl
     // the Wayland display of an EGL application, for the keys
     void useWaylandDisplay(wl_display* display);
 
+    // the program ends (program_end.hpp)
+    void finishControl();
+
     // false when vkPost is bypassed for this application (bypass, bypassApps): the hooks then only pass calls on
     bool enabled();
 
