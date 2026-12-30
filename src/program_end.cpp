@@ -40,12 +40,17 @@ namespace vkPost
         {
             programEnds();
         }
-
-        pid_t threadId()
-        {
-            return pid_t(syscall(SYS_gettid));
-        }
     } // namespace
+
+    pid_t threadId()
+    {
+        return pid_t(syscall(SYS_gettid));
+    }
+
+    bool threadEnded(pid_t thread)
+    {
+        return thread != 0 && access(("/proc/self/task/" + std::to_string(thread)).c_str(), F_OK) != 0;
+    }
 
     void programEnds()
     {
@@ -118,8 +123,7 @@ namespace vkPost
                 return false;
             if (try_lock())
                 return true;
-            if (before != 0 && owner.load(std::memory_order_relaxed) == before
-                && access(("/proc/self/task/" + std::to_string(before)).c_str(), F_OK) != 0)
+            if (owner.load(std::memory_order_relaxed) == before && threadEnded(before))
                 return false;
             if (std::chrono::steady_clock::now() >= end)
                 return false;

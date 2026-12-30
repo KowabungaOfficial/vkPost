@@ -161,6 +161,8 @@ namespace vkPost
     std::unordered_set<void*>                                             d3dInstances;    // DXVK and VKD3D-Proton
 
     OwnedMutex globalLock;
+    // the thread that showed the last frame
+    std::atomic<pid_t> presentingThread{0};
 
     using scoped_lock = std::lock_guard<OwnedMutex>;
 
@@ -180,12 +182,25 @@ namespace vkPost
         turnedOff = true;
         // the frame another thread is at, or a swapchain whose effects are being made
         const bool locked = globalLock.lockAtEnd(longest);
-        // and its frames that are still being drawn (a driver without a graphics card compiles their shaders only now)
-        const uint64_t end = nowNs() + uint64_t(longest.count()) * 1000000;
+        // and its frames that are still being drawn (a driver without a graphics card compiles their shaders only now).
+        // Wine ends the other threads first, maybe with work that these frames wait for, and kills a program that takes
+        // longer than half a second to end: not much longer once the thread that showed the frames is gone
+        constexpr uint64_t ms    = 1000000;
+        uint64_t           end   = nowNs() + uint64_t(longest.count()) * ms;
+        bool               ended = false;
         if (locked && longest.count() > 0 && !crashHappened())
             for (auto& it : swapchainMap)
-                if (const uint64_t now = nowNs(); now < end)
-                    contained([&]() { it.second->waitForSubmissions(end - now); }, [](const std::string&) {});
+                contained(
+                    [&]() {
+                        for (uint64_t now = nowNs(); now < end; now = nowNs())
+                        {
+                            if (!ended && (ended = threadEnded(presentingThread)))
+                                end = std::min(end, now + 100 * ms);
+                            if (it.second->waitForSubmissions(std::min(end - now, 10 * ms)))
+                                break;
+                        }
+                    },
+                    [](const std::string&) {});
         ScreenshotWriter::finish();
         if (!locked)
             return;
@@ -2986,6 +3001,7 @@ namespace vkPost
         // a crash in the thread that writes the screenshots turns vkPost off as well
         if (crashHappened())
             turnedOff = true;
+        presentingThread = threadId();
 
         PresentProgress progress;
         bool            plain  = turnedOff;

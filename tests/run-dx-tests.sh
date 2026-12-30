@@ -273,5 +273,29 @@ wait "$APP_PID" 2>/dev/null
 grep -q 'vkPost err' "$WORK/$name.log" && problems+="$(grep -m1 'vkPost err' "$WORK/$name.log"); "
 if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
 
+# a program that ends while another thread draws: Wine ends the threads first, and kills a program (137) that takes longer
+# than half a second then, so vkPost mustn't wait for frames that never finish. With a busy processor, which leaves them behind
+BUSY=()
+for _ in $(seq $(($(nproc) + 1))); do
+    timeout 300 sh -c 'while :; do :; done' &
+    BUSY+=($!)
+done
+for api in d3d11 d3d12; do
+    name="$api-exit"
+    killed=0
+    : >"$WORK/$name.log"
+    for n in $(seq 8); do
+        (cd "$WORK" && exec env ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info VKPOST_CONFIG="effects=cas:smaa:taa;taaMode=off" \
+            timeout 60 "$WINE" dxtest.exe --api "$api" --frames 1000000 --exit $((1200 + n * 100))) >>"$WORK/$name.log" 2>&1
+        [ $? = 137 ] && killed=$((killed + 1))
+    done
+    problems=""
+    [ "$killed" = 0 ] || problems+="Wine had to kill $killed of 8; "
+    [ "$(tr -d '\r' <"$WORK/$name.log" | grep -ac '^exit')" -ge 6 ] || problems+="the programs didn't get to their end; "
+    grep -qa 'vkPost err' "$WORK/$name.log" && problems+="$(grep -am1 'vkPost err' "$WORK/$name.log"); "
+    if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
+done
+kill "${BUSY[@]}" 2>/dev/null
+
 echo "$PASSED passed, $FAILED failed"
 [ "$FAILED" = 0 ]

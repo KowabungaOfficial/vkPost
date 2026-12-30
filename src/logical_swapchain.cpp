@@ -4,7 +4,7 @@
 
 namespace vkPost
 {
-    void LogicalSwapchain::waitForSubmissions(uint64_t longestNs)
+    bool LogicalSwapchain::waitForSubmissions(uint64_t longestNs)
     {
         std::vector<VkFence> pending;
         for (uint32_t i = 0; i < fences.size(); i++)
@@ -28,7 +28,9 @@ namespace vkPost
             // also on the way to destroying everything: a lost device has nothing to wait for
             if (result != VK_SUCCESS && !(result == VK_TIMEOUT && longestNs != UINT64_MAX))
                 Logger::err("waiting for the last frames failed with VkResult " + std::to_string(result));
+            return result != VK_TIMEOUT;
         }
+        return true;
     }
 
     void LogicalSwapchain::destroyEffectChain()
