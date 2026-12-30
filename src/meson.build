@@ -201,6 +201,10 @@ if get_option('opengl')
         'gl/gl_runtime.cpp',
         'gl/supersampled_modes.cpp',
         'gl/gl_state.cpp',
+        'gl/offscreen.cpp',
+        'gl/real_function.cpp',
+        'gl/x11_screen.cpp',
+        'larger_screen.cpp',
         'program_end.cpp',
     ]
 

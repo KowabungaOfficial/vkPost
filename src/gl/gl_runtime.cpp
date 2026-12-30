@@ -33,6 +33,7 @@
 #include "runtime_control.hpp"
 #include "screenshot.hpp"
 #include "supersampling.hpp"
+#include "x11_screen.hpp"
 #if VKPOST_WAYLAND
 #include "keyboard_input_wayland.hpp"
 #endif
@@ -94,6 +95,7 @@ void main()
             bool        usable = false;
             std::string unusableReason;
             std::string skipReason; // unusable, but on purpose (not an error)
+            bool        onlyScales = false; // supersampling with Zink: the effects are the Vulkan layer's
             Device      device;
             StateBlock  state;
             GLuint      presentProgram  = 0;
@@ -105,6 +107,8 @@ void main()
             GLenum                   format = GL_NONE;
             bool                     built  = false;
             Image                    images[2];
+            Downscaler               downscaler;         // supersampling
+            uint32_t                 gameWidth = 0, gameHeight = 0; // of the game's picture: the window's, without supersampling
             Image                    original;           // without effects, for the before/after view and screenshots
             Image                    multisampleResolve; // for multisampled default framebuffers
             Image                    text;               // on-screen messages
@@ -155,13 +159,6 @@ void main()
                 setUpCrashGuard(config.get());
                 bypassed = isBypassed(config.get());
                 Logger::info("OpenGL application: " + config->getAppName());
-                std::string         error;
-                const Supersampling supersampling = parseSupersampling(config->getOption<std::string>("supersampling", "off"), &error);
-                if (supersampling.on() && !inWine())
-                    Logger::warn("supersampling: not for OpenGL games made for Linux. gamescope can do it, e.g. gamescope -w 3840 -h 2160 "
-                                 "-W 1920 -H 1080 -f -- vkpost %command%");
-                else if (!error.empty() && !inWine()) // (in Wine it was said when the game read its list of resolutions)
-                    Logger::err(error);
                 if (bypassed)
                 {
                     Logger::info("vkPost is bypassed for " + config->getAppName() + " (bypass/bypassApps in the config)");
@@ -200,8 +197,8 @@ void main()
             return false;
         }
 
-        // the context's functions and version; false (with a reason) if vkPost can't work with it
-        bool initContext(ContextState& state, Functions::GetProcAddress getProcAddress)
+        // the context's functions and version; false (with a reason) if vkPost can't work with it. larger: supersampling
+        bool initContext(ContextState& state, Functions::GetProcAddress getProcAddress, bool larger)
         {
             Functions&  gl      = *state.device;
             const char* missing = nullptr;
@@ -281,7 +278,8 @@ void main()
             if (zinkHandledByVulkanLayer() && state.device.renderer.find("zink") != std::string::npos)
             {
                 state.skipReason = "this OpenGL context runs on Vulkan (Zink), vkPost's Vulkan layer applies the effects";
-                return false;
+                state.onlyScales = larger;
+                return larger;
             }
             return true;
         }
@@ -338,6 +336,7 @@ void main()
                     state.device->DeleteFramebuffers(1, framebuffer);
                 *framebuffer = 0;
             }
+            state.downscaler.destroy(state.device);
             state.device.depthTexture = 0;
             state.built = false;
         }
@@ -368,11 +367,13 @@ void main()
                     }
                 }
             }
-            // upscaling, supersampling and the frames presented in between are for Vulkan games only
-            static const std::vector<std::string> vulkanOnly = {"upscale", "renderScale", "upscaleSharpness", "supersampling", "supersamplingSharpness",
-                                                                "frameGeneration", "bfi", "crtBeam", "hdrCalibration"};
+            // upscaling and the frames presented in between are for Vulkan games only
+            static const std::vector<std::string> vulkanOnly = {"upscale", "renderScale", "upscaleSharpness", "frameGeneration", "bfi", "crtBeam", "hdrCalibration"};
             for (auto& setting : generalSettings(config.get()))
             {
+                // (Windows games have a larger resolution in their own settings, which Wine scales)
+                if (inWine() && setting.key.compare(0, 13, "supersampling") == 0)
+                    continue;
                 if (std::find(vulkanOnly.begin(), vulkanOnly.end(), setting.key) == vulkanOnly.end())
                     result.push_back(std::move(setting));
             }
@@ -726,10 +727,11 @@ void main()
             control.reportScreenshots();
         }
 
-        void renderWithState(ContextState& state, uint32_t width, uint32_t height);
+        bool renderWithState(ContextState& state, uint32_t width, uint32_t height, bool larger);
 
-        // the application's state is restored whatever happens
-        void render(ContextState& state, uint32_t width, uint32_t height)
+        // The application's state is restored whatever happens. larger: the game's picture is state.gameWidth x gameHeight;
+        // false if it didn't get into the window
+        bool render(ContextState& state, uint32_t width, uint32_t height, bool larger)
         {
             Functions& gl = *state.device;
             int imageUnits = 0, textureUnitsUsed = textureUnits;
@@ -740,7 +742,11 @@ void main()
             }
             state.state.capture(gl, state.device.compatibility, textureUnitsUsed, imageUnits);
             state.state.setDefaults(gl);
-            contained([&]() { renderWithState(state, width, height); }, [](const std::string& what) { turnOff("drawing a frame", what); });
+            const bool drawn = contained([&]() { return renderWithState(state, width, height, larger); },
+                                         [](const std::string& what) {
+                                             turnOff("drawing a frame", what);
+                                             return false;
+                                         });
             GLenum error = gl.GetError();
             if (error != GL_NO_ERROR)
             {
@@ -754,6 +760,7 @@ void main()
                 }
             }
             state.state.restore(gl);
+            return drawn;
         }
 
         // a depth texture of a size and format, with the framebuffer that writes it
@@ -1010,7 +1017,105 @@ void main()
             return stamps;
         }
 
-        void renderWithState(ContextState& state, uint32_t width, uint32_t height)
+        // copies the back buffer that is current for reading into an image, flipped (resolved first if multisampled)
+        void copyBackBuffer(ContextState& state, const Image& target, GLenum colorBuffer, GLint samples)
+        {
+            Device&        device = state.device;
+            Functions&     gl     = *device;
+            const uint32_t width = target.width, height = target.height;
+            gl.BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            gl.ReadBuffer(colorBuffer);
+            if (samples > 0)
+            {
+                const GLenum copyFormat = resolveFormat(gl, device.es, device.es ? GL_BACK : colorBuffer, target.format);
+                if (state.multisampleResolve.width != width || state.multisampleResolve.height != height
+                    || state.multisampleResolve.format != copyFormat)
+                {
+                    destroyImage(device, state.multisampleResolve);
+                    state.multisampleResolve = createImage(device, copyFormat, width, height);
+                }
+                gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, device.framebuffer);
+                gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, state.multisampleResolve.texture, 0);
+                const GLenum drawBuffer = GL_COLOR_ATTACHMENT0;
+                gl.DrawBuffers(1, &drawBuffer);
+                gl.BlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                gl.BindFramebuffer(GL_READ_FRAMEBUFFER, state.readFramebuffer);
+                gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, state.multisampleResolve.texture, 0);
+                gl.ReadBuffer(GL_COLOR_ATTACHMENT0);
+            }
+            gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, device.framebuffer);
+            for (GLuint i = 0; i < 8; i++)
+            {
+                gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, i == 0 ? target.texture : 0, 0);
+            }
+            gl.FramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+            const GLenum drawBuffer = GL_COLOR_ATTACHMENT0;
+            gl.DrawBuffers(1, &drawBuffer);
+            gl.BlitFramebuffer(0, 0, width, height, 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        }
+
+        // supersampling: the game's picture into the chain's first image
+        void scaleGamePicture(ContextState& state, GLenum colorBuffer, GLint samples)
+        {
+            const Image& target     = state.images[0];
+            Downscaler&  downscaler = state.downscaler;
+            const float  sharpness  = config->getOption<float>("supersamplingSharpness", 0.7f);
+            if (!downscaler.fits(state.gameWidth, state.gameHeight, target.width, target.height, target.format) || downscaler.sharpness != sharpness)
+            {
+                downscaler.create(state.device, state.gameWidth, state.gameHeight, target.width, target.height, target.format, sharpness);
+                Logger::info("supersampling: the game renders at " + std::to_string(state.gameWidth) + "x" + std::to_string(state.gameHeight) + ", the window is "
+                             + std::to_string(target.width) + "x" + std::to_string(target.height));
+            }
+            copyBackBuffer(state, downscaler.game, colorBuffer, samples);
+            downscaler.apply(state.device, target);
+        }
+
+        // into the back buffer, flipped back
+        void present(ContextState& state, const Image& image, GLenum colorBuffer)
+        {
+            Functions& gl = *state.device;
+            gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+            vkPost::gl::drawBuffer(gl, colorBuffer);
+            gl.Viewport(0, 0, image.width, image.height);
+            gl.UseProgram(state.presentProgram);
+            gl.ActiveTexture(GL_TEXTURE0);
+            gl.BindTexture(GL_TEXTURE_2D, image.texture);
+            gl.BindSampler(0, 0);
+            gl.BindVertexArray(state.device.emptyVao);
+            gl.DrawArrays(GL_TRIANGLES, 0, 3);
+        }
+
+        // `supersampling` is for the start of a game: its windows and its settings are made for the screen that it saw then
+        void noteSupersampling(bool larger)
+        {
+            static std::string atStart, told;
+            static bool        first = true;
+            if (inWine()) // (the resolution is in the game's own settings there, see supersampled_modes.hpp)
+                return;
+            const std::string value = config->getOption<std::string>("supersampling", "off");
+            if (first)
+            {
+                // (a window can become a larger one after a few frames, see offscreen::adopt())
+                static int frames = 0;
+                const bool on     = parseSupersampling(value).on();
+                if (!larger && on && ++frames < 10)
+                    return;
+                first   = false;
+                atStart = told = value;
+                if (larger || !on)
+                    return;
+                if (const char* why = x11screen::whyNot())
+                    Logger::warn(std::string("supersampling: not in this window: ") + (*why ? why : "it wasn't opened with X11 by the game itself, SDL or GLFW"));
+                return;
+            }
+            if (value == told)
+                return;
+            told = value;
+            if (value != atStart)
+                control.notify("supersampling: from the next start of the game on");
+        }
+
+        bool renderWithState(ContextState& state, uint32_t width, uint32_t height, bool larger)
         {
             Device&    device = state.device;
             Functions& gl     = *device;
@@ -1024,12 +1129,28 @@ void main()
             GLint        samples     = 0;
             gl.GetIntegerv(GL_SAMPLE_BUFFERS, &samples);
 
+            if (state.onlyScales)
+            {
+                if (!larger)
+                    return true;
+                Image& image = state.images[0];
+                if (image.width != width || image.height != height || image.format != format)
+                {
+                    destroyImage(device, image);
+                    image = createImage(device, format, width, height);
+                }
+                scaleGamePicture(state, colorBuffer, samples);
+                present(state, image, colorBuffer);
+                return true;
+            }
+
             if (!state.built || state.width != width || state.height != height || state.format != format)
             {
                 buildChain(state, width, height, format);
             }
 
             handleControls(state);
+            noteSupersampling(larger);
             control.updatePerformance(nowNs());
 
 #if VKPOST_TESTS
@@ -1049,41 +1170,16 @@ void main()
             const std::string message       = control.visibleMessage();
             control.screenshotRequested     = false;
 
-            if (!effectsActive && !screenshot && message.empty())
+            if (!effectsActive && !screenshot && message.empty() && !larger)
             {
-                return;
+                return true;
             }
 
-            // the back buffer, flipped into the chain's first image (resolved first if multisampled)
-            gl.BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-            gl.ReadBuffer(colorBuffer);
-            if (samples > 0)
-            {
-                const GLenum copyFormat = resolveFormat(gl, device.es, device.es ? GL_BACK : colorBuffer, format);
-                if (state.multisampleResolve.width != width || state.multisampleResolve.height != height
-                    || state.multisampleResolve.format != copyFormat)
-                {
-                    destroyImage(device, state.multisampleResolve);
-                    state.multisampleResolve = createImage(device, copyFormat, width, height);
-                }
-                gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, device.framebuffer);
-                gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, state.multisampleResolve.texture, 0);
-                const GLenum drawBuffer = GL_COLOR_ATTACHMENT0;
-                gl.DrawBuffers(1, &drawBuffer);
-                gl.BlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-                gl.BindFramebuffer(GL_READ_FRAMEBUFFER, state.readFramebuffer);
-                gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, state.multisampleResolve.texture, 0);
-                gl.ReadBuffer(GL_COLOR_ATTACHMENT0);
-            }
-            gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, device.framebuffer);
-            for (GLuint i = 0; i < 8; i++)
-            {
-                gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, i == 0 ? state.images[0].texture : 0, 0);
-            }
-            gl.FramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
-            const GLenum drawBuffer = GL_COLOR_ATTACHMENT0;
-            gl.DrawBuffers(1, &drawBuffer);
-            gl.BlitFramebuffer(0, 0, width, height, 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            // the back buffer, flipped into the chain's first image, or into the one that is scaled to it
+            if (larger)
+                scaleGamePicture(state, colorBuffer, samples);
+            else
+                copyBackBuffer(state, state.images[0], colorBuffer, samples);
 
             const bool needsOriginal = std::any_of(state.effects.begin(), state.effects.end(), [](const auto& e) { return e.effect->usesOriginal(); });
             device.original          = Image();
@@ -1103,7 +1199,7 @@ void main()
             setThreadWantsDepthClears(effectsActive && state.depthCapture);
             if (effectsActive && state.depthCapture)
             {
-                captureDepth(state, width, height, samples);
+                captureDepth(state, state.gameWidth, state.gameHeight, samples);
             }
             else
             {
@@ -1170,16 +1266,8 @@ void main()
                 drawText(state, result, message, split);
             }
 
-            // into the back buffer, flipped back
-            gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-            vkPost::gl::drawBuffer(gl, colorBuffer);
-            gl.Viewport(0, 0, width, height);
-            gl.UseProgram(state.presentProgram);
-            gl.ActiveTexture(GL_TEXTURE0);
-            gl.BindTexture(GL_TEXTURE_2D, result.texture);
-            gl.BindSampler(0, 0);
-            gl.BindVertexArray(device.emptyVao);
-            gl.DrawArrays(GL_TRIANGLES, 0, 3);
+            present(state, result, colorBuffer);
+            return true;
         }
     } // namespace
 
@@ -1209,8 +1297,10 @@ void main()
 
     namespace
     {
-        // the effects of a frame; returns the wait of maxFrameLatency, to be done without the lock
-        std::function<void()> beforeSwapLocked(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress)
+        // The effects of a frame; returns the wait of maxFrameLatency, to be done without the lock. drawn: the picture is in the
+        // window (supersampling)
+        std::function<void()> beforeSwapLocked(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress, uint32_t gameWidth,
+                                               uint32_t gameHeight, bool& drawn)
     {
         if (!context || width == 0 || height == 0)
         {
@@ -1228,7 +1318,7 @@ void main()
         {
             watchForEnd(true);
             slot         = std::make_unique<ContextState>();
-            slot->usable = contained([&]() { return initContext(*slot, getProcAddress); },
+            slot->usable = contained([&]() { return initContext(*slot, getProcAddress, gameWidth && gameHeight); },
                                      [&](const std::string& what) {
                                          turnOff("setting up an OpenGL context", what);
                                          slot->unusableReason = what;
@@ -1260,7 +1350,7 @@ void main()
                 };
                 Logger::remember("GPU: " + text(GL_RENDERER) + ", OpenGL " + text(GL_VERSION) + ", window " + std::to_string(width) + "x" + std::to_string(height));
             }
-            if (!slot->usable && !slot->skipReason.empty())
+            if (!slot->skipReason.empty())
             {
                 Logger::info(slot->skipReason);
             }
@@ -1281,7 +1371,10 @@ void main()
             swaps = true;
             swapping++;
         }
-        render(*slot, width, height);
+        const bool larger = gameWidth && gameHeight;
+        slot->gameWidth   = larger ? gameWidth : width;
+        slot->gameHeight  = larger ? gameHeight : height;
+        drawn             = render(*slot, width, height, larger);
         if (bypassed) // it failed
         {
             return nullptr;
@@ -1312,12 +1405,14 @@ void main()
     }
     } // namespace
 
-    void beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress)
+    bool beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress, uint32_t gameWidth, uint32_t gameHeight)
     {
         watchForEnd();
+        bool drawn = false;
         // the wait for the GPU is done without the lock, other contexts' threads go on meanwhile
-        if (std::function<void()> wait = beforeSwapLocked(context, width, height, getProcAddress))
+        if (std::function<void()> wait = beforeSwapLocked(context, width, height, getProcAddress, gameWidth, gameHeight, drawn))
             wait();
+        return drawn;
     }
 
     void limitFrame(bool afterSwap, uint64_t window)
@@ -1446,7 +1541,7 @@ void main()
         {
             GLint box[4] = {};
             gl.GetIntegerv(GL_SCISSOR_BOX, box);
-            if (uint64_t(std::max(box[2], 0)) * 2 < state.width || uint64_t(std::max(box[3], 0)) * 2 <= state.height)
+            if (uint64_t(std::max(box[2], 0)) * 2 < state.gameWidth || uint64_t(std::max(box[3], 0)) * 2 <= state.gameHeight)
                 return;
         }
         DepthCount&    count    = countDrawn();
@@ -1461,9 +1556,9 @@ void main()
                 state.state.capture(gl, state.device.compatibility, textureUnits);
                 state.state.setDefaults(gl);
                 DepthSource source;
-                if (depthSourceOf(state, drawFramebuffer, state.width, state.height, state.windowSamples, source))
+                if (depthSourceOf(state, drawFramebuffer, state.gameWidth, state.gameHeight, state.windowSamples, source))
                 {
-                    copyDepth(state, source, state.width, state.height);
+                    copyDepth(state, source, state.gameWidth, state.gameHeight);
                     state.earlyFramebuffer = int64_t(source.framebuffer);
                 }
                 state.state.restore(gl);

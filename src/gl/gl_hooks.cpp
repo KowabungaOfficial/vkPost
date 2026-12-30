@@ -3,9 +3,11 @@
 // (SDL, Wine, ...) get these functions from glXGetProcAddress, eglGetProcAddress or dlsym, which are hooked too.
 // wl_display_disconnect is one of them because vkPost listens to the keyboard on the application's connection, and exit
 // because the driver takes itself apart in it. qsort is where Wine sorts the list of screen resolutions that a Windows game
-// can choose from: supersampling adds one there.
+// can choose from: supersampling adds one there. For games made for Linux supersampling needs more functions: the ones that
+// say how large the screen and its windows are (x11_screen.cpp), and the ones that make a window current (offscreen.cpp).
 
 #include <atomic>
+#include <cerrno>
 #include <initializer_list>
 #include <cstdint>
 #include <cstdlib>
@@ -18,17 +20,13 @@
 
 #include "gl_runtime.hpp"
 #include "logger.hpp"
+#include "offscreen.hpp"
 #include "program_end.hpp"
+#include "real_function.hpp"
 #include "supersampled_modes.hpp"
+#include "x11_screen.hpp"
 
-#define VKPOST_EXPORT extern "C" __attribute__((visibility("default")))
-// dlsym can be called before vkPost's library is initialized, e.g. by AddressSanitizer or ThreadSanitizer while they start
-// up (in the sanitizer builds of the tests): the dlsym path is never instrumented
-#if defined(__SANITIZE_THREAD__)
-#define VKPOST_NO_SANITIZE __attribute__((no_sanitize("address", "undefined", "thread")))
-#else
-#define VKPOST_NO_SANITIZE __attribute__((no_sanitize("address", "undefined")))
-#endif
+using namespace vkPost::gl;
 
 namespace
 {
@@ -50,100 +48,9 @@ namespace
     constexpr EGLint  EGL_WIDTH                = 0x3057;
     constexpr EGLint  EGL_DRAW                 = 0x3059;
     constexpr EGLenum EGL_PLATFORM_WAYLAND_KHR = 0x31D8;
+    constexpr EGLenum EGL_PLATFORM_X11_KHR     = 0x31D5;
     constexpr EGLint  EGL_BUFFER_AGE_EXT       = 0x313D; // also EGL_BUFFER_AGE_KHR
     constexpr int     GLX_BACK_BUFFER_AGE_EXT  = 0x20F4;
-
-    using DlsymFn = void* (*) (void*, const char*);
-
-    // glibc's dlsym; ours replaces it for the application. Atomic builtins instead of std::atomic here: those would be
-    // functions of their own, instrumented in sanitizer builds.
-    VKPOST_NO_SANITIZE void* realDlsym(void* handle, const char* name)
-    {
-        static DlsymFn real     = nullptr;
-        DlsymFn        function = __atomic_load_n(&real, __ATOMIC_RELAXED);
-        if (!function)
-        {
-            // dlsym moved to libc with version GLIBC_2.34, before it was in libdl with the architecture's first version
-            static const char* const versions[] = {"GLIBC_2.34", "GLIBC_2.2.5", "GLIBC_2.17", "GLIBC_2.0"};
-            for (const char* version : versions)
-            {
-                function = reinterpret_cast<DlsymFn>(dlvsym(RTLD_NEXT, "dlsym", version));
-                if (function)
-                    break;
-            }
-            if (!function)
-            {
-                return nullptr;
-            }
-            __atomic_store_n(&real, function, __ATOMIC_RELAXED);
-        }
-        return function(handle, name);
-    }
-
-    // The library of a function that vkPost keeps isn't unloaded anymore: applications that end their window system and start it
-    // again (SDL) close the OpenGL libraries, and get them at another place in memory the next time
-    VKPOST_NO_SANITIZE void keepLoaded(void* function)
-    {
-        Dl_info info = {};
-        if (function && dladdr(function, &info) && info.dli_fname)
-            dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE);
-    }
-
-    // a function of the window system library, if the application has loaded it
-    void* findReal(const char* name, std::initializer_list<const char*> libraries)
-    {
-        void* function = realDlsym(RTLD_NEXT, name);
-        for (const char* library : libraries)
-        {
-            if (function)
-                break;
-            // already loaded by the application, maybe with RTLD_LOCAL so that RTLD_NEXT doesn't see it
-            if (void* handle = dlopen(library, RTLD_LAZY | RTLD_NOLOAD))
-            {
-                function = realDlsym(handle, name);
-                dlclose(handle);
-            }
-        }
-        return function;
-    }
-
-    // the real functions behind the hooks; set when the application looks them up, else found on first use
-    enum Library
-    {
-        GLX,
-        EGL,
-        WAYLAND,
-    };
-    struct RealFunction
-    {
-        const char* name;
-        Library     library;
-        void*       function = nullptr; // accessed with atomic builtins
-
-        void* get()
-        {
-            void* f = __atomic_load_n(&function, __ATOMIC_RELAXED);
-            if (!f)
-            {
-                if (library == WAYLAND)
-                    f = findReal(name, {"libwayland-client.so.0"});
-                else if (library == EGL)
-                    f = findReal(name, {"libEGL.so.1", "libEGL.so"});
-                else
-                    f = findReal(name, {"libGLX.so.0", "libGL.so.1", "libGL.so"});
-                keepLoaded(f);
-                __atomic_store_n(&function, f, __ATOMIC_RELAXED);
-            }
-            return f;
-        }
-
-        VKPOST_NO_SANITIZE void offer(void* f)
-        {
-            void* expected = nullptr;
-            if (__atomic_compare_exchange_n(&function, &expected, f, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
-                keepLoaded(f);
-        }
-    };
 
     // whether a function is OpenGL's own, not one of another library that was preloaded (MangoHud, Steam's overlay)
     bool ofOpenGL(void* function)
@@ -224,6 +131,7 @@ namespace
     thread_local bool SwapFunction::inside = false;
 
     SwapFunction realGlXSwapBuffers{{"glXSwapBuffers", GLX}};
+    SwapFunction realGlXSwapBuffersMscOML{{"glXSwapBuffersMscOML", GLX}};
     RealFunction realGlBindFramebuffer{"glBindFramebuffer", GLX};
     RealFunction realGlBindFramebufferEXT{"glBindFramebufferEXT", GLX};
     RealFunction realGlXGetProcAddress{"glXGetProcAddress", GLX};
@@ -245,6 +153,7 @@ namespace
     RealFunction realEglQuerySurface{"eglQuerySurface", EGL};
     RealFunction realEglSetDamageRegionKHR{"eglSetDamageRegionKHR", EGL};
     RealFunction realWlDisplayDisconnect{"wl_display_disconnect", WAYLAND};
+    RealFunction realWlDisplayConnect{"wl_display_connect", WAYLAND};
 
     template<typename T>
     T as(void* function)
@@ -269,54 +178,60 @@ namespace
 
     void beforeGlxSwap(Display* display, GLXDrawable drawable)
     {
-        try
-        {
-            if (!vkPost::gl::enabled())
-                return;
-            auto getCurrentContext  = as<GLXContext (*)()>(realGlXGetCurrentContext.get());
-            auto getCurrentDrawable = as<GLXDrawable (*)()>(realGlXGetCurrentDrawable.get());
-            auto queryDrawable      = as<int (*)(Display*, GLXDrawable, int, unsigned int*)>(realGlXQueryDrawable.get());
-            if (!getCurrentContext || !getCurrentDrawable || !queryDrawable)
-                return;
-            GLXContext context = getCurrentContext();
-            // the effects are drawn in the application's context, which has to be current with this drawable
-            if (!context || getCurrentDrawable() != drawable)
-                return;
-            unsigned int width = 0, height = 0;
-            queryDrawable(display, drawable, GLX_WIDTH, &width);
-            queryDrawable(display, drawable, GLX_HEIGHT, &height);
-            vkPost::gl::beforeSwap(context, width, height, glxProcAddress);
-        }
-        catch (const std::exception& e)
-        {
-            vkPost::Logger::err(std::string("vkPost: ") + e.what());
-        }
+        auto getCurrentContext  = as<GLXContext (*)()>(realGlXGetCurrentContext.get());
+        auto getCurrentDrawable = as<GLXDrawable (*)()>(realGlXGetCurrentDrawable.get());
+        auto queryDrawable      = as<int (*)(Display*, GLXDrawable, int, unsigned int*)>(realGlXQueryDrawable.get());
+        if (!getCurrentContext || !getCurrentDrawable || !queryDrawable)
+            return;
+        GLXContext context = getCurrentContext();
+        // the effects are drawn in the application's context, which has to be current with this drawable
+        if (!context || getCurrentDrawable() != drawable)
+            return;
+        unsigned int width = 0, height = 0;
+        queryDrawable(display, drawable, GLX_WIDTH, &width);
+        queryDrawable(display, drawable, GLX_HEIGHT, &height);
+        vkPost::gl::beforeSwap(context, width, height, glxProcAddress);
     }
 
     void beforeEglSwap(EGLDisplay display, EGLSurface surface)
     {
+        auto getCurrentContext = as<EGLContext (*)()>(realEglGetCurrentContext.get());
+        auto getCurrentSurface = as<EGLSurface (*)(EGLint)>(realEglGetCurrentSurface.get());
+        auto querySurface      = as<EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, EGLint*)>(realEglQuerySurface.get());
+        if (!getCurrentContext || !getCurrentSurface || !querySurface)
+            return;
+        EGLContext context = getCurrentContext();
+        if (!context || getCurrentSurface(EGL_DRAW) != surface)
+            return;
+        EGLint width = 0, height = 0;
+        querySurface(display, surface, EGL_WIDTH, &width);
+        querySurface(display, surface, EGL_HEIGHT, &height);
+        if (width > 0 && height > 0)
+            vkPost::gl::beforeSwap(context, uint32_t(width), uint32_t(height), eglProcAddress);
+    }
+
+    // The effects, in the application's context. larger: supersampling, the game's picture is scaled into the window
+    void beforeSwap(void* display, unsigned long drawable, bool egl, offscreen::Frame* larger)
+    {
+        bool scaled = false;
         try
         {
-            if (!vkPost::gl::enabled())
-                return;
-            auto getCurrentContext = as<EGLContext (*)()>(realEglGetCurrentContext.get());
-            auto getCurrentSurface = as<EGLSurface (*)(EGLint)>(realEglGetCurrentSurface.get());
-            auto querySurface      = as<EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, EGLint*)>(realEglQuerySurface.get());
-            if (!getCurrentContext || !getCurrentSurface || !querySurface)
-                return;
-            EGLContext context = getCurrentContext();
-            if (!context || getCurrentSurface(EGL_DRAW) != surface)
-                return;
-            EGLint width = 0, height = 0;
-            querySurface(display, surface, EGL_WIDTH, &width);
-            querySurface(display, surface, EGL_HEIGHT, &height);
-            if (width > 0 && height > 0)
-                vkPost::gl::beforeSwap(context, uint32_t(width), uint32_t(height), eglProcAddress);
+            if (vkPost::gl::enabled())
+            {
+                if (larger)
+                    scaled = vkPost::gl::beforeSwap(larger->context, larger->width, larger->height, egl ? eglProcAddress : glxProcAddress, larger->gameWidth, larger->gameHeight);
+                else if (egl)
+                    beforeEglSwap(display, EGLSurface(drawable));
+                else
+                    beforeGlxSwap(display, drawable);
+            }
         }
         catch (const std::exception& e)
         {
             vkPost::Logger::err(std::string("vkPost: ") + e.what());
         }
+        if (larger && !scaled && larger->width && larger->height)
+            offscreen::scaleSimply(*larger);
     }
 
     // a native display of eglGetDisplay is a Wayland display if it starts with a pointer to wl_display_interface
@@ -348,19 +263,51 @@ namespace
     }
 } // namespace
 
+namespace
+{
+    // The game shows a frame: the effects, the frame limit, and show(), which calls the function with what it is to show
+    template<typename Show>
+    void showFrame(void* display, unsigned long drawable, bool egl, void* function, Show&& show)
+    {
+        offscreen::Frame frame;
+        const bool       larger = offscreen::beginFrame(display, drawable, egl, frame);
+        beforeSwap(display, drawable, egl, larger ? &frame : nullptr);
+        vkPost::gl::limitFrame(false, drawable);
+        if (larger)
+            offscreen::beforeShow(frame, !ofOpenGL(function));
+        show(larger ? frame.window : egl ? drawable : offscreen::shown(display, drawable));
+        if (larger)
+            offscreen::endFrame(frame);
+        else
+            offscreen::adopt(display, drawable, egl);
+        vkPost::gl::limitFrame(true, drawable);
+    }
+} // namespace
+
 VKPOST_EXPORT void glXSwapBuffers(Display* display, GLXDrawable drawable)
 {
     auto real = as<void (*)(Display*, GLXDrawable)>(realGlXSwapBuffers.after());
     const SwapFunction::Showing showing;
+    if (!real)
+        return;
     if (showing.first)
-    {
-        beforeGlxSwap(display, drawable);
-        vkPost::gl::limitFrame(false, uint64_t(drawable));
-    }
-    if (real)
+        showFrame(display, drawable, false, reinterpret_cast<void*>(real), [&](unsigned long shown) { real(display, shown); });
+    else
         real(display, drawable);
-    if (showing.first)
-        vkPost::gl::limitFrame(true, uint64_t(drawable));
+}
+
+// GLX_OML_sync_control
+VKPOST_EXPORT int64_t glXSwapBuffersMscOML(Display* display, GLXDrawable drawable, int64_t target, int64_t divisor, int64_t remainder)
+{
+    auto real = as<int64_t (*)(Display*, GLXDrawable, int64_t, int64_t, int64_t)>(realGlXSwapBuffersMscOML.after());
+    const SwapFunction::Showing showing;
+    if (!real)
+        return -1;
+    if (!showing.first)
+        return real(display, drawable, target, divisor, remainder);
+    int64_t result = -1;
+    showFrame(display, drawable, false, reinterpret_cast<void*>(real), [&](unsigned long shown) { result = real(display, shown, target, divisor, remainder); });
+    return result;
 }
 
 // The effects write the whole back buffer, so after a swap it holds vkPost's picture, not the application's: one that draws
@@ -369,8 +316,18 @@ VKPOST_EXPORT void glXSwapBuffers(Display* display, GLXDrawable drawable)
 VKPOST_EXPORT void glXQueryDrawable(Display* display, GLXDrawable drawable, int attribute, unsigned int* value)
 {
     auto real = as<void (*)(Display*, GLXDrawable, int, unsigned int*)>(realGlXQueryDrawable.get());
+    if (real && value && (attribute == GLX_WIDTH || attribute == GLX_HEIGHT) && x11screen::active())
+    {
+        unsigned int width = 0, height = 0;
+        real(display, offscreen::shown(display, drawable), GLX_WIDTH, &width);
+        real(display, offscreen::shown(display, drawable), GLX_HEIGHT, &height);
+        int w = int(width), h = int(height);
+        offscreen::tellSize(display, drawable, false, w, h);
+        *value = unsigned(attribute == GLX_WIDTH ? w : h);
+        return;
+    }
     if (real)
-        real(display, drawable, attribute, value);
+        real(display, offscreen::shown(display, drawable), attribute, value);
     if (attribute == GLX_BACK_BUFFER_AGE_EXT && value && vkPost::gl::enabled())
         *value = 0;
 }
@@ -378,6 +335,7 @@ VKPOST_EXPORT void glXQueryDrawable(Display* display, GLXDrawable drawable, int 
 VKPOST_EXPORT void glXDestroyContext(Display* display, GLXContext context)
 {
     vkPost::gl::contextDestroyed(context);
+    offscreen::contextDestroyed(context);
     if (auto real = as<void (*)(Display*, GLXContext)>(realGlXDestroyContext.get()))
         real(display, context);
 }
@@ -405,49 +363,56 @@ VKPOST_EXPORT EGLBoolean eglSwapBuffers(EGLDisplay display, EGLSurface surface)
 {
     auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface)>(realEglSwapBuffers.after());
     const SwapFunction::Showing showing;
-    if (showing.first)
-    {
-        beforeEglSwap(display, surface);
-        vkPost::gl::limitFrame(false, uint64_t(uintptr_t(surface)));
-    }
-    const EGLBoolean result = real ? real(display, surface) : 0;
-    if (showing.first)
-        vkPost::gl::limitFrame(true, uint64_t(uintptr_t(surface)));
+    if (!real)
+        return 0;
+    if (!showing.first)
+        return real(display, surface);
+    EGLBoolean result = 0;
+    showFrame(display, uintptr_t(surface), true, reinterpret_cast<void*>(real), [&](unsigned long shown) { result = real(display, EGLSurface(shown)); });
     return result;
 }
 
+namespace
+{
+    using SwapWithDamage = EGLBoolean (*)(EGLDisplay, EGLSurface, const EGLint*, EGLint);
+
+    EGLBoolean swapWithDamage(SwapFunction& function, EGLDisplay display, EGLSurface surface, const EGLint* rects, EGLint count)
+    {
+        auto real = as<SwapWithDamage>(function.after());
+        const SwapFunction::Showing showing;
+        if (!real)
+            return 0;
+        if (!showing.first)
+            return real(display, surface, rects, count);
+        // the effects change the whole image: the damage is everything
+        EGLBoolean result = 0;
+        showFrame(display, uintptr_t(surface), true, reinterpret_cast<void*>(real), [&](unsigned long shown) { result = real(display, EGLSurface(shown), rects, 0); });
+        return result;
+    }
+} // namespace
+
 VKPOST_EXPORT EGLBoolean eglSwapBuffersWithDamageKHR(EGLDisplay display, EGLSurface surface, const EGLint* rects, EGLint count)
 {
-    auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface, const EGLint*, EGLint)>(realEglSwapBuffersWithDamageKHR.after());
-    const SwapFunction::Showing showing;
-    if (!showing.first)
-        return real ? real(display, surface, rects, count) : 0;
-    beforeEglSwap(display, surface);
-    vkPost::gl::limitFrame(false, uint64_t(uintptr_t(surface)));
-    // the effects change the whole image: the damage is everything
-    const EGLBoolean result = real ? real(display, surface, rects, 0) : 0;
-    vkPost::gl::limitFrame(true, uint64_t(uintptr_t(surface)));
-    return result;
+    return swapWithDamage(realEglSwapBuffersWithDamageKHR, display, surface, rects, count);
 }
 
 VKPOST_EXPORT EGLBoolean eglSwapBuffersWithDamageEXT(EGLDisplay display, EGLSurface surface, const EGLint* rects, EGLint count)
 {
-    auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface, const EGLint*, EGLint)>(realEglSwapBuffersWithDamageEXT.after());
-    const SwapFunction::Showing showing;
-    if (!showing.first)
-        return real ? real(display, surface, rects, count) : 0;
-    beforeEglSwap(display, surface);
-    vkPost::gl::limitFrame(false, uint64_t(uintptr_t(surface)));
-    // the effects change the whole image: the damage is everything
-    const EGLBoolean result = real ? real(display, surface, rects, 0) : 0;
-    vkPost::gl::limitFrame(true, uint64_t(uintptr_t(surface)));
-    return result;
+    return swapWithDamage(realEglSwapBuffersWithDamageEXT, display, surface, rects, count);
 }
 
 VKPOST_EXPORT EGLBoolean eglQuerySurface(EGLDisplay display, EGLSurface surface, EGLint attribute, EGLint* value)
 {
     auto       real   = as<EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, EGLint*)>(realEglQuerySurface.get());
     EGLBoolean result = real ? real(display, surface, attribute, value) : 0;
+    if (result && value && (attribute == EGL_WIDTH || attribute == EGL_HEIGHT) && x11screen::active())
+    {
+        EGLint width = 0, height = 0;
+        real(display, surface, EGL_WIDTH, &width);
+        real(display, surface, EGL_HEIGHT, &height);
+        if (offscreen::tellSize(display, uintptr_t(surface), true, width, height))
+            *value = attribute == EGL_WIDTH ? width : height;
+    }
     // as glXQueryDrawable: the back buffer has vkPost's picture, the application has to draw everything
     if (result && attribute == EGL_BUFFER_AGE_EXT && value && vkPost::gl::enabled())
         *value = 0;
@@ -469,6 +434,7 @@ VKPOST_EXPORT EGLBoolean eglSetDamageRegionKHR(EGLDisplay display, EGLSurface su
 VKPOST_EXPORT EGLBoolean eglDestroyContext(EGLDisplay display, EGLContext context)
 {
     vkPost::gl::contextDestroyed(context);
+    offscreen::contextDestroyed(context);
     auto real = as<EGLBoolean (*)(EGLDisplay, EGLContext)>(realEglDestroyContext.get());
     return real ? real(display, context) : 0;
 }
@@ -480,6 +446,37 @@ VKPOST_EXPORT void wl_display_disconnect(wl_display* display)
     vkPost::gl::waylandDisplayCloses(display);
     if (auto real = as<void (*)(wl_display*)>(realWlDisplayDisconnect.get()))
         real(display);
+}
+
+// Supersampling: a game that gets a larger screen has it on X11 (XWayland), so there's no Wayland for it
+VKPOST_EXPORT wl_display* wl_display_connect(const char* name)
+{
+    auto real = as<wl_display* (*) (const char*)>(realWlDisplayConnect.get());
+    if (real && x11screen::useX11(__builtin_return_address(0), true))
+    {
+        errno = ENOENT;
+        return nullptr;
+    }
+    return real ? real(name) : nullptr;
+}
+
+// GLFW (Minecraft) asks for the kind of session, and then has no second choice. Every program and its libraries call this:
+// nothing but that one name is looked at
+VKPOST_EXPORT VKPOST_NO_SANITIZE char* getenv(const char* name) noexcept
+{
+    using GetenvFn       = char* (*) (const char*);
+    static GetenvFn real = nullptr;
+    GetenvFn        get  = __atomic_load_n(&real, __ATOMIC_RELAXED);
+    if (!get)
+    {
+        get = as<GetenvFn>(realDlsym(RTLD_NEXT, "getenv"));
+        __atomic_store_n(&real, get, __ATOMIC_RELAXED);
+    }
+    char* value = get(name);
+    if (!value || name[0] != 'X' || std::strcmp(name, "XDG_SESSION_TYPE") != 0 || std::strcmp(value, "wayland") != 0)
+        return value;
+    static char x11[] = "x11";
+    return x11screen::useX11(__builtin_return_address(0), false) ? x11 : value;
 }
 
 // The program ends, maybe in one thread while another one still draws: vkPost finishes first
@@ -518,7 +515,10 @@ VKPOST_EXPORT EGLDisplay eglGetDisplay(void* native)
 {
     auto real = as<EGLDisplay (*)(void*)>(realEglGetDisplay.get());
     checkWaylandDisplay(native);
-    return real ? real(native) : nullptr;
+    EGLDisplay display = real ? real(native) : nullptr;
+    if (display && (!native || x11screen::isConnection(native)))
+        offscreen::eglDisplayIsX11(display);
+    return display;
 }
 
 VKPOST_EXPORT EGLDisplay eglGetPlatformDisplay(EGLenum platform, void* native, const EGLAttrib* attributes)
@@ -526,7 +526,10 @@ VKPOST_EXPORT EGLDisplay eglGetPlatformDisplay(EGLenum platform, void* native, c
     auto real = as<EGLDisplay (*)(EGLenum, void*, const EGLAttrib*)>(realEglGetPlatformDisplay.get());
     if (platform == EGL_PLATFORM_WAYLAND_KHR)
         vkPost::gl::useWaylandDisplay(static_cast<wl_display*>(native));
-    return real ? real(platform, native, attributes) : nullptr;
+    EGLDisplay display = real ? real(platform, native, attributes) : nullptr;
+    if (display && platform == EGL_PLATFORM_X11_KHR)
+        offscreen::eglDisplayIsX11(display);
+    return display;
 }
 
 VKPOST_EXPORT EGLDisplay eglGetPlatformDisplayEXT(EGLenum platform, void* native, const EGLint* attributes)
@@ -534,7 +537,10 @@ VKPOST_EXPORT EGLDisplay eglGetPlatformDisplayEXT(EGLenum platform, void* native
     auto real = as<EGLDisplay (*)(EGLenum, void*, const EGLint*)>(realEglGetPlatformDisplayEXT.get());
     if (platform == EGL_PLATFORM_WAYLAND_KHR)
         vkPost::gl::useWaylandDisplay(static_cast<wl_display*>(native));
-    return real ? real(platform, native, attributes) : nullptr;
+    EGLDisplay display = real ? real(platform, native, attributes) : nullptr;
+    if (display && platform == EGL_PLATFORM_X11_KHR)
+        offscreen::eglDisplayIsX11(display);
+    return display;
 }
 
 VKPOST_EXPORT void* eglGetProcAddress(const char* name)
@@ -653,6 +659,19 @@ VKPOST_EXPORT void glBindFramebufferEXT(unsigned target, unsigned framebuffer)
         real(target, framebuffer);
 }
 
+// how the Vulkan layer knows that supersampling with Zink is done here
+VKPOST_EXPORT int vkPostGlSupersamples()
+{
+    return 1;
+}
+
+// Called by vkPost's Vulkan layer when a game (not Zink) makes a Vulkan surface of its X11 window: supersampling is the
+// layer's there, and the game's screen is what it is again
+VKPOST_EXPORT void vkPostGlVulkanWindow()
+{
+    x11screen::vulkanWindow();
+}
+
 // looked up by vkPost's Vulkan layer when Mesa's Zink creates a Vulkan instance, see vulkanLayerHandlesZink
 VKPOST_EXPORT void vkPostGlZinkUsesVulkanLayer()
 {
@@ -663,7 +682,7 @@ VKPOST_EXPORT void vkPostGlZinkUsesVulkanLayer()
 VKPOST_EXPORT VKPOST_NO_SANITIZE void* dlsym(void* __restrict handle, const char* __restrict name) noexcept
 {
     void* function = realDlsym(handle, name);
-    if (!function || (name[0] != 'g' && name[0] != 'e' && name[0] != 'w') || !hookDlsym())
+    if (!function || (name[0] != 'g' && name[0] != 'e' && name[0] != 'w' && name[0] != 'X') || !hookDlsym())
         return function;
     if (void* hook = hookFor(name, function))
         return hook;
@@ -672,18 +691,12 @@ VKPOST_EXPORT VKPOST_NO_SANITIZE void* dlsym(void* __restrict handle, const char
 
 namespace
 {
-    struct Hook
-    {
-        const char*   name;
-        void*         hook;
-        RealFunction* real;
-    };
-
     // the functions that are handed out instead of the real ones
     VKPOST_NO_SANITIZE void* hookFor(const char* name, void* real)
     {
         static const Hook hooks[] = {
             {"glXSwapBuffers", reinterpret_cast<void*>(&glXSwapBuffers), &realGlXSwapBuffers},
+            {"glXSwapBuffersMscOML", reinterpret_cast<void*>(&glXSwapBuffersMscOML), &realGlXSwapBuffersMscOML},
             {"glXGetProcAddressARB", reinterpret_cast<void*>(&glXGetProcAddressARB), &realGlXGetProcAddressARB},
             {"glXGetProcAddress", reinterpret_cast<void*>(&glXGetProcAddress), &realGlXGetProcAddress},
             {"glXDestroyContext", reinterpret_cast<void*>(&glXDestroyContext), &realGlXDestroyContext},
@@ -698,20 +711,18 @@ namespace
             {"eglQuerySurface", reinterpret_cast<void*>(&eglQuerySurface), &realEglQuerySurface},
             {"eglSetDamageRegionKHR", reinterpret_cast<void*>(&eglSetDamageRegionKHR), &realEglSetDamageRegionKHR},
             {"wl_display_disconnect", reinterpret_cast<void*>(&wl_display_disconnect), &realWlDisplayDisconnect},
+            {"wl_display_connect", reinterpret_cast<void*>(&wl_display_connect), &realWlDisplayConnect},
             {"glXQueryDrawable", reinterpret_cast<void*>(&glXQueryDrawable), &realGlXQueryDrawable},
             {"glBindFramebuffer", reinterpret_cast<void*>(&glBindFramebuffer), &realGlBindFramebuffer},
             {"glBindFramebufferEXT", reinterpret_cast<void*>(&glBindFramebufferEXT), &realGlBindFramebufferEXT},
         };
         for (const Hook& hook : hooks)
-        {
             if (std::strcmp(name, hook.name) == 0)
-            {
-                // dlsym(RTLD_DEFAULT, ...) finds the hook itself (vkPost is loaded first): that's no real function
-                if (real != hook.hook)
-                    hook.real->offer(real);
-                return hook.hook;
-            }
-        }
+                return hookOf(hook, real);
+        if (name[0] == 'X')
+            return x11screen::hookFor(name, real);
+        if (void* hook = offscreen::hookFor(name, real))
+            return hook;
 #define VKPOST_GL_HOOK(name, parameters, arguments, value) {#name, reinterpret_cast<void*>(&name), &real_##name},
         static const Hook drawHooks[] = {VKPOST_GL_DRAWS(VKPOST_GL_HOOK) VKPOST_GL_DEPTH_CLEARS(VKPOST_GL_HOOK)};
         if (std::strncmp(name, "glDraw", 6) != 0 && std::strncmp(name, "glMultiDraw", 11) != 0 && std::strncmp(name, "glC", 3) != 0
@@ -721,8 +732,7 @@ namespace
         {
             if (std::strcmp(name, hook.name) != 0)
                 continue;
-            if (real != hook.hook)
-                hook.real->offer(real);
+            hookOf(hook, real);
             // the application's draws only take the way through vkPost when it needs them
             return vkPost::gl::followsDepth() ? hook.hook : nullptr;
         }

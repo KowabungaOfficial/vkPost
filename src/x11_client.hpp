@@ -37,6 +37,9 @@ namespace vkPost
         // the name of the monitor (RandR, e.g. "DP-1") the middle of the window is on, "" if unknown
         std::string monitorOf(uint32_t window);
 
+        // the size of the primary monitor, or the first one; false if unknown
+        bool monitorSize(uint32_t& width, uint32_t& height);
+
         // the refresh rate (Hz) of the monitor the window's middle is on (RandR), or the fastest one's; 0 if unknown
         double refreshRateOf(uint32_t window);
 

@@ -54,7 +54,7 @@ vkPost is a continuation of where vkBasalt left off.
 | HDR games | | **`hdrtonemap`**: highlights rolled off to your screen's peak brightness, raised blacks made black, saturation and brightness |
 | Input lag | | **Low latency mode** (`maxFrameLatency`): the game waits for the GPU instead of queuing frames |
 | Upscaling | | **`upscale = fsr`** (FSR 1 with RCAS), `nis` (NVIDIA Image Scaling), `temporal` (a temporal upscaler from the frames before), `sharp` (sharp bilinear), `integer` and `bilinear`: the game renders at `renderScale` of the window and vkPost upscales it |
-| Supersampling | | **[`supersampling = 2`](#supersampling)**: the game renders at 4K for a 1080p screen, for smooth edges in older games (like DSR and VSR). Vulkan games by themselves, Windows games by a new resolution in their settings |
+| Supersampling | | **[`supersampling = 2`](#supersampling)**: the game renders at 4K for a 1080p screen, for smooth edges in older games (like DSR and VSR). Vulkan and OpenGL games made for Linux by themselves, Windows games by a new resolution in their settings |
 | Frame generation | | **`frameGeneration = on`**, `3`, `4` or `adaptive`: one to three frames between each two of the game's, from the motion vkPost estimates, for 2x to 4x the frames on screen; adaptive picks the number that fills the screen's refresh rate |
 | Motion clarity on high refresh rate screens | | **Black frame insertion** (`bfi = on`) and a **CRT beam simulator** (`crtBeam = on`): sharp motion like a CRT |
 | Controllers | | **Controller buttons** for every key action (`toggleButton = Back+RB`), and the settings menu with the D-pad |
@@ -522,13 +522,20 @@ On X11 and XWayland, DXVK and VKD3D-Proton games render at the resolution set in
 
 **Vulkan games made for Linux** take the larger size by themselves, on X11, XWayland and in native Wayland windows, also when you change it while the game runs. vkPost scales the picture down in linear light, so a bright line on a dark wall stays as bright as it is, with a filter that leaves no halos around edges; `supersamplingSharpness` makes it softer or sharper (0.0 to 1.0, default 0.7). The effects run afterwards, on your screen's pixels: they look and cost the same as without it.
 
+**OpenGL games made for Linux** see a screen with that many pixels, so they render at them in fullscreen, and vkPost scales the picture down in the same way. Start the game with [`vkpost %command%`](#-how-to-enable), and start it again after you changed `supersampling`.
+
+- If the game has a resolution in its settings, choose the new, larger one.
+- Play in fullscreen. In a window the game renders as many pixels as before, so with `supersampling = 2` its window is half as wide and high; make it larger.
+- On Wayland the game uses XWayland while supersampling is on. Without XWayland it runs as before, and the log says so.
+- It works in games that open their window with SDL, GLFW or X11, which is nearly every one: tested with SuperTuxKart, OpenArena, SuperTux, Teeworlds, Extreme Tux Racer and programs made with SDL 2, SDL 3, GLFW and Godot. The mouse, the settings menu and overlays like MangoHud work as before.
+
 **Windows games** (Direct3D, Vulkan or OpenGL) choose their resolution themselves, from a list. With Proton 10 or later that list has the larger one then:
 
 1. Set `supersampling = 2` in the config, for all games or for this one.
 2. Start the game with [`vkpost %command%`](#-how-to-enable) in the launch options (`ENABLE_VKPOST=1` isn't enough for this).
 3. Choose the new resolution in the game's settings, in fullscreen. Proton scales the picture to your screen, and vkPost's effects run on it.
 
-A game that only has "borderless" or "windowed" uses the size of the desktop and stays as it is. In gamescope, which the Steam Deck's Gaming Mode uses, set the resolution there instead: "Game Resolution" in the game's properties in Steam, or gamescope's own options. That's also the way for OpenGL games made for Linux: `gamescope -w 3840 -h 2160 -W 1920 -H 1080 -f -- vkpost %command%`.
+A game that only has "borderless" or "windowed" uses the size of the desktop and stays as it is. In gamescope, which the Steam Deck's Gaming Mode uses, set the resolution of Windows games there instead: "Game Resolution" in the game's properties in Steam, or gamescope's own options, e.g. `gamescope -w 3840 -h 2160 -W 1920 -H 1080 -f -- vkpost %command%`.
 
 The HUD and text of some games get small at high resolutions; try 1.5 there. `supersampling` and `upscale` don't go together, `supersampling` wins.
 
@@ -960,6 +967,8 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bo
 `tests/picture_test.py builddir` puts every effect on a picture, in a Vulkan and in an OpenGL program: the built-in effects have to do what they are for, and they and every shader of the collections in `RESHADE_SHADERS` the same in both (needs numpy and Pillow, and an X display). `tests/settings_app_test.py builddir` tests the settings app.
 
 `tests/run-gl-tests.sh builddir` tests the OpenGL version (build with `-Dtests=true`; the test programs need the OpenGL, EGL and X11 development files, and SDL2 for the SDL tests): GLX and EGL contexts, core, compatibility and legacy profiles, OpenGL ES 3.2 (also as if the driver had none of the optional ES extensions, with `VKPOST_GL_HIDE_EXTENSIONS`), OpenGL loaded directly or with `dlopen` and `dlsym` like SDL does, multisampled windows, resizes and framebuffer objects left bound, with debug contexts that report every OpenGL error vkPost would cause and a check of the program's OpenGL state after every frame. It checks what the window shows for every built-in effect, ReShade shaders (also the image orientation and passes that write the back buffer), the keys, screenshots, the before/after view, messages, presets, the launcher with OpenGL and Vulkan programs, OpenGL on Zink with both the OpenGL library and the Vulkan layer (the effects must be applied once), `--zink`, another overlay like MangoHud before and after vkPost, and SDL programs on X11 and on native Wayland (with sway), also ones that are quit while they draw or that start their window system again with OpenGL at another place in memory. It also checks depth from the window and from framebuffer objects, multisampled ones too, the control from outside with the `vkpost` command and the Decky plugin's backend, and `vkpost shaders` (CI downloads the collections it tests with it). `RESHADE_SHADERS` works like for the runtime tests, and runs every shader in desktop OpenGL and in OpenGL ES (`tests/reshade-expected-skips-es.txt` lists the ones ES can't run).
+
+`tests/run-gl-supersampling-tests.sh builddir` tests supersampling for OpenGL games made for Linux: an SDL game says what it sees of its screen, its window and the mouse, and draws a pattern as fine as its pixels, which is an even grey on the screen if it was rendered larger and scaled down right. With GLX and EGL, core and old contexts, OpenGL ES, multisampled windows, several factors, clicks and mouse positions, windows that change their size, threads with a window each, message boxes, crashes in vkPost, libraries that get between the game and vkPost, games that draw with Vulkan, Zink, and Wayland sessions with XWayland (with openbox, sway and Xwayland installed).
 
 `tests/run-desktop-tests.sh builddir` checks `vkpost desktop`: the shaders it writes for Hyprland, KDE Plasma, GNOME and picom compile, the desktops' tools are called as they expect (with stand-ins), and with picom installed, on X11, that the screen really changes and changes back.
 
