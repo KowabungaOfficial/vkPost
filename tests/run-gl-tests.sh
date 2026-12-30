@@ -45,7 +45,7 @@ trap cleanup EXIT
 if [ -z "${DISPLAY:-}" ]; then
     for n in $(seq 80 89); do
         if [ ! -e "/tmp/.X11-unix/X$n" ]; then
-            Xvfb ":$n" -screen 0 1280x1024x24 >/dev/null 2>&1 &
+            Xvfb ":$n" -noreset -screen 0 1280x1024x24 >/dev/null 2>&1 &
             XVFB_PID=$!
             export DISPLAY=":$n"
             sleep 2

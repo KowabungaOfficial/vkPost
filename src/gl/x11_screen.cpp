@@ -830,10 +830,14 @@ namespace vkPost::gl::x11screen
     bool useX11(const void* caller, bool connects)
     {
         // the first answer is the answer: a program that asks for the kind of session and connects then
-        static std::mutex           mutex;
-        static int                  decided = 0; // 1 yes, 2 no
-        std::lock_guard<std::mutex> lock(mutex);
-        if (decided == 2 || !configured().on())
+        static std::mutex mutex;
+        static int        decided = 0; // 1 yes, 2 no
+        if (!configured().on())
+            return false;
+        // (another thread that asks at the same moment doesn't wait: this one may need the dynamic loader, which the other one
+        // may be in)
+        std::unique_lock<std::mutex> lock(mutex, std::try_to_lock);
+        if (!lock.owns_lock() || decided == 2)
             return false;
         const std::string module = moduleOf(caller);
         if (decided == 1 ? isDriver(module) || isToolkit(module) : !wantsLarger(module))

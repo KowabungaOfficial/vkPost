@@ -38,7 +38,7 @@ sed "s|\"library_path\": \"[^\"]*\"|\"library_path\": \"$LIB\"|" "$BUILD_DIR/con
 if [ -z "${DISPLAY:-}" ]; then
     for n in $(seq 90 99); do
         if [ ! -e "/tmp/.X11-unix/X$n" ]; then
-            Xvfb ":$n" -screen 0 1024x768x24 >/dev/null 2>&1 &
+            Xvfb ":$n" -noreset -screen 0 1024x768x24 >/dev/null 2>&1 &
             XVFB_PID=$!
             export DISPLAY=":$n"
             sleep 2
@@ -1467,7 +1467,7 @@ if [ -f "$HDR_LAYER" ] && command -v xwd >/dev/null && command -v python3 >/dev/
     HDR_DISPLAY=""
     for n in $(seq 70 79); do
         if [ ! -e "/tmp/.X11-unix/X$n" ]; then
-            Xvfb ":$n" -screen 0 640x480x30 >/dev/null 2>&1 &
+            Xvfb ":$n" -noreset -screen 0 640x480x30 >/dev/null 2>&1 &
             HDR_XVFB=$!
             HDR_DISPLAY=":$n"
             sleep 2
