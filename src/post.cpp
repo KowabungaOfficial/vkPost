@@ -710,6 +710,19 @@ namespace vkPost
         return pass;
     }
 
+    // the settings that say at which size a game renders
+    std::string scalingSettings()
+    {
+        std::string settings;
+        for (const char* option : {"supersampling", "upscale", "renderScale", "renderResolution", "outputResolution"})
+            settings += pConfig->getOption<std::string>(option, "") + ";";
+        return settings;
+    }
+    // Couldn't be set up (not enough graphics memory for the larger pictures, for example): not tried again with these
+    // settings, and why. The same for Auto HDR
+    std::string failedScaling, failedScalingWhy;
+    bool        autoHdrFailed = false;
+
     // upscale and supersampling from the config (Off if unknown, its error recorded): a game renders smaller or larger than its
     // window, supersampling goes first. windowsGame: it chooses the resolution it renders at itself, nothing to tell it here
     // for supersampling, see tellSupersampling
@@ -725,6 +738,11 @@ namespace vkPost
                 Logger::info("supersampling is on, so upscale isn't used");
             told = mode != UpscaleMode::Off;
             mode = UpscaleMode::Supersample;
+        }
+        if (mode != UpscaleMode::Off && !failedScaling.empty() && failedScaling == scalingSettings())
+        {
+            (mode == UpscaleMode::Supersample ? supersamplingError : upscaleError) = failedScalingWhy;
+            mode                                                                   = UpscaleMode::Off;
         }
         for (const std::string& error : {upscaleError, supersamplingError})
             if (!error.empty() && errors)
@@ -924,6 +942,7 @@ namespace vkPost
                                         : upscaleRenderSize(pConfig.get(), upscaleMode, pLogicalSwapchain->outputExtent);
             newUpscale = !sameExtent(size, pLogicalSwapchain->gameExtent);
         }
+        newUpscale |= pLogicalSwapchain->wrongSize;
         // and for the frames presented in between (the image count and present mode change)
         const PresentationMode configured      = configuredPresentation(pConfig.get(), &pLogicalSwapchain->effectErrors);
         const bool             newPresentation = configured != pLogicalSwapchain->presentation;
@@ -1796,13 +1815,9 @@ namespace vkPost
         deviceMap.erase(deviceKey);
     }
 
-    VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateSwapchainKHR(VkDevice                        device,
-                                                             const VkSwapchainCreateInfoKHR* pCreateInfo,
-                                                             const VkAllocationCallbacks*    pAllocator,
-                                                             VkSwapchainKHR*                 pSwapchain)
+    // vkCreateSwapchainKHR, with globalLock
+    VkResult createSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkSwapchainKHR* pSwapchain)
     {
-        scoped_lock l(globalLock);
-
         Logger::trace("vkCreateSwapchainKHR");
 
         LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
@@ -2015,6 +2030,8 @@ namespace vkPost
         VkFormat        hdrFormat     = VK_FORMAT_UNDEFINED;
         VkColorSpaceKHR hdrColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
         int             hdrAvailable  = chooseAutoHdr(pLogicalDevice, pCreateInfo, hdrFormat, hdrColorSpace);
+        if (autoHdrFailed)
+            hdrAvailable = 0;
         int             autoHdr       = autoHdrConfigured() ? hdrAvailable : 0;
         VkResult        result        = VK_ERROR_INITIALIZATION_FAILED;
         if (autoHdr)
@@ -2237,6 +2254,71 @@ namespace vkPost
             Logger::info("on-screen messages, the before/after view and screenshots are not supported for swapchain format "
                          + std::to_string(pLogicalSwapchain->format));
         }
+    }
+
+    // The effects and their images are made when the game asks for its images. But when those can't be the swapchain's own (the
+    // game renders at another size, or in SDR into an HDR swapchain) it's too late then to go on without them if that fails:
+    // for these it's done right away, and if it fails the game gets a swapchain without what couldn't be set up.
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateSwapchainKHR(VkDevice                        device,
+                                                             const VkSwapchainCreateInfoKHR* pCreateInfo,
+                                                             const VkAllocationCallbacks*    pAllocator,
+                                                             VkSwapchainKHR*                 pSwapchain)
+    {
+        scoped_lock       l(globalLock);
+        VkResult          result            = createSwapchain(device, pCreateInfo, pAllocator, pSwapchain);
+        LogicalSwapchain* pLogicalSwapchain = result == VK_SUCCESS ? findSwapchain(*pSwapchain) : nullptr;
+        if (!pLogicalSwapchain || pLogicalSwapchain->plainImagesFit)
+            return result;
+        std::string why;
+        const bool  built = contained(
+            [&]() {
+                buildSwapchain(pLogicalSwapchain, *pSwapchain);
+                return true;
+            },
+            [&](const std::string& what) {
+                why = what;
+                return false;
+            });
+        if (built)
+            return result;
+
+        const bool       scaled = pLogicalSwapchain->upscaled || pLogicalSwapchain->supersampled;
+        const VkExtent2D window = pLogicalSwapchain->outputExtent;
+        if (scaled)
+        {
+            failedScaling    = scalingSettings();
+            failedScalingWhy = std::string(pLogicalSwapchain->supersampled ? "supersampling" : "upscale") + ": rendering at "
+                               + std::to_string(pLogicalSwapchain->gameExtent.width) + "x" + std::to_string(pLogicalSwapchain->gameExtent.height)
+                               + " couldn't be set up, maybe there isn't enough graphics memory (" + why + ")";
+            Logger::err(failedScalingWhy);
+            if (control.initialized) // (at the start the errors of the effects are shown, with this one)
+                notify(failedScalingWhy, true);
+        }
+        if (pLogicalSwapchain->autoHdr)
+        {
+            autoHdrFailed = true;
+            Logger::err("autohdr couldn't be set up: " + why);
+        }
+        if (crashHappened() || (!scaled && !pLogicalSwapchain->autoHdr))
+            turnOff("setting up the effects", why);
+        discard(swapchainMap[*pSwapchain]);
+        swapchainMap.erase(*pSwapchain);
+        LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
+        pLogicalDevice->vkd.DestroySwapchainKHR(device, *pSwapchain, pAllocator);
+
+        // of the size the game asked for (it was told that it's the window's), until it makes one of the window's own size
+        VkSwapchainCreateInfoKHR again = *pCreateInfo;
+        again.oldSwapchain             = VK_NULL_HANDLE; // the first try retired it
+        result                         = createSwapchain(device, &again, pAllocator, pSwapchain);
+        pLogicalSwapchain              = result == VK_SUCCESS ? findSwapchain(*pSwapchain) : nullptr;
+        if (pLogicalSwapchain && scaled)
+        {
+            pLogicalSwapchain->wrongSize = true;
+            auto wayland                 = waylandUpscales.find(pCreateInfo->surface);
+            if (wayland != waylandUpscales.end())
+                wayland->second.window = window;
+        }
+        return result;
     }
 
     // the images the application gets
@@ -3880,8 +3962,9 @@ namespace vkPost
     void scaleSurfaceCapabilities(void* instanceKey, VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR& capabilities)
     {
         scoped_lock l(globalLock);
-        // not for OpenGL games on Zink: their picture has the size of the window
-        if (zinkInstances.count(instanceKey))
+        // not for OpenGL games on Zink: their picture has the size of the window; and once vkPost turned itself off, new
+        // swapchains are the game's own
+        if (zinkInstances.count(instanceKey) || turnedOff)
             return;
         const UpscaleMode mode = configuredUpscale(inWine() || d3dInstances.count(instanceKey) != 0);
         if (capabilities.currentExtent.width == 0xFFFFFFFF)

@@ -106,6 +106,8 @@ sweep simple "effects=cas:color;colorSaturation=0"
 sweep images "effects=smaa:lut:grain:dls;lutFile=$WORK/lut.cube"
 sweep reshade "effects=taa:cmaa2"
 sweep generated "effects=cas;frameGeneration=2"
+sweep supersampling "effects=cas;supersampling=1.5"
+sweep upscale "effects=cas;upscale=fsr;renderScale=0.5"
 sweep overlay "effects=cas;osd=on;osdOnLaunch=on;splitViewOnLaunch=on"
 
 echo "== changing the config fails while the game runs"
@@ -165,6 +167,14 @@ shown refused-swapchain VKPOST_CRASH_GUARD=0 VKPOST_TEST_REFUSE_SWAPCHAIN=1
 [ "$code" = 0 ] || problems+="exit code $code; "
 grep -aq 'the driver refused the swapchain' "$WORK/refused-swapchain.log" || problems+="not told; "
 check refused-swapchain "$problems"
+
+# no memory for the larger pictures: the game goes on at the window's size, with the effects
+problems=""
+shown no-memory VKPOST_CONFIG="$GRAY;supersampling=4" VKPOST_CRASH_GUARD=0 VKPOST_TEST_FAULT=error VKPOST_TEST_FAULT_AT=5 VKPOST_TEST_FAULT_CALL=vkCreateImage
+[ "$code" = 0 ] || problems+="exit code $code; "
+[ "$gray" = yes ] || problems+="no effects; "
+grep -aq "couldn't be set up, maybe there isn't enough graphics memory" "$WORK/no-memory.log" || problems+="not told; "
+check no-memory "$problems"
 
 echo "== a crash while the game runs"
 LOG="$XDG_CACHE_HOME/vkPost/crash/vkcube.log"
@@ -289,6 +299,37 @@ if [ -f "$BUILD_DIR/src/vkpost" ] && command -v xdotool >/dev/null && command -v
     check menu "$problems"
 else
     echo "SKIP  menu (needs the vkpost launcher, xdotool and xev)"
+fi
+
+# a game that renders larger or smaller than its window when vkPost crashes: it goes on, and when the window is resized the
+# game's picture has the window's size (nobody is left who scales it)
+if command -v xdotool >/dev/null && command -v import >/dev/null; then
+    for scaled in "supersampling = 2" "upscale = fsr"; do
+        name="resize-after-${scaled%% *}"
+        problems=""
+        printf 'effects = cas\nfpsLimit = 60\n%s\n%s\n' "$scaled" "${PLAIN//;/$'\n'}" >"$WORK/scaled.conf"
+        rm -f "$WORK/now"
+        VKPOST_CONFIG_FILE="$WORK/scaled.conf" VKPOST_TEST_FAULT=crash VKPOST_TEST_FAULT_AT=1 VKPOST_TEST_FAULT_WHEN="$WORK/now" \
+            timeout 60 "${CUBE[@]}" --width 400 --height 300 >"$WORK/$name.log" 2>&1 &
+        pid=$!
+        sleep 2
+        grep -aq "the game renders at" "$WORK/$name.log" || problems+="it isn't scaled; "
+        touch "$WORK/now"
+        printf 'effects = smaa\nfpsLimit = 60\n%s\n%s\n' "$scaled" "${PLAIN//;/$'\n'}" >"$WORK/scaled.conf"
+        sleep 2
+        grep -aq 'the game goes on without effects' "$WORK/$name.log" || problems+="it didn't crash; "
+        window="$(xwininfo -root -children 2>/dev/null | awk '$1 ~ /^0x/ { print $1; exit }')"
+        xdotool windowmove "$window" 0 0 windowsize "$window" 500 360
+        sleep 1.5
+        # vkcube's background in all four corners: the whole picture is there, and nothing but it
+        import -window root "$WORK/$name.png" 2>/dev/null
+        corners="$(for at in 2+2 497+2 2+357 497+357; do convert "$WORK/$name.png" -crop "1x1+$at" -format '%[fx:int(255*r)] ' info:; done)"
+        [ "$corners" = "51 51 51 51 " ] || problems+="the corners of the window are $corners; "
+        kill -0 "$pid" 2>/dev/null || problems+="the program ended; "
+        kill "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+        check "$name" "$problems"
+    done
 fi
 
 echo "$PASSED passed, $FAILED failed"

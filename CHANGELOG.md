@@ -8,8 +8,13 @@
   - Windows games (Direct3D, Vulkan and OpenGL) with Proton 10 or later and `vkpost %command%`: the larger resolution is in the game's own list of resolutions, and Proton scales it to the screen. On X11, XWayland and in Proton's native Wayland mode, 64 and 32-bit
   - In the settings menu, the settings app and `vkpost set`
 
+### Fixed
+- When vkPost turned itself off in a game with `upscale`, the game went on, but after the next resize its picture had the smaller size
+- A game with `upscale` or Auto HDR ended when they couldn't be set up at the start (not enough graphics memory, for example). It goes on without them now, and vkPost says why
+
 ### Tests
 - Supersampling: the option and the list of resolutions in the unit tests, the filter in the effect tests, its swapchains in the stress tests, switched while a program runs and in resized Wayland windows, with Auto HDR and the depth buffer, and Direct3D 9, 11 and 12 programs in GE-Proton
+- Every Vulkan call of vkPost fails or crashes with `upscale` and supersampling, too, and what a resized window shows afterwards
 
 ## 1.4.0
 
