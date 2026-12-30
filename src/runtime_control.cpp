@@ -461,7 +461,7 @@ namespace vkPost
             pointerInjected       = false;
 #if VKPOST_WAYLAND
             if (!injected)
-                polled = pollWaylandPointer(state);
+                polled = pollWaylandPointer(state, windowWidth, windowHeight);
 #endif
 #if VKPOST_XCB
             if (!injected && !state.inside)
@@ -906,17 +906,21 @@ namespace vkPost
         }
         inputHeld = true;
         gamepad.exclusive(true);
-#if VKPOST_XCB
-#if VKPOST_WAYLAND
-        // a native Wayland window's keys and clicks can't be taken away: only its compositor could
-        if (hasWaylandDisplay())
-            return;
-#endif
+#if VKPOST_XCB || VKPOST_WAYLAND
         std::vector<uint32_t> keys;
         for (const KeyAction* action : {&menuKey, &menuUp, &menuDown, &menuLeft, &menuRight, &menuPageUp, &menuPageDown, &menuDefault, &menuSave})
             for (uint32_t keySym : action->binding.keySyms)
                 if (keySym < 0xffe1 || keySym > 0xffee) // not Shift, Control, Alt and Super themselves
                     keys.push_back(keySym);
+#endif
+#if VKPOST_WAYLAND
+        if (hasWaylandDisplay())
+        {
+            holdWaylandInput(keys, windowWidth, windowHeight);
+            return;
+        }
+#endif
+#if VKPOST_XCB
         x11::holdInput(windowId, windowWidth, windowHeight, keys);
 #endif
     }
@@ -927,6 +931,9 @@ namespace vkPost
             return;
         inputHeld = false;
         gamepad.exclusive(false);
+#if VKPOST_WAYLAND
+        releaseWaylandInput();
+#endif
 #if VKPOST_XCB
         x11::releaseInput();
 #endif
@@ -935,6 +942,9 @@ namespace vkPost
     void RuntimeControl::dropInput()
     {
         GamepadState::dropExclusive();
+#if VKPOST_WAYLAND
+        dropWaylandInput();
+#endif
 #if VKPOST_XCB
         x11::dropInput();
 #endif

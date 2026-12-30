@@ -2644,6 +2644,9 @@ namespace vkPost
             {
                 OverlayFrame frame;
                 frame.message  = control.visibleMessage();
+                frame.pointer  = control.pointer.drawn;
+                frame.pointerX = control.pointer.x;
+                frame.pointerY = control.pointer.y;
                 frame.position = control.osdPosition;
                 frame.scale    = control.osdScale;
                 frame.split    = control.splitView && effectsActive;

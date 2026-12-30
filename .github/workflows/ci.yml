@@ -32,7 +32,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
-            libwayland-dev libxkbcommon-dev libstb-dev clang \
+            libwayland-dev wayland-protocols libxkbcommon-dev libstb-dev clang \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
             xvfb xdotool x11-utils x11-apps imagemagick locales busybox sway wtype grim python3-numpy python3-pil \
             xclip wl-clipboard libavif16 libxcb-randr0 libxcb-xinput0 \
@@ -132,6 +132,9 @@ jobs:
       - name: Errors and crashes in vkPost (the game goes on)
         run: tests/run-crash-tests.sh build 4
 
+      - name: The settings menu in native Wayland windows (what reaches the game)
+        run: tests/run-wayland-menu-tests.sh build
+
       - name: vkpost doctor
         run: tests/run-doctor-tests.sh build
 
@@ -157,6 +160,7 @@ jobs:
             /tmp/vkpost-gl-tests-*/
             /tmp/vkpost-browser-tests-*/
             /tmp/vkpost-crash-tests-*/
+            /tmp/vkpost-wayland-menu-*/
           if-no-files-found: ignore
 
   test-arm64:
@@ -171,7 +175,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
-            libwayland-dev libxkbcommon-dev libstb-dev \
+            libwayland-dev wayland-protocols libxkbcommon-dev libstb-dev \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
             xvfb xdotool x11-utils x11-apps imagemagick locales sway wtype grim python3-numpy python3-pil \
             xclip wl-clipboard libavif16 libxcb-randr0 libxcb-xinput0 \
@@ -236,6 +240,9 @@ jobs:
           RETROARCH_SLANG_SHADERS: /tmp/slang-shaders
         run: tests/run-gl-tests.sh build
 
+      - name: The settings menu in native Wayland windows (what reaches the game)
+        run: tests/run-wayland-menu-tests.sh build
+
       - name: The portable installer (odd home folders, AppImage environment, no /bin/true, sh, uninstall)
         run: tests/test-install.sh build
 
@@ -260,7 +267,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
-            libwayland-dev libxkbcommon-dev clang libclang-rt-dev \
+            libwayland-dev wayland-protocols libxkbcommon-dev clang libclang-rt-dev \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
             xvfb xdotool x11-utils x11-apps imagemagick locales sway wtype grim python3-numpy python3-pil \
             xclip wl-clipboard libavif16 libxcb-randr0 libxcb-xinput0 \
@@ -330,6 +337,7 @@ jobs:
         run: |
           # the test programs aren't built with the sanitizers, their runtimes have to be loaded first
           SANITIZER_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)" tests/run-gl-tests.sh build
+          SANITIZER_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)" tests/run-wayland-menu-tests.sh build
 
       # halt_on_error: UndefinedBehaviorSanitizer only prints a finding otherwise, and the fuzzer goes on
       - name: Fuzz the config, LUT and key parsers
@@ -405,6 +413,7 @@ jobs:
             /tmp/vkpost-runtime-*/
             /tmp/vkpost-gl-tests-*/
             /tmp/vkpost-crash-tests-*/
+            /tmp/vkpost-wayland-menu-*/
             crash-*
             timeout-*
             leak-*

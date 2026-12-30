@@ -236,10 +236,16 @@ namespace vkPost
         const int32_t    margin = int32_t(12 * scale);
 
         std::string key = frame.message + '\x01' + frame.position + '\x01' + std::to_string(scale) + '\x01'
-                          + (frame.split ? std::to_string(frame.splitAt) : std::string("-"));
+                          + (frame.split ? std::to_string(frame.splitAt) : std::string("-")) + (frame.pointer ? "\x01pointer" : "");
         if (textKeys[imageIndex] == key)
         {
-            return; // the buffer of this image already holds these boxes
+            // the buffer of this image already holds these boxes; the pointer (the last one) moves
+            if (frame.pointer && !textRegions[imageIndex].empty())
+            {
+                textRegions[imageIndex].back().x = frame.pointerX;
+                textRegions[imageIndex].back().y = frame.pointerY;
+            }
+            return;
         }
 
         struct Box
@@ -274,6 +280,14 @@ namespace vkPost
             right.x   = splitX + margin;
             right.y   = int32_t(extent.height) - int32_t(right.box.height) - margin;
             boxes.push_back(std::move(right));
+        }
+        if (frame.pointer)
+        {
+            Box pointer;
+            pointer.box = pointerBox(extent.height);
+            pointer.x   = frame.pointerX;
+            pointer.y   = frame.pointerY;
+            boxes.push_back(std::move(pointer));
         }
 
         VkDeviceSize            total = 0;
@@ -320,7 +334,7 @@ namespace vkPost
 
         const bool screenshot  = frame.screenshot && canReadBack;
         const bool calibration = frame.calibration != 0 && supportsCalibration();
-        if (frame.message.empty() && !frame.split && !screenshot && !calibration)
+        if (frame.message.empty() && !frame.split && !frame.pointer && !screenshot && !calibration)
         {
             return VK_NULL_HANDLE;
         }
@@ -338,7 +352,7 @@ namespace vkPost
         const VkExtent2D   shotExtent = shotImage == swapImage ? extent : gameExtent;
         const VkDeviceSize shotSize   = VkDeviceSize(shotExtent.width) * shotExtent.height * shotBytes;
 
-        if (!frame.message.empty() || frame.split)
+        if (!frame.message.empty() || frame.split || frame.pointer)
         {
             prepareText(imageIndex, frame, scale);
         }
@@ -511,7 +525,7 @@ namespace vkPost
 
         // the message and the split view labels
         const HostBuffer& textBuffer = textBuffers[imageIndex];
-        if ((!frame.message.empty() || frame.split) && textBuffer.buffer != VK_NULL_HANDLE && !textRegions[imageIndex].empty())
+        if ((!frame.message.empty() || frame.split || frame.pointer) && textBuffer.buffer != VK_NULL_HANDLE && !textRegions[imageIndex].empty())
         {
             std::vector<VkBufferImageCopy> copies;
             for (const auto& region : textRegions[imageIndex])

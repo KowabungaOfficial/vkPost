@@ -78,6 +78,10 @@ namespace vkPost
     bool hitMessage(
         const std::string& text, uint32_t width, uint32_t height, uint32_t scale, const std::string& position, int32_t x, int32_t y, MessageHit& hit);
 
+    // The mouse's pointer for an image of that height, an arrow whose tip is at the top left: for games that have locked the
+    // mouse, where nothing else shows it
+    TextBox pointerBox(uint32_t imageHeight);
+
     // the parts of a box to draw: rectangles in box coordinates that leave out the rounded corners
     struct BoxSpan
     {

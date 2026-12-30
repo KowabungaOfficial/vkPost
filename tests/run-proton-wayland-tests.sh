@@ -5,11 +5,12 @@
 # driver shares its connection to the compositor with vkPost, see issue #73.
 # And crashes in vkPost (src/crash_guard.hpp): the game goes on, while another thread of it has Windows exceptions all the
 # time, which Wine makes from the same signals.
+# And the settings menu's keys and the mouse, which the game doesn't get while the menu is open (src/wayland_hold.hpp).
 #
 #   PROTON_DIR=<unpacked GE-Proton release> tests/run-proton-wayland-tests.sh <build folder> [<32-bit build folder>]
 #
 # Needs sway 1.10 or newer, wtype, grim, wl-clipboard, python3 with PIL, x86_64-w64-mingw32-gcc (and i686-w64-mingw32-gcc
-# with a 32-bit build), gcc (with -m32), lavapipe and the libraries GE-Proton takes from the Steam Runtime (FreeType, GnuTLS, libunwind).
+# with a 32-bit build), gcc (with -m32), the headers of libwayland-client and libxkbcommon, lavapipe and the libraries GE-Proton takes from the Steam Runtime (FreeType, GnuTLS, libunwind).
 set -uo pipefail
 # a crash in vkPost ends the program here, instead of being caught (tests/run-crash-tests.sh tests that)
 export VKPOST_CRASH_GUARD=0
@@ -24,11 +25,13 @@ PROTON="$(realpath "${PROTON_DIR:?set PROTON_DIR to an unpacked GE-Proton releas
 WORK="$(mktemp -d /tmp/vkpost-proton-wayland-tests-XXXXXX)"
 SWAY_PID=""
 KEYS_PID=""
+INPUT_PID=""
 PASSED=0
 FAILED=0
 cleanup() {
     "$PROTON/bin/wineserver" -k 2>/dev/null
     [ -n "$KEYS_PID" ] && kill "$KEYS_PID" 2>/dev/null
+    [ -n "$INPUT_PID" ] && kill "$INPUT_PID" 2>/dev/null
     [ -n "$SWAY_PID" ] && kill "$SWAY_PID" 2>/dev/null
     # wineserver may still be writing the prefix
     wait 2>/dev/null
@@ -63,7 +66,7 @@ export XDG_RUNTIME_DIR="$WORK/runtime" HOME="$WORK/home" WINEPREFIX="$WORK/prefi
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir "$HOME"
 unset DISPLAY
-printf 'output HEADLESS-1 mode --custom 1280x720@75Hz\nxwayland disable\n' >"$WORK/sway.conf"
+printf 'output HEADLESS-1 mode --custom 1280x720@75Hz\nseat * pointer_constraint enable\nxwayland disable\n' >"$WORK/sway.conf"
 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway -c "$WORK/sway.conf" >"$WORK/sway.log" 2>&1 &
 SWAY_PID=$!
 for _ in $(seq 100); do
@@ -76,6 +79,13 @@ export WAYLAND_DISPLAY
 # a keyboard for the seat (virtual), with a key held that the programs don't use
 wtype -P Shift_L -s 3600000 &
 KEYS_PID=$!
+
+# a keyboard and a mouse for the settings menu's tests
+gcc -O1 -o "$WORK/send-input" "$SRC/tests/wayland/send_input.c" $(pkg-config --cflags --libs wayland-client xkbcommon) || { echo "can't build send_input"; exit 1; }
+mkfifo "$WORK/input"
+"$WORK/send-input" <"$WORK/input" >"$WORK/input-done" 2>"$WORK/send-input.log" &
+INPUT_PID=$!
+exec 9>"$WORK/input"
 
 # what the proton script sets with PROTON_ENABLE_WAYLAND=1
 export WINE_GRAPHICS_DRIVER=wayland WINE_USE_EGL=1 WINE_DISABLE_FULLSCREEN_HACK=1
@@ -93,7 +103,7 @@ start() {
     local name="$1" bits="$2" api="$3" frames="$4"
     shift 4
     (cd "$WORK/app$bits" && exec env XDG_DATA_HOME="$WORK/data$bits" "$@" timeout 120 "$PROTON/bin/wine" dxtest.exe --api "$api" --frames "$frames" --faults "${WINDOWS_FAULTS:-0}" \
-        --size "${SIZE:-320x240}" --fullscreen "${FULLSCREEN:-0}") \
+        --size "${SIZE:-320x240}" --fullscreen "${FULLSCREEN:-0}" --input "${INPUT:-0}") \
         >"$WORK/$name.log" 2>&1 &
     APP_PID=$!
     for _ in $(seq 1200); do
@@ -113,6 +123,23 @@ finished() {
     [ -z "${CRASHES:-}" ] && grep -qa 'vkPost err' "$WORK/$1.log" && problems+="$(grep -am1 'vkPost err' "$WORK/$1.log"); "
     # the desktop process has no window driver, or Wine chose another one
     grep -qa 'no driver could be loaded' "$WORK/$1.log" && problems+="Wine's Wayland driver wasn't used; "
+}
+# commands for tests/wayland/send_input.c, and what the program printed about its input since the last call
+send() { printf '%s\n' "$@" "sleep 200" >&9; }
+SEEN=0
+input() {
+    local got
+    # until the commands are done and nothing more comes
+    printf 'done %s\n' "$RANDOM" >&9
+    for _ in $(seq 100); do
+        [ -s "$WORK/input-done" ] && [ "$(wc -l <"$WORK/input-done")" -gt "${ROUNDS:-0}" ] && break
+        sleep 0.1
+    done
+    ROUNDS="$(wc -l <"$WORK/input-done")"
+    sleep 0.5
+    got="$(sed 's/\r//' "$WORK/$name.log" | grep -a '^input: ' | tail -n "+$((SEEN + 1))" | sed 's/^input: //;s/^moved .*/moved/' | uniq | paste -sd, -)"
+    SEEN="$(grep -ac '^input: ' "$WORK/$name.log")"
+    [ "${3:-}" = ignore ] || [ "$got" = "$1" ] || problems+="$2: the game got \"$got\" instead of \"$1\"; "
 }
 colors() {
     grim "$WORK/$1.png" 2>/dev/null
@@ -200,6 +227,38 @@ sys.exit(not (all(near((x, y), (84, 84, 84)) for x in (3, w - 4) for y in (3, h 
     fi
     finished "$name"
     finish
+
+    # The settings menu's keys and the mouse don't reach the game while it is open, other keys do. In the second round the
+    # game has the mouse for itself (raw input): its camera doesn't move, and the mouse works in the menu
+    for mode in 1 2; do
+        name="menu-input-$mode-$bits"
+        problems=""
+        if SIZE=1280x720 INPUT=$mode start "$name" "$bits" d3d11 100000 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info XDG_CACHE_HOME="$WORK/cache-menu" \
+            VKPOST_CONFIG="effects=cas;menuKey=End;fpsLimit=60"; then
+            send "at 640 360 1280 720" "sleep 300"
+            input "" "at the start" ignore
+            send "key 103" "click" "wheel 1" "move 7 5"
+            [ "$mode" = 1 ] && expected="key 26 down,key 26 up,click,wheel" || expected="key 26 down,key 26 up,click,wheel,moved"
+            input "$expected" "without the menu"
+            send "key 107" "sleep 300" "move -500 -240" "key 103" "key 108" "click" "wheel 1" "move 9 9" "key 57"
+            input "key 23 down,key 23 up,key 20 down,key 20 up" "with the menu (only the key that opens it and Space)"
+            grep -qa 'settings menu opened' "$WORK/$name.log" || problems+="End didn't open the menu; "
+            send "key 107" "sleep 300"
+            input "" "closing the menu"
+            grep -qa 'settings menu closed' "$WORK/$name.log" || problems+="End didn't close the menu; "
+            send "key 103" "click" "wheel 1" "move 7 5"
+            [ "$mode" = 1 ] && expected="key 26 down,key 26 up,click,wheel" || expected="key 26 down,key 26 up,click,wheel,moved"
+            input "$expected" "after the menu"
+        else
+            problems+="no frames drawn; "
+        fi
+        kill "$APP_PID" 2>/dev/null
+        "$PROTON/bin/wineserver" -k 2>/dev/null
+        wait "$APP_PID" 2>/dev/null
+        grep -qa 'Exception 0xc0000005 at.*winewayland' "$WORK/$name.log" && problems+="Wine's Wayland driver crashed; "
+        grep -qa 'vkPost err' "$WORK/$name.log" && problems+="$(grep -am1 'vkPost err' "$WORK/$name.log"); "
+        finish
+    done
 
     # Windows exceptions in another thread, without vkPost and while its crash guard is in use for every frame
     export WINDOWS_FAULTS=1 WINEDEBUG=-all # they would fill the log

@@ -3,7 +3,7 @@
 // D3D11) or VKD3D-Proton (D3D12), it presents with Vulkan, so vkPost's layer applies its effects to it.
 //
 //   x86_64-w64-mingw32-gcc -O2 -o dxtest.exe dxtest.c -ld3d9 -ld3d11 -ld3d12 -ldxgi
-//   dxtest.exe --api d3d9|d3d11|d3d12 [--frames N] [--faults 1] [--input 1] [--depth 1]
+//   dxtest.exe --api d3d9|d3d11|d3d12 [--frames N] [--faults 1] [--input 1|2] [--depth 1]
 //             [--size WxH] [--fullscreen 1] (the display mode changes to that size)
 //
 // --faults 1: another thread makes invalid memory accesses all the time and handles them, as games and their copy
@@ -43,8 +43,25 @@ static const float BLUE[4] = {0.2f, 0.2f, 0.8f, 1.0f};
         }                                                                                                              \
     } while (0)
 
-// --input 1: prints the keys and clicks the program gets
-static int printInput;
+// --input 1: prints the keys and clicks the program gets. 2: it also has the mouse for itself like a first-person game
+// (hidden, held in the window, its movements read as raw input), and prints the movements
+static int  printInput;
+static HWND gameWindow;
+
+static void takeMouse(HWND window)
+{
+    const RAWINPUTDEVICE mouse = {0x01, 0x02, 0, window}; // a desktop's mouse
+    if (!RegisterRawInputDevices(&mouse, 1, sizeof(mouse)))
+        printf("no raw input: %lu\n", GetLastError());
+    RECT  area;
+    POINT origin = {0, 0};
+    GetClientRect(window, &area);
+    ClientToScreen(window, &origin);
+    OffsetRect(&area, origin.x, origin.y);
+    ShowCursor(FALSE);
+    SetCursor(NULL);
+    ClipCursor(&area);
+}
 
 // --depth 1: draws a scene (3000 vertices) with a depth of 0.25, clears the depth to 1.0 and draws a weapon (6 vertices),
 // like many games
@@ -78,6 +95,22 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPA
             case WM_LBUTTONDOWN: printf("input: click\n"); break;
             case WM_MOUSEWHEEL: printf("input: wheel\n"); break;
             case WM_KILLFOCUS: printf("input: lost the focus\n"); break;
+            case WM_INPUT:
+            {
+                RAWINPUT raw;
+                UINT     size = sizeof(raw);
+                if (GetRawInputData((HRAWINPUT) lParam, RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) != (UINT) -1 && raw.header.dwType == RIM_TYPEMOUSE
+                    && (raw.data.mouse.lLastX || raw.data.mouse.lLastY))
+                    printf("input: moved %ld %ld\n", raw.data.mouse.lLastX, raw.data.mouse.lLastY);
+                break;
+            }
+            case WM_SETCURSOR:
+                if (printInput == 2)
+                {
+                    SetCursor(NULL);
+                    return TRUE;
+                }
+                break;
             default: break;
         }
         fflush(stdout);
@@ -106,6 +139,8 @@ static void frameDone(int frame)
 {
     if (frame == 9)
     {
+        if (printInput == 2)
+            takeMouse(gameWindow);
         printf("10 frames drawn\n");
         fflush(stdout);
     }
@@ -473,6 +508,7 @@ int main(int argc, char** argv)
     windowClass.lpszClassName = "dxtest";
     RegisterClassA(&windowClass);
     HWND window = CreateWindowA("dxtest", "dxtest", WS_POPUP | WS_VISIBLE, 0, 0, WIDTH, HEIGHT, NULL, NULL, windowClass.hInstance, NULL);
+    gameWindow = window;
     printf("api: %s\n", api);
     fflush(stdout);
     HANDLE thread = faults ? CreateThread(NULL, 0, faultThread, NULL, 0, NULL) : NULL;

@@ -420,6 +420,31 @@ namespace vkPost
         return box;
     }
 
+    TextBox pointerBox(uint32_t imageHeight)
+    {
+        // (without a gap in a row: opaqueSpans() makes one part of each)
+        static const char* const arrow[] = {
+            "#",           "##",          "#.#",         "#..#",        "#...#",       "#....#",
+            "#.....#",     "#......#",    "#.......#",   "#........#",  "#.....#####", "#..#..#",
+            "#.###..#",    "########",    "     #..#",   "     #..#",   "      ##",
+        };
+        constexpr uint32_t rows  = sizeof(arrow) / sizeof(arrow[0]), columns = 11;
+        const uint32_t     scale = std::max(imageHeight, 480u) / 40 / rows + (std::max(imageHeight, 480u) / 40 % rows > 0);
+        TextBox            box;
+        box.width  = columns * scale;
+        box.height = rows * scale;
+        box.roles.assign(size_t(box.width) * box.height, TextBox::Transparent);
+        for (uint32_t y = 0; y < box.height; y++)
+        {
+            const char*    row   = arrow[y / scale];
+            const uint32_t cells = uint32_t(std::strlen(row));
+            for (uint32_t x = 0; x < cells * scale; x++)
+                if (row[x / scale] != ' ')
+                    box.roles[size_t(y) * box.width + x] = row[x / scale] == '#' ? TextBox::Background : TextBox::Text;
+        }
+        return box;
+    }
+
     std::vector<BoxSpan> opaqueSpans(const TextBox& box)
     {
         std::vector<BoxSpan> spans;

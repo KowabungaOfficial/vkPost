@@ -8,7 +8,8 @@
 - `vkpost add EFFECT...` and `vkpost remove EFFECT...` change the effects of a running game
 - `vkpost doctor [GAME]` checks the installation (64 and 32-bit, the Vulkan layer, the OpenGL library, second installations, versions that don't match), the Vulkan loader and driver, the config's effects and their files, and the games: whether vkPost was loaded into one, when, with which effects, driver and errors, its last crash, and its Steam launch options. It says what to do about each problem. `vkpost doctor --report` makes the text for a bug report, without the user name
 - Games leave a small record of their last start in `~/.cache/vkPost/games`, for the doctor (at most 100, only on this computer)
-- The settings menu's keys and clicks don't reach the game anymore while the menu is open, on X11 and XWayland, in Vulkan and OpenGL games, native and with Proton and Wine; other keys and the desktop's shortcuts still work. The mouse has a pointer over the menu also when the game hides it. A controller that is used for the menu is vkPost's alone meanwhile. `menuBlocksGame = off` for the way it was. (Not in native Wayland windows, and not the mouse of a game that holds it itself)
+- The settings menu's keys and clicks don't reach the game anymore while the menu is open, on X11, XWayland and in native Wayland windows, in Vulkan and OpenGL games, native and with Proton and Wine; other keys and the desktop's shortcuts still work. The mouse has a pointer over the menu also when the game hides it. A controller that is used for the menu is vkPost's alone meanwhile. `menuBlocksGame = off` for the way it was. (On X11 not the mouse of a game that holds it itself)
+- In native Wayland windows the mouse also works in the menu of a game that has locked it (the camera of a first-person game), with a pointer that vkPost draws, and the camera stays still meanwhile
 - Forms for bug reports and ideas on GitHub
 - The performance mode (`performanceTarget = 60`): below that frame rate the most expensive effects are left out, one after the other, by the GPU time they take, and come back when there's time for them. Effects for the colors (`color`, `lut`, `colorblind`, `screenprofile`, `hdrtonemap`, `autohdr`) and the ones of `performanceKeep` stay. Vulkan and OpenGL games
 - Upscaling (`upscale`) in native Wayland windows, also when they are resized, and in Proton's native Wayland mode for games in fullscreen at a lower resolution than the screen's (`renderResolution`, and `outputResolution` with more than one screen)
@@ -17,6 +18,7 @@
 
 ### Fixed
 - Adding the first effect in the settings menu without a config took `cas` away, which is on by default
+- The mouse in the settings menu pointed at the wrong row in native Wayland windows on screens with a scale (125%, 150%, 200%)
 - ReShade shaders in Vulkan games (native and Direct3D), found by comparing every shader of ten collections with the OpenGL version, most of it as old as vkBasalt:
   - A technique that only prepares textures and never writes the picture (iMMERSE's Launchpad, SweetFX's Splitscreen, prod80's Luma Fade) made the game black
   - Without a depth buffer (`depthCapture = off`, or none found) a depth effect took the picture's red for the depth; it is 0 now, as in ReShade, and `bufready_depth` tells the shader whether there is one
@@ -34,6 +36,7 @@
 - `tests/run-doctor-tests.sh`, in CI
 - `hud` on moving scenes with a HUD, with one that disappears and on still pictures, in SDR, HDR10 and scRGB, alone and before frame generation and temporal upscaling
 - What a program gets with the settings menu open: native Vulkan and OpenGL programs, a Direct3D 11 program in Wine, and after a crash in vkPost
+- `tests/run-wayland-menu-tests.sh`, in CI: the same in native Wayland windows, with programs of both kinds of listeners, a locked mouse, late reading, new input objects, two vkPosts in one process, scaled screens, a crash in vkPost, SDL with OpenGL, and in `tests/run-proton-wayland-tests.sh` a Direct3D 11 program in GE-Proton, 64 and 32-bit, also with raw input
 - Upscaling in a native Wayland window with resizes, with programs that keep to their own size, and in GE-Proton's Wayland mode
 - The performance mode with a simulated game (vsync, a slow processor, loading screens) and in Vulkan and OpenGL programs
 - Programs that clear their depth in the middle of a frame, in eleven ways in Vulkan, in Direct3D 9, 11 and 12, and in OpenGL and OpenGL ES

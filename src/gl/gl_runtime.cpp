@@ -588,6 +588,9 @@ void main()
                 boxes.push_back(std::move(right));
             }
 
+            if (control.pointer.drawn)
+                boxes.push_back({pointerBox(height), control.pointer.x, control.pointer.y});
+
             for (const auto& b : boxes)
             {
                 if (b.box.width == 0 || b.box.height == 0)

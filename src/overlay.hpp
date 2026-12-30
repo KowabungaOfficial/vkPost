@@ -18,6 +18,9 @@ namespace vkPost
         std::string message;                             // on-screen message, empty for none
         std::string position           = "top-left";     // top-left, top-right, bottom-left, bottom-right
         uint32_t    scale              = 0;              // 0: from the image height
+        bool        pointer            = false;          // the mouse's pointer, with its tip at pointerX, pointerY
+        int32_t     pointerX           = 0;
+        int32_t     pointerY           = 0;
         bool        split              = false;          // left half without effects, right half with effects
         float       splitAt            = 0.5f;           // where the split is, 0..1 of the width
         bool        screenshot         = false;          // copy the final image (without the message) for a screenshot
