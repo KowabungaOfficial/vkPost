@@ -80,7 +80,12 @@ namespace vkPost
         while (std::getline(stream, line, '\n'))
         {
             if (shown)
-                *m_outStream << prefix << line << std::endl;
+            {
+                // in one piece: the game's threads write to the same place
+                const std::string whole = prefix + line + '\n';
+                m_outStream->write(whole.data(), std::streamsize(whole.size()));
+                m_outStream->flush();
+            }
             if (level >= LogLevel::Info)
                 keep(prefix + line);
         }

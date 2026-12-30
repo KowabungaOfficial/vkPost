@@ -18,6 +18,7 @@
 
 ### Fixed
 - Adding the first effect in the settings menu without a config took `cas` away, which is on by default
+- What a game writes to the terminal could end up in the middle of one of vkPost's log lines: each line is written in one piece now
 - A quick tap of a menu key could get lost in native Wayland windows while the menu was open, and the keyboard's layout was read again (a few milliseconds) each time the compositor sent it, also when it hadn't changed
 - The mouse in the settings menu pointed at the wrong row in native Wayland windows on screens with a scale (125%, 150%, 200%)
 - ReShade shaders in Vulkan games (native and Direct3D), found by comparing every shader of ten collections with the OpenGL version, most of it as old as vkBasalt:
