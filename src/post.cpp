@@ -180,10 +180,12 @@ namespace vkPost
         turnedOff = true;
         // the frame another thread is at, or a swapchain whose effects are being made
         const bool locked = globalLock.lockAtEnd(longest);
-        // and its frames that are still being drawn
+        // and its frames that are still being drawn (a driver without a graphics card compiles their shaders only now)
+        const uint64_t end = nowNs() + uint64_t(longest.count()) * 1000000;
         if (locked && longest.count() > 0 && !crashHappened())
             for (auto& it : swapchainMap)
-                contained([&]() { it.second->waitForSubmissions(250000000); }, [](const std::string&) {});
+                if (const uint64_t now = nowNs(); now < end)
+                    contained([&]() { it.second->waitForSubmissions(end - now); }, [](const std::string&) {});
         ScreenshotWriter::finish();
         if (!locked)
             return;

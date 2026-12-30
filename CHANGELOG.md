@@ -22,6 +22,7 @@
 - OpenGL games crashed when they closed their window system and started it again in a native Wayland window (a launcher window before the game, some changes of the video settings), or went on without effects
 - `mangohud vkpost %command%` showed no effects in OpenGL games, and `vkpost mangohud %command%` no MangoHud in those that look OpenGL up themselves (SDL). Both work now, in any order, and MangoHud and other overlays are drawn over the effects
 - An OpenGL game that closed its window while the settings menu was open didn't get its keys and mouse back
+- `cmaa2` left edges out in pictures full of detail (leaves, grass, sharpened textures), and other ones in every frame, which flickered: its lists of edges had half the room of the original's
 - vkPost could loop forever when the connection to a Wayland compositor breaks while input is waiting
 - What a game writes to the terminal could end up in the middle of one of vkPost's log lines: each line is written in one piece now
 - A quick tap of a menu key could get lost in native Wayland windows while the menu was open, and the keyboard's layout was read again (a few milliseconds) each time the compositor sent it, also when it hadn't changed
