@@ -1,0 +1,14 @@
+#!/bin/sh
+# vkPost's settings app (share/vkPost/settings/app.py), with the system's Python: one of the user's own (pyenv, conda)
+# doesn't have GTK
+here="$(dirname "$(readlink -f "$0")")"
+for app in "@settings_dir@/app.py" "$here/../share/vkPost/settings/app.py"; do
+    [ -f "$app" ] || continue
+    for python in "${VKPOST_PYTHON:-}" /usr/bin/python3 python3; do
+        [ -n "$python" ] && command -v "$python" >/dev/null 2>&1 && exec "$python" "$app" "$@"
+    done
+    echo "vkpost-settings: needs Python 3 (python3)" >&2
+    exit 1
+done
+echo "vkpost-settings: its files are missing (@settings_dir@)" >&2
+exit 1

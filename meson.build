@@ -1,6 +1,6 @@
 project('vkPost', ['c', 'cpp'],
     default_options: ['c_std=c11', 'cpp_std=c++20', 'b_ndebug=if-release'],
-    version: '1.3.1',
+    version: '1.4.0',
     license: 'Zlib'
 )
 
@@ -37,3 +37,5 @@ endif
 if get_option('with_json')
     subdir('config')
 endif
+
+subdir('app')

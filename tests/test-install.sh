@@ -39,6 +39,9 @@ if [ -n "$BUILD32_DIR" ]; then
     cp "$BUILD32_DIR/src/libvkpost.so" "$BUILD32_DIR/src/libvkpost-gl.so" "$PORTABLE/lib32/"
 fi
 cp "$SRC_DIR/config/vkPost.conf" "$SRC_DIR/install.sh" "$BUILD_DIR/src/vkpost" "$PORTABLE/"
+mkdir "$PORTABLE/app"
+cp "$BUILD_DIR/app/app.py" "$SRC_DIR"/app/core.py "$SRC_DIR"/app/options.json "$SRC_DIR"/app/vkpost-settings.in "$SRC_DIR"/app/*.desktop "$PORTABLE/app/"
+cp "$SRC_DIR/misc/vkPostLogo.svg" "$PORTABLE/app/io.github.KowabungaOfficial.vkPost.svg"
 
 # checks an install in a home folder: the manifest, the libraries, the OpenGL folders and the launcher
 check_install() {
@@ -68,6 +71,18 @@ check_install() {
         if [ -n "$BUILD32_DIR" ]; then
             [ -e "$home/.local/lib32/vkpost/libvkpost-gl.so" ] || problems+="no 32-bit OpenGL library; "
         fi
+    fi
+    # the settings app: started with nothing but its launcher, and in the desktop's menu
+    settings="$(cd / && env HOME="$home" "$home/.local/bin/vkpost-settings" --version 2>&1)"
+    case "$settings" in "vkPost settings "[0-9]*) ;; *) problems+="the settings app doesn't start: $settings; " ;; esac
+    # (the desktop's way to read it: \\ is \, then the quotes of a shell, then %% is %)
+    settings="$(python3 -c 'import re, shlex, sys
+line = next(l for l in open(sys.argv[1]) if l.startswith("Exec="))[5:].strip()
+print(shlex.split(re.sub(r"\\\\", lambda m: "\\", line))[0].replace("%%", "%"))' \
+        "$home/.local/share/applications/io.github.KowabungaOfficial.vkPost.desktop" 2>&1)"
+    [ "$settings" = "$home/.local/bin/vkpost-settings" ] || problems+="the menu entry starts $settings; "
+    if command -v desktop-file-validate >/dev/null; then
+        settings="$(desktop-file-validate "$home/.local/share/applications/io.github.KowabungaOfficial.vkPost.desktop" 2>&1)" || problems+="$settings; "
     fi
     if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
 }

@@ -20,14 +20,16 @@ Package: vkpost
 Architecture: amd64 i386
 Multi-Arch: same
 Depends: ${shlibs:Depends}, ${misc:Depends}
-Recommends: libwayland-client0, libxkbcommon0, curl, libxcb-randr0, libxcb-xinput0
+Recommends: libwayland-client0, libxkbcommon0, curl, libxcb-randr0, libxcb-xinput0,
+            python3-gi [!i386], gir1.2-gtk-4.0 [!i386], gir1.2-adw-1 [!i386]
 Suggests: libavif16
 Description: Vulkan post processing layer for games, the continuation of vkBasalt
  vkPost enhances the visuals of Vulkan games and of DirectX games through DXVK
  and VKD3D-Proton: sharpening, anti-aliasing, color correction, LUTs, debanding
  and ReShade FX shaders, also for OpenGL games. Start a game with the vkpost
  launcher (in Steam: vkpost %command%), which works for Vulkan, DirectX and
- OpenGL games; ENABLE_VKPOST=1 enables it for Vulkan and DirectX games.
+ OpenGL games; ENABLE_VKPOST=1 enables it for Vulkan and DirectX games. The
+ settings app, vkpost-settings, sets the effects of each game.
  .
  The default config is /etc/vkPost.conf. Install the i386 package as well
  (vkpost:i386) for 32-bit games.

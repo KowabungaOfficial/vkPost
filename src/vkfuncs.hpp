@@ -16,6 +16,32 @@
     FORVKFUNC(GetPhysicalDeviceSurfaceCapabilities2KHR) \
     FORVKFUNC(GetPhysicalDeviceSurfaceFormatsKHR)
 
+// functions that older Vulkan headers don't have (Debian 12, Ubuntu 22.04)
+#ifdef VK_EXT_mesh_shader
+#define VKPOST_MESH_SHADER_FUNCS \
+    FORVKFUNC(CmdDrawMeshTasksEXT) \
+    FORVKFUNC(CmdDrawMeshTasksIndirectEXT) \
+    FORVKFUNC(CmdDrawMeshTasksIndirectCountEXT)
+#else
+#define VKPOST_MESH_SHADER_FUNCS
+#endif
+#ifdef VK_KHR_dynamic_rendering_local_read
+#define VKPOST_LOCAL_READ_FUNCS \
+    FORVKFUNC(CmdSetRenderingAttachmentLocationsKHR) \
+    FORVKFUNC(CmdSetRenderingInputAttachmentIndicesKHR)
+#else
+#define VKPOST_LOCAL_READ_FUNCS
+#endif
+#ifdef VK_VERSION_1_4
+#define VKPOST_NEWER_DEVICE_FUNCS \
+    VKPOST_MESH_SHADER_FUNCS \
+    VKPOST_LOCAL_READ_FUNCS \
+    FORVKFUNC(CmdSetRenderingAttachmentLocations) \
+    FORVKFUNC(CmdSetRenderingInputAttachmentIndices)
+#else
+#define VKPOST_NEWER_DEVICE_FUNCS VKPOST_MESH_SHADER_FUNCS VKPOST_LOCAL_READ_FUNCS
+#endif
+
 #define VK_DEVICE_FUNCS \
     FORVKFUNC(AllocateCommandBuffers) \
     FORVKFUNC(AllocateDescriptorSets) \
@@ -32,13 +58,39 @@
     FORVKFUNC(CmdBindDescriptorSets) \
     FORVKFUNC(CmdBindPipeline) \
     FORVKFUNC(CmdBlitImage) \
+    FORVKFUNC(CmdClearAttachments) \
     FORVKFUNC(CmdClearColorImage) \
+    FORVKFUNC(CmdClearDepthStencilImage) \
     FORVKFUNC(CmdCopyBufferToImage) \
     FORVKFUNC(CmdCopyImage) \
     FORVKFUNC(CmdCopyImageToBuffer) \
     FORVKFUNC(CmdDispatch) \
     FORVKFUNC(CmdDraw) \
+    FORVKFUNC(CmdDrawIndexed) \
+    FORVKFUNC(CmdDrawIndexedIndirect) \
+    FORVKFUNC(CmdDrawIndexedIndirectCount) \
+    FORVKFUNC(CmdDrawIndexedIndirectCountAMD) \
+    FORVKFUNC(CmdDrawIndexedIndirectCountKHR) \
+    FORVKFUNC(CmdDrawIndirect) \
+    FORVKFUNC(CmdDrawIndirectCount) \
+    FORVKFUNC(CmdDrawIndirectCountAMD) \
+    FORVKFUNC(CmdDrawIndirectCountKHR) \
+    FORVKFUNC(CmdDrawMultiEXT) \
+    FORVKFUNC(CmdDrawMultiIndexedEXT) \
+    FORVKFUNC(CmdBeginConditionalRenderingEXT) \
+    FORVKFUNC(CmdEndConditionalRenderingEXT) \
+    FORVKFUNC(CmdBeginQuery) \
+    FORVKFUNC(CmdEndQuery) \
+    FORVKFUNC(CmdBeginQueryIndexedEXT) \
+    FORVKFUNC(CmdEndQueryIndexedEXT) \
+    FORVKFUNC(CmdBeginTransformFeedbackEXT) \
+    FORVKFUNC(CmdEndTransformFeedbackEXT) \
+    FORVKFUNC(CmdEndRendering) \
+    FORVKFUNC(CmdEndRenderingKHR) \
+    VKPOST_NEWER_DEVICE_FUNCS \
     FORVKFUNC(CmdEndRenderPass) \
+    FORVKFUNC(CmdEndRenderPass2) \
+    FORVKFUNC(CmdEndRenderPass2KHR) \
     FORVKFUNC(CmdExecuteCommands) \
     FORVKFUNC(CmdPipelineBarrier) \
     FORVKFUNC(CmdPipelineBarrier2) \

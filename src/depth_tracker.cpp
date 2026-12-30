@@ -52,21 +52,21 @@ namespace vkPost
         return static_cast<size_t>(key) & (capacity - 1);
     }
 
-    bool HandleSet::contains(uint64_t key) const
+    size_t HandleSet::find(uint64_t key) const
     {
         if (key == empty || key == removed)
-            return false;
+            return capacity;
         size_t slot = slotOf(key);
         for (size_t i = 0; i < capacity; i++)
         {
             const uint64_t value = slots[slot].load(std::memory_order_acquire);
             if (value == key)
-                return true;
+                return slot;
             if (value == empty)
-                return false;
+                return capacity;
             slot = (slot + 1) & (capacity - 1);
         }
-        return false;
+        return capacity;
     }
 
     bool HandleSet::insert(uint64_t key)
@@ -205,10 +205,12 @@ namespace vkPost
     void DepthTracker::renderPassCreated(VkRenderPass                       renderPass,
                                          std::vector<VkImageLayout>         depthFinalLayouts,
                                          std::vector<bool>                  depthStored,
-                                         std::vector<VkSampleCountFlagBits> samples)
+                                         std::vector<VkSampleCountFlagBits> samples,
+                                         std::vector<DepthLoad>             loads)
     {
         std::lock_guard<std::mutex> lock(mutex);
-        renderPasses[renderPass] = {std::move(depthFinalLayouts), std::move(depthStored), std::move(samples)};
+        loads.resize(depthFinalLayouts.size());
+        renderPasses[renderPass] = {std::move(depthFinalLayouts), std::move(depthStored), std::move(samples), std::move(loads)};
     }
 
     VkSampleCountFlagBits DepthTracker::attachmentSamples(VkRenderPass renderPass, uint32_t attachment) const
@@ -274,8 +276,25 @@ namespace vkPost
         {
             // forget the command buffers that have nothing to count (most of them were begun again or freed)
             for (auto state = commandStates.begin(); state != commandStates.end();)
-                state = state->second.layouts.empty() && state->second.uses.empty() ? commandStates.erase(state) : std::next(state);
+                state = state->second.layouts.empty() && state->second.uses.empty() && state->second.events.empty() ? commandStates.erase(state)
+                                                                                                                    : std::next(state);
+            // the counts move with the command buffers; what is drawn meanwhile may be lost, it is only an estimate
+            std::vector<std::pair<VkCommandBuffer, uint64_t>> counts;
+            for (const auto& state : commandStates)
+            {
+                const size_t slot = commandBuffers.find(handleKey(state.first));
+                if (slot < HandleSet::capacity)
+                    counts.emplace_back(state.first, vertexCounts[slot].load(std::memory_order_relaxed));
+            }
             rebuild(commandBuffers, commandStates);
+            for (auto& count : vertexCounts)
+                count.store(0, std::memory_order_relaxed);
+            for (const auto& [other, vertices] : counts)
+            {
+                const size_t slot = commandBuffers.find(handleKey(other));
+                if (slot < HandleSet::capacity)
+                    vertexCounts[slot].store(vertices, std::memory_order_relaxed);
+            }
         }
         if (!commandBuffers.insert(handleKey(commandBuffer)))
             return nullptr;
@@ -287,6 +306,81 @@ namespace vkPost
         CommandState* state = stateOf(commandBuffer);
         if (state)
             record(*state, image, layout, kind);
+        if (layout != VK_IMAGE_LAYOUT_UNDEFINED)
+        {
+            auto it = imageInfo.find(image);
+            if (it != imageInfo.end())
+                it->second.recordedLayout = layout;
+        }
+    }
+
+    void DepthTracker::countVertices(VkCommandBuffer commandBuffer, CommandState& state)
+    {
+        if (!counting)
+            return;
+        const size_t slot = commandBuffers.find(handleKey(commandBuffer));
+        if (slot >= HandleSet::capacity)
+            return;
+        const uint64_t vertices = vertexCounts[slot].exchange(0, std::memory_order_relaxed);
+        if (vertices == 0 || (state.target == VK_NULL_HANDLE && !state.insidePass))
+            return;
+        if (!state.events.empty() && !state.events.back().ends && state.events.back().image == state.target)
+        {
+            state.events.back().vertices += vertices;
+        }
+        else
+        {
+            Event event;
+            event.image    = state.target;
+            event.vertices = vertices;
+            state.events.push_back(event);
+        }
+        auto it = imageInfo.find(state.target);
+        if (it != imageInfo.end())
+            it->second.recordedVertices += vertices;
+    }
+
+    DepthTracker::Copy DepthTracker::depthEnds(VkCommandBuffer commandBuffer, CommandState& state, VkImage image, VkImageLayout layout)
+    {
+        Copy copy;
+        if (!counting)
+            return copy;
+        countVertices(commandBuffer, state);
+        auto it = imageInfo.find(image);
+        if (it == imageInfo.end())
+            return copy;
+        Image& info = it->second;
+
+        Event event;
+        event.image           = image;
+        event.ends            = true;
+        event.recorded        = info.recordedVertices;
+        info.recordedVertices = 0;
+        if (info.earlyClear.copyBefore(event.recorded) && info.copy != VK_NULL_HANDLE && layout != VK_IMAGE_LAYOUT_UNDEFINED
+            && layout != VK_IMAGE_LAYOUT_PREINITIALIZED && !stopped.load(std::memory_order_relaxed))
+        {
+            copy.image   = image;
+            copy.target  = info.copy;
+            copy.format  = info.format;
+            copy.extent  = info.extent;
+            copy.layout  = layout;
+            event.copied = true;
+        }
+        state.events.push_back(event);
+        return copy;
+    }
+
+    void DepthTracker::noDepth(VkCommandBuffer commandBuffer)
+    {
+        if (!counting || !commandBuffers.contains(handleKey(commandBuffer)))
+            return;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto                        state = commandStates.find(commandBuffer);
+        if (state == commandStates.end())
+            return;
+        countVertices(commandBuffer, state->second);
+        state->second.target = VK_NULL_HANDLE;
+        state->second.rendering.reset();
     }
 
     void DepthTracker::record(CommandState& state, VkImage image, VkImageLayout layout, Use kind)
@@ -306,31 +400,64 @@ namespace vkPost
         state.layouts.emplace_back(image, layout);
     }
 
-    void DepthTracker::beginCommandBuffer(VkCommandBuffer commandBuffer)
+    void DepthTracker::beginCommandBuffer(VkCommandBuffer commandBuffer, bool insideRenderPass)
     {
-        if (!commandBuffers.contains(handleKey(commandBuffer)))
+        // a secondary command buffer inside of a render pass draws to a depth image it doesn't name
+        const bool follow = insideRenderPass && counting;
+        if (!follow && !commandBuffers.contains(handleKey(commandBuffer)))
             return;
         std::lock_guard<std::mutex> lock(mutex);
-        auto                        it = commandStates.find(commandBuffer);
-        if (it != commandStates.end())
-        {
-            it->second.layouts.clear();
-            it->second.uses.clear();
-        }
+        auto                        it    = commandStates.find(commandBuffer);
+        CommandState*               state = it != commandStates.end() ? &it->second : follow ? stateOf(commandBuffer) : nullptr;
+        if (!state)
+            return;
+        state->layouts.clear();
+        state->uses.clear();
+        state->events.clear();
+        state->target     = VK_NULL_HANDLE;
+        state->insidePass = follow;
+        state->scopes     = 0;
+        state->rendering.reset();
+        const size_t slot = commandBuffers.find(handleKey(commandBuffer));
+        if (slot < HandleSet::capacity)
+            vertexCounts[slot].store(0, std::memory_order_relaxed);
     }
 
-    void DepthTracker::beginRenderPass(VkCommandBuffer commandBuffer, const VkRenderPassBeginInfo& info)
+    DepthTracker::Copy DepthTracker::beginRenderPass(VkCommandBuffer commandBuffer, const VkRenderPassBeginInfo& info)
     {
+        Copy copy;
         if (!framebuffers.contains(handleKey(info.framebuffer)))
-            return;
+        {
+            noDepth(commandBuffer);
+            return copy;
+        }
         std::lock_guard<std::mutex> lock(mutex);
         auto                        framebuffer = framebufferInfo.find(info.framebuffer);
         auto                        renderPass  = renderPasses.find(info.renderPass);
         if (framebuffer == framebufferInfo.end() || renderPass == renderPasses.end())
-            return;
+            return copy;
 
         const auto& finalLayouts = renderPass->second.depthFinalLayouts;
         const auto& stored       = renderPass->second.depthStored;
+        const auto& loads        = renderPass->second.loads;
+        // the depth image of attachment i
+        auto        attached     = [&](VkImage image, size_t i) {
+            CommandState* state = counting ? stateOf(commandBuffer) : nullptr;
+            if (state)
+            {
+                countVertices(commandBuffer, *state);
+                state->rendering.reset();
+                if (!loads[i].loaded)
+                {
+                    VkImageLayout layout = loads[i].layout;
+                    if (layout == VK_IMAGE_LAYOUT_UNDEFINED)
+                        layout = knownLayout(*state, image);
+                    copy = depthEnds(commandBuffer, *state, image, layout);
+                }
+                state->target = image;
+            }
+            use(commandBuffer, image, finalLayouts[i], stored[i] ? Use::Stored : Use::Discarded);
+        };
         if (framebuffer->second.imageless)
         {
             // VK_KHR_imageless_framebuffer: the attachments come with the render pass
@@ -345,45 +472,211 @@ namespace vkPost
                         continue;
                     auto view = viewImages.find(attachments->pAttachments[i]);
                     if (view != viewImages.end())
-                        use(commandBuffer, view->second, finalLayouts[i], stored[i] ? Use::Stored : Use::Discarded);
+                        attached(view->second, i);
                 }
             }
-            return;
+            return copy;
         }
         const auto& depthImages = framebuffer->second.depthImages;
         for (size_t i = 0; i < depthImages.size() && i < finalLayouts.size(); i++)
         {
             if (depthImages[i] != VK_NULL_HANDLE && finalLayouts[i] != VK_IMAGE_LAYOUT_UNDEFINED && imageInfo.count(depthImages[i]))
-                use(commandBuffer, depthImages[i], finalLayouts[i], stored[i] ? Use::Stored : Use::Discarded);
+                attached(depthImages[i], i);
         }
+        return copy;
     }
 
-    void DepthTracker::beginRendering(VkCommandBuffer commandBuffer, const VkRenderingInfo& info)
+    VkImageLayout DepthTracker::knownLayout(const CommandState& state, VkImage image) const
     {
+        for (const auto& entry : state.layouts)
+            if (entry.first == image)
+                return entry.second;
+        // from an earlier command buffer: only if the order of recording and of submitting say the same
+        auto it = imageInfo.find(image);
+        return it != imageInfo.end() && it->second.layout == it->second.recordedLayout ? it->second.layout : VK_IMAGE_LAYOUT_UNDEFINED;
+    }
+
+    std::shared_ptr<const DepthTracker::Rendering> DepthTracker::resumable(const VkRenderingInfo& info)
+    {
+        // Going on with it must be the same as if it never ended: everything is stored, nothing is left for later, and
+        // there is nothing in it that isn't known here. (The newer names aren't in every Vulkan header.)
+        constexpr VkFlags contentsInline = 0x10, concurrentAccess = 0x100; // VK_KHR_maintenance7, 10
+        constexpr VkFlags knownFlags     = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT | contentsInline | concurrentAccess;
+        if (info.flags & ~knownFlags)
+            return nullptr;
+        auto rendering  = std::make_shared<Rendering>();
+        rendering->info = info;
+        rendering->info.pNext = nullptr;
+        for (auto next = static_cast<const VkBaseInStructure*>(info.pNext); next; next = next->pNext)
+        {
+            if (next->sType != VK_STRUCTURE_TYPE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR || rendering->info.pNext)
+                return nullptr;
+            rendering->shadingRate       = *reinterpret_cast<const VkRenderingFragmentShadingRateAttachmentInfoKHR*>(next);
+            rendering->shadingRate.pNext = nullptr;
+            rendering->info.pNext        = &rendering->shadingRate;
+        }
+
+        constexpr size_t notesPerAttachment = 2;
+        rendering->notes.reserve((info.colorAttachmentCount + 2) * notesPerAttachment); // the pointers to them stay valid
+        // an attachment that loads what was stored in it; false if it wasn't, or can't be known
+        auto loading = [&](const VkRenderingAttachmentInfo& from, VkRenderingAttachmentInfo& to) {
+            to       = from;
+            to.pNext = nullptr;
+            if (from.imageView == VK_NULL_HANDLE)
+                return true;
+            to.loadOp    = VK_ATTACHMENT_LOAD_OP_LOAD;
+            size_t count = 0;
+            for (auto next = static_cast<const VkBaseInStructure*>(from.pNext); next; next = next->pNext)
+            {
+                constexpr int attachmentFlagsInfo = 1000630002, feedbackLoopInfo = 1000527001;
+                if ((int(next->sType) != attachmentFlagsInfo && int(next->sType) != feedbackLoopInfo) || ++count > notesPerAttachment)
+                    return false;
+                Rendering::Note note = *reinterpret_cast<const Rendering::Note*>(next);
+                note.base.pNext      = static_cast<const VkBaseInStructure*>(to.pNext);
+                rendering->notes.push_back(note);
+                to.pNext = &rendering->notes.back();
+            }
+            return from.storeOp == VK_ATTACHMENT_STORE_OP_STORE;
+        };
+        rendering->colors.resize(info.colorAttachmentCount);
+        for (uint32_t i = 0; i < info.colorAttachmentCount; i++)
+            if (!loading(info.pColorAttachments[i], rendering->colors[i]))
+                return nullptr;
+        if (!loading(*info.pDepthAttachment, rendering->depth))
+            return nullptr;
+        rendering->info.pColorAttachments = rendering->colors.data();
+        rendering->info.pDepthAttachment  = &rendering->depth;
+        if (info.pStencilAttachment)
+        {
+            if (!loading(*info.pStencilAttachment, rendering->stencil))
+                return nullptr;
+            rendering->info.pStencilAttachment = &rendering->stencil;
+        }
+        return rendering;
+    }
+
+    DepthTracker::Copy DepthTracker::beginRendering(VkCommandBuffer commandBuffer, const VkRenderingInfo& info)
+    {
+        Copy                             copy;
         const VkRenderingAttachmentInfo* depth = info.pDepthAttachment;
         if (!depth || depth->imageView == VK_NULL_HANDLE || !views.contains(handleKey(depth->imageView)))
-            return;
+        {
+            noDepth(commandBuffer);
+            return copy;
+        }
         std::lock_guard<std::mutex> lock(mutex);
         auto                        view = viewImages.find(depth->imageView);
         if (view == viewImages.end())
-            return;
+            return copy;
         // a render pass that only resumes one that was suspended isn't another use
         const bool resuming = info.flags & VK_RENDERING_RESUMING_BIT;
+        if (CommandState* state = counting ? stateOf(commandBuffer) : nullptr)
+        {
+            countVertices(commandBuffer, *state);
+            state->rendering.reset();
+            if (!resuming && depth->loadOp != VK_ATTACHMENT_LOAD_OP_LOAD)
+                copy = depthEnds(commandBuffer, *state, view->second, depth->imageLayout);
+            state->target = view->second;
+            auto image    = imageInfo.find(view->second);
+            if (image != imageInfo.end() && image->second.earlyClear.copying())
+                state->rendering = resumable(info);
+        }
         use(commandBuffer,
             view->second,
             depth->imageLayout,
             resuming                                             ? Use::None
             : depth->storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE ? Use::Discarded
                                                                  : Use::Stored);
+        return copy;
     }
 
-    void DepthTracker::barrier(VkCommandBuffer commandBuffer, VkImage image, VkImageAspectFlags aspects, VkImageLayout newLayout)
+    DepthTracker::Copy DepthTracker::barrier(
+        VkCommandBuffer commandBuffer, VkImage image, VkImageAspectFlags aspects, VkImageLayout newLayout, VkImageLayout oldLayout)
     {
+        Copy copy;
         if (!(aspects & VK_IMAGE_ASPECT_DEPTH_BIT) || !follows(image))
+            return copy;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!imageInfo.count(image))
+            return copy;
+        if (oldLayout == VK_IMAGE_LAYOUT_UNDEFINED && counting)
+        {
+            // What was in it isn't needed anymore. Copied only on the way to being a depth attachment: there the command
+            // buffer belongs to a graphics queue, others can't copy depth.
+            const bool attachment = newLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL || newLayout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL
+                                    || newLayout == VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL
+                                    || newLayout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL;
+            CommandState* state = stateOf(commandBuffer);
+            if (state)
+                copy = depthEnds(commandBuffer, *state, image, attachment ? knownLayout(*state, image) : VK_IMAGE_LAYOUT_UNDEFINED);
+        }
+        use(commandBuffer, image, newLayout, Use::None);
+        return copy;
+    }
+
+    DepthTracker::Copy DepthTracker::clearImage(VkCommandBuffer commandBuffer, VkImage image, VkImageLayout layout)
+    {
+        if (!counting || !follows(image))
+            return {};
+        std::lock_guard<std::mutex> lock(mutex);
+        CommandState*               state = stateOf(commandBuffer);
+        return state ? depthEnds(commandBuffer, *state, image, layout) : Copy();
+    }
+
+    DepthTracker::Copy DepthTracker::clearAttachment(VkCommandBuffer commandBuffer, uint32_t rectCount, const VkClearRect* pRects)
+    {
+        if (!counting || !commandBuffers.contains(handleKey(commandBuffer)))
+            return {};
+        std::lock_guard<std::mutex> lock(mutex);
+        auto                        state = commandStates.find(commandBuffer);
+        if (state == commandStates.end())
+            return {};
+        auto image = imageInfo.find(state->second.target);
+        if (image == imageInfo.end())
+            return {};
+        // only a clear of most of the image, not of a corner of it (a mirror, a second player's view)
+        uint64_t area = 0;
+        for (uint32_t i = 0; i < rectCount; i++)
+            area = std::max(area, uint64_t(pRects[i].rect.extent.width) * pRects[i].rect.extent.height);
+        if (area * 2 < uint64_t(image->second.extent.width) * image->second.extent.height)
+            return {};
+        // only between the two halves of a rendering, which has to be one that can be split here
+        const auto rendering = state->second.scopes == 0 ? state->second.rendering : nullptr;
+        Copy copy = depthEnds(commandBuffer, state->second, image->first, rendering ? rendering->depth.imageLayout : VK_IMAGE_LAYOUT_UNDEFINED);
+        if (copy)
+            copy.rendering = rendering;
+        return copy;
+    }
+
+    void DepthTracker::scope(VkCommandBuffer commandBuffer, bool begins)
+    {
+        if (!commandBuffers.contains(handleKey(commandBuffer)))
             return;
         std::lock_guard<std::mutex> lock(mutex);
-        if (imageInfo.count(image))
-            use(commandBuffer, image, newLayout, Use::None);
+        auto                        state = commandStates.find(commandBuffer);
+        if (state != commandStates.end())
+            state->second.scopes += begins ? 1 : -1;
+    }
+
+    void DepthTracker::renderingStateSet(VkCommandBuffer commandBuffer)
+    {
+        if (!commandBuffers.contains(handleKey(commandBuffer)))
+            return;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto                        state = commandStates.find(commandBuffer);
+        if (state != commandStates.end())
+            state->second.rendering.reset();
+    }
+
+    void DepthTracker::setCopyImage(VkImage image, VkImage copy)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto                        it = imageInfo.find(image);
+        if (it != imageInfo.end())
+        {
+            it->second.copy   = copy;
+            it->second.copied = false;
+        }
     }
 
     void DepthTracker::executeCommands(VkCommandBuffer commandBuffer, uint32_t count, const VkCommandBuffer* pSecondaries)
@@ -398,11 +691,26 @@ namespace vkPost
         CommandState* primary = stateOf(commandBuffer);
         if (!primary)
             return;
+        countVertices(commandBuffer, *primary);
         for (uint32_t i = 0; i < count; i++)
         {
             auto secondary = commandStates.find(pSecondaries[i]);
             if (secondary == commandStates.end() || &secondary->second == primary)
                 continue;
+            countVertices(pSecondaries[i], secondary->second);
+            for (Event event : secondary->second.events)
+            {
+                if (event.image == VK_NULL_HANDLE)
+                {
+                    // drawn inside of the primary's render pass
+                    event.image = primary->target;
+                    auto image  = imageInfo.find(event.image);
+                    if (image == imageInfo.end())
+                        continue;
+                    image->second.recordedVertices += event.vertices;
+                }
+                primary->events.push_back(event);
+            }
             for (const auto& entry : secondary->second.uses)
                 primary->uses.push_back(entry);
             for (const auto& layout : secondary->second.layouts)
@@ -423,6 +731,24 @@ namespace vkPost
             auto state = commandStates.find(pCommandBuffers[i]);
             if (state == commandStates.end())
                 continue;
+            countVertices(pCommandBuffers[i], state->second);
+            for (const Event& event : state->second.events)
+            {
+                auto it = imageInfo.find(event.image);
+                if (it == imageInfo.end())
+                    continue;
+                Image& image = it->second;
+                image.vertices += event.vertices;
+                if (!event.ends)
+                    continue;
+                if (image.vertices > image.clearedVertices)
+                {
+                    image.clearedVertices  = image.vertices;
+                    image.clearedThreshold = event.recorded / 2;
+                }
+                image.vertices = 0;
+                image.copied   = image.copied || event.copied;
+            }
             for (const auto& [image, stored] : state->second.uses)
             {
                 auto it = imageInfo.find(image);
@@ -441,7 +767,7 @@ namespace vkPost
         }
     }
 
-    DepthTracker::Choice DepthTracker::choose(VkExtent2D window)
+    DepthTracker::Choice DepthTracker::choose(VkExtent2D window, bool copies)
     {
         std::lock_guard<std::mutex> lock(mutex);
 
@@ -523,11 +849,26 @@ namespace vkPost
             choice.extent = chosen->second.extent;
             choice.layout = chosen->second.layout;
             choice.uses   = chosen->second.uses;
+
+            Image& image = chosen->second;
+            if (!copies)
+                image.earlyClear.reset();
+            else if (image.uses > 0)
+                image.earlyClear.frame(image.clearedVertices, image.clearedThreshold, image.vertices);
+            choice.needsCopy = image.earlyClear.copying();
+            image.copied     = image.copied && choice.needsCopy;
+            if (image.copied)
+                choice.copy = image.copy;
         }
-        for (auto& entry : imageInfo)
+        for (auto& [handle, image] : imageInfo)
         {
-            entry.second.uses       = 0;
-            entry.second.storedUses = 0;
+            image.uses             = 0;
+            image.storedUses       = 0;
+            image.vertices         = 0;
+            image.clearedVertices  = 0;
+            image.clearedThreshold = 0;
+            if (handle != current)
+                image.earlyClear.reset();
         }
         return choice;
     }

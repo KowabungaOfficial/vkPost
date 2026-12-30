@@ -3,6 +3,7 @@
 // reloading, messages, before/after view, screenshots), shared with it through runtime_control.cpp.
 
 #include "gl_runtime.hpp"
+#include "../early_clear.hpp"
 #include "disk_cache.hpp"
 
 #include <algorithm>
@@ -42,6 +43,18 @@ namespace vkPost::gl
 {
     // the framebuffer objects the application drew into since the last call, on this thread (see framebufferBound)
     std::vector<uint32_t> takeRecentFramebuffers();
+
+    // depthBeforeClear: what this thread drew into a framebuffer since the last frame, after the last clear of its depth
+    // and, at most, before one
+    struct DepthCount
+    {
+        uint32_t framebuffer     = 0;
+        uint64_t vertices        = 0;
+        uint64_t clearedVertices = 0;
+    };
+    void setThreadWantsDepthClears(bool wants);
+    // the count of a framebuffer; all of them start again
+    DepthCount takeDepthCount(uint32_t framebuffer);
 
     namespace
     {
@@ -109,6 +122,11 @@ void main()
             GLuint      depthFramebuffer = 0;
             GLuint      depthReadFramebuffer = 0;   // reads the resolved copy
             std::string depthSource;                // where the depth came from, logged when it changes
+            // depthBeforeClear: the application clears the picture's depth and draws something else after it, and the
+            // framebuffer whose depth was copied before that in this frame (-1: none)
+            EarlyClear  earlyClear;
+            int64_t     earlyFramebuffer = -1;
+            GLint       windowSamples    = 0;
 
             static constexpr int     timestampFrames = 4;
             std::vector<GLuint>      timestampQueries;
@@ -370,6 +388,14 @@ void main()
             record.setChain(config.get(), names, state.errors);
         }
 
+        void setPerformanceChain(ContextState& state)
+        {
+            std::vector<std::string> names;
+            for (const auto& effect : state.effects)
+                names.push_back(effect.name);
+            control.setPerformanceChain(config.get(), names);
+        }
+
         void buildChain(ContextState& state, uint32_t width, uint32_t height, GLenum format)
         {
             destroyChain(state);
@@ -398,6 +424,7 @@ void main()
             }
             state.built = true;
             control.setSettings(collectSettings(state));
+            setPerformanceChain(state);
             recordRun(state);
         }
 
@@ -442,6 +469,7 @@ void main()
             // the ones that failed now are left out
             state.effects.erase(std::remove_if(state.effects.begin(), state.effects.end(), [](const auto& e) { return !e.effect; }), state.effects.end());
             control.setSettings(collectSettings(state));
+            setPerformanceChain(state);
             recordRun(state);
         }
 
@@ -759,31 +787,28 @@ void main()
             std::string name;
         };
 
-        // where the frame's depth buffer is: the depth attachment of a framebuffer object the application drew into last
-        // that has the window's aspect ratio (games render into those and copy the picture into the window), else the
-        // window's own depth buffer
-        bool findDepthSource(ContextState& state, uint32_t width, uint32_t height, GLint windowSamples, DepthSource& source)
+        // the depth buffer of a framebuffer (0: the window's), if it is one of the picture: of the window's aspect ratio
+        bool depthSourceOf(ContextState& state, uint32_t framebuffer, uint32_t width, uint32_t height, GLint windowSamples, DepthSource& source)
         {
-            Functions&            gl         = *state.device;
-            std::vector<uint32_t> candidates = takeRecentFramebuffers();
-            for (uint32_t framebuffer : candidates)
+            Functions& gl = *state.device;
+            if (framebuffer != 0)
             {
                 if (!gl.IsFramebuffer(framebuffer))
-                    continue;
+                    return false;
                 gl.BindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
                 if (gl.CheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-                    continue;
+                    return false;
                 GLint type = 0, name = 0, level = 0;
                 gl.GetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
                 if (type != GLint(GL_TEXTURE) && type != GLint(GL_RENDERBUFFER))
-                    continue;
+                    return false;
                 gl.GetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
                 GLint w = 0, h = 0, samples = 0;
                 if (type == GLint(GL_TEXTURE))
                 {
                     // the size of a texture of any kind needs direct state access, binding it needs its target
                     if (!gl.GetTextureLevelParameteriv)
-                        continue;
+                        return false;
                     gl.GetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL, &level);
                     gl.GetTextureLevelParameteriv(name, level, GL_TEXTURE_WIDTH, &w);
                     gl.GetTextureLevelParameteriv(name, level, GL_TEXTURE_HEIGHT, &h);
@@ -799,10 +824,10 @@ void main()
                 // shadow maps and other depth buffers aren't the picture's: the window's aspect ratio, at least half its size
                 const bool aspect = w > 0 && h > 0 && std::abs(double(w) / h - double(width) / height) < 0.02 * double(width) / height;
                 if (!aspect || uint32_t(w) * 2 < width)
-                    continue;
+                    return false;
                 const GLenum format = depthAttachmentFormat(gl, GL_DEPTH_ATTACHMENT);
                 if (format == GL_NONE)
-                    continue;
+                    return false;
                 source = {framebuffer, uint32_t(w), uint32_t(h), samples, format,
                           "framebuffer object " + std::to_string(framebuffer) + " (" + std::to_string(w) + "x" + std::to_string(h) + ")"};
                 return true;
@@ -820,12 +845,25 @@ void main()
             return true;
         }
 
-        // copies the frame's depth buffer into state.depth, flipped top down like the images of the chain
+        // where the frame's depth buffer is: the depth attachment of a framebuffer object the application drew into last
+        // that has the window's aspect ratio (games render into those and copy the picture into the window), else the
+        // window's own depth buffer
+        bool findDepthSource(ContextState& state, uint32_t width, uint32_t height, GLint windowSamples, DepthSource& source)
+        {
+            for (uint32_t framebuffer : takeRecentFramebuffers())
+                if (depthSourceOf(state, framebuffer, width, height, windowSamples, source))
+                    return true;
+            return depthSourceOf(state, 0, width, height, windowSamples, source);
+        }
+
+        void copyDepth(ContextState& state, const DepthSource& source, uint32_t width, uint32_t height);
+
+        // the depth the effects of this frame read: the frame's depth buffer, or the copy from before it was cleared
         void captureDepth(ContextState& state, uint32_t width, uint32_t height, GLint windowSamples)
         {
-            Device&    device   = state.device;
-            Functions& gl       = *device;
+            Device& device      = state.device;
             device.depthTexture = 0;
+            state.windowSamples = windowSamples;
             DepthSource source;
             if (!findDepthSource(state, width, height, windowSamples, source))
             {
@@ -841,6 +879,27 @@ void main()
                 Logger::info("depth capture: the depth buffer of " + source.name);
                 state.depthSource = source.name;
             }
+            const DepthCount count      = takeDepthCount(source.framebuffer);
+            const bool       wasCopying = state.earlyClear.copying();
+            if (config->getOption<bool>("depthBeforeClear", true))
+                state.earlyClear.frame(count.clearedVertices, count.clearedVertices / 2, count.vertices);
+            else
+                state.earlyClear.reset();
+            if (state.earlyClear.copying() && !wasCopying)
+                Logger::info("the game clears its depth buffer before the end of the frame: the effects get the depth from before that");
+            const bool early       = state.earlyClear.copying() && state.earlyFramebuffer == int64_t(source.framebuffer);
+            state.earlyFramebuffer = -1;
+            if (early)
+                device.depthTexture = state.depth.texture;
+            else
+                copyDepth(state, source, width, height);
+        }
+
+        // copies a depth buffer into state.depth, flipped top down like the images of the chain
+        void copyDepth(ContextState& state, const DepthSource& source, uint32_t width, uint32_t height)
+        {
+            Device&    device = state.device;
+            Functions& gl     = *device;
             if (!state.depthFramebuffer)
                 gl.GenFramebuffers(1, &state.depthFramebuffer);
             const bool   withStencil = source.format == GL_DEPTH24_STENCIL8 || source.format == GL_DEPTH32F_STENCIL8;
@@ -951,6 +1010,7 @@ void main()
             }
 
             handleControls(state);
+            control.updatePerformance(nowNs());
 
 #if VKPOST_TESTS
             // tests/run-crash-tests.sh: a crash in the frame of that number
@@ -1005,7 +1065,9 @@ void main()
             gl.DrawBuffers(1, &drawBuffer);
             gl.BlitFramebuffer(0, 0, width, height, 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 
-            if ((split || (screenshot && control.screenshotOriginal)) && effectsActive)
+            const bool needsOriginal = std::any_of(state.effects.begin(), state.effects.end(), [](const auto& e) { return e.effect->usesOriginal(); });
+            device.original          = Image();
+            if ((split || (screenshot && control.screenshotOriginal) || needsOriginal) && effectsActive)
             {
                 if (state.original.width != width || state.original.height != height || state.original.format != format)
                 {
@@ -1014,8 +1076,11 @@ void main()
                 }
                 gl.CopyImageSubData(
                     state.images[0].texture, GL_TEXTURE_2D, 0, 0, 0, 0, state.original.texture, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
+                device.original = state.original;
             }
 
+            // the draws and clears of the next frame count if this one's effects read depth
+            setThreadWantsDepthClears(effectsActive && state.depthCapture);
             if (effectsActive && state.depthCapture)
             {
                 captureDepth(state, width, height, samples);
@@ -1028,7 +1093,7 @@ void main()
             int current = 0;
             if (effectsActive)
             {
-                const bool timing = control.showTimings && !state.effects.empty() && gl.QueryCounter;
+                const bool timing = control.wantsTimings() && !state.effects.empty() && gl.QueryCounter;
                 if (control.showTimings && !gl.QueryCounter)
                     control.timingsUnavailable = "GPU time: this OpenGL ES driver can't measure it (no GL_EXT_disjoint_timer_query)";
                 GLuint*    stamps = nullptr;
@@ -1037,10 +1102,15 @@ void main()
                     stamps = beginTimestamps(state);
                     gl.QueryCounter(stamps[0], GL_TIMESTAMP);
                 }
+                const std::vector<bool>& paused = control.performance.paused();
                 for (size_t j = 0; j < state.effects.size(); j++)
                 {
-                    state.effects[j].effect->apply(device, state.images[current], state.images[1 - current]);
-                    current = 1 - current;
+                    // the performance mode leaves it out: the next one reads what it would have read
+                    if (!(control.performance.on() && j < paused.size() && paused[j]))
+                    {
+                        state.effects[j].effect->apply(device, state.images[current], state.images[1 - current]);
+                        current = 1 - current;
+                    }
                     if (timing)
                         gl.QueryCounter(stamps[j + 1], GL_TIMESTAMP);
                 }
@@ -1251,6 +1321,121 @@ void main()
         for (int i = std::min(found, 3); i > 0; i--)
             recentFramebuffers[i] = recentFramebuffers[i - 1];
         recentFramebuffers[0] = framebuffer;
+    }
+
+    thread_local constinit uint64_t drawnVertices = 0;
+
+    namespace
+    {
+        // per thread, for the framebuffers it drew into in this frame; the last one is the bound one
+        thread_local DepthCount depthCounts[8]        = {};
+        thread_local int        depthCountNumber      = 0;
+        thread_local uint32_t   drawFramebuffer       = 0;
+        thread_local bool       threadWantsDepthClear = false; // the context of its last swap has effects that read depth
+
+        // what was drawn since the last call was drawn into the bound framebuffer
+        DepthCount& countDrawn()
+        {
+            int i = 0;
+            while (i < depthCountNumber && depthCounts[i].framebuffer != drawFramebuffer)
+                i++;
+            if (i == depthCountNumber)
+            {
+                // more than there's room for in a frame: the picture's framebuffer is hardly the ninth one, but the last
+                if (depthCountNumber == 8)
+                    i = 7;
+                else
+                    depthCountNumber++;
+                depthCounts[i]             = DepthCount();
+                depthCounts[i].framebuffer = drawFramebuffer;
+            }
+            depthCounts[i].vertices += drawnVertices;
+            drawnVertices = 0;
+            return depthCounts[i];
+        }
+    } // namespace
+
+    void setThreadWantsDepthClears(bool wants)
+    {
+        if (wants == threadWantsDepthClear)
+            return;
+        threadWantsDepthClear = wants;
+        drawnVertices         = 0;
+        depthCountNumber      = 0;
+    }
+
+    DepthCount takeDepthCount(uint32_t framebuffer)
+    {
+        DepthCount result;
+        countDrawn();
+        for (int i = 0; i < depthCountNumber; i++)
+            if (depthCounts[i].framebuffer == framebuffer)
+                result = depthCounts[i];
+        depthCountNumber = 0;
+        return result;
+    }
+
+    void drawFramebufferChanges(uint32_t framebuffer)
+    {
+        if (framebuffer == drawFramebuffer)
+            return;
+        if (threadWantsDepthClear)
+            countDrawn();
+        drawnVertices   = 0;
+        drawFramebuffer = framebuffer;
+    }
+
+    bool followsDepth()
+    {
+        static const bool follows = enabled() && config->getOption<bool>("depthCapture", false) && config->getOption<bool>("depthBeforeClear", true);
+        return follows;
+    }
+
+    bool wantsDepthClears()
+    {
+        return threadWantsDepthClear;
+    }
+
+    void beforeDepthClear(void* context)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto                        found = contexts.find(context);
+        if (bypassed || found == contexts.end() || !found->second->usable || !found->second->depthCapture)
+            return;
+        ContextState& state = *found->second;
+        Functions&    gl    = *state.device;
+        // a clear that does nothing, or only in a part of the picture (a mirror, a second player's view), isn't one
+        GLboolean writes = GL_TRUE;
+        gl.GetBooleanv(GL_DEPTH_WRITEMASK, &writes);
+        if (!writes)
+            return;
+        if (gl.IsEnabled(GL_SCISSOR_TEST))
+        {
+            GLint box[4] = {};
+            gl.GetIntegerv(GL_SCISSOR_BOX, box);
+            if (uint64_t(std::max(box[2], 0)) * 2 < state.width || uint64_t(std::max(box[3], 0)) * 2 <= state.height)
+                return;
+        }
+        DepthCount&    count    = countDrawn();
+        const uint64_t vertices = count.vertices;
+        count.vertices          = 0;
+        count.clearedVertices   = std::max(count.clearedVertices, vertices);
+        if (!state.earlyClear.copyBefore(vertices))
+            return;
+        contained(
+            [&]() {
+                crashStep("copying the depth buffer");
+                state.state.capture(gl, state.device.compatibility, textureUnits);
+                state.state.setDefaults(gl);
+                DepthSource source;
+                if (depthSourceOf(state, drawFramebuffer, state.width, state.height, state.windowSamples, source))
+                {
+                    copyDepth(state, source, state.width, state.height);
+                    state.earlyFramebuffer = int64_t(source.framebuffer);
+                }
+                state.state.restore(gl);
+            },
+            [&](const std::string& what) { turnOff("copying the depth buffer", what); });
     }
 
     std::vector<uint32_t> takeRecentFramebuffers()

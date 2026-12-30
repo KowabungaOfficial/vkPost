@@ -35,6 +35,13 @@ namespace vkPost
         VkImageView              depthImageView = VK_NULL_HANDLE;
         VkFormat                 depthFormat    = VK_FORMAT_UNDEFINED;
         VkImageLayout            depthLayout    = VK_IMAGE_LAYOUT_UNDEFINED;
+        // depthBeforeClear: what the game's depth images had before the game cleared them, by the image
+        struct DepthCopy
+        {
+            VkImage        image  = VK_NULL_HANDLE;
+            VkDeviceMemory memory = VK_NULL_HANDLE;
+        };
+        std::unordered_map<VkImage, DepthCopy> depthCopies;
         VkPipelineCache          pipelineCache = VK_NULL_HANDLE; // see pipeline_cache.hpp
         std::string              pipelineCachePath;
         size_t                   pipelineCacheSavedSize = 0;

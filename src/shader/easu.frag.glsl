@@ -175,5 +175,5 @@ void main()
     easuTap(aC, aW, vec2(1.0, 0.0) - pp, dir, len2, lob, clp, vec3(klhgR.w, klhgG.w, klhgB.w));  // g
     easuTap(aC, aW, vec2(1.0, 2.0) - pp, dir, len2, lob, clp, vec3(zzonR.z, zzonG.z, zzonB.z));  // o
     easuTap(aC, aW, vec2(0.0, 2.0) - pp, dir, len2, lob, clp, vec3(zzonR.w, zzonG.w, zzonB.w));  // n
-    fragColor = vec4(min(max4, max(min4, aC / aW)), 1.0);
+    fragColor = vec4(min(max4, max(min4, aC / aW)), textureLod(img, textureCoord, 0.0).a);
 }

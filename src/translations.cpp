@@ -109,6 +109,21 @@ namespace vkPost
                 {"%1 moved up", {"%1 sube", "%1 subiu", "%1 monte", "%1 nach oben", "%1 spostato su"}},
                 {"%1 moved down", {"%1 baja", "%1 desceu", "%1 descend", "%1 nach unten", "%1 spostato giù"}},
                 {"removed %1", {"quitado %1", "%1 removido", "%1 retiré", "%1 entfernt", "rimosso %1"}},
+                // the hud effect's areas
+                {"shows the HUD in red; next to the menu, two left clicks mark an area as HUD, two right clicks as not HUD",
+                 {"muestra el HUD en rojo; junto al menú, dos clics izquierdos marcan una zona como HUD, dos derechos como no HUD", "mostra o HUD em vermelho; ao lado do menu, dois cliques esquerdos marcam uma área como HUD, dois direitos como não HUD", "montre le HUD en rouge ; à côté du menu, deux clics gauches marquent une zone comme HUD, deux clics droits comme hors HUD", "zeigt das HUD in Rot; neben dem Menü markieren zwei Linksklicks einen Bereich als HUD, zwei Rechtsklicks als kein HUD", "mostra l'HUD in rosso; accanto al menu, due clic sinistri segnano un'area come HUD, due destri come non HUD"}},
+                {"the area is gone",
+                 {"zona quitada", "área removida", "zone retirée", "Bereich entfernt", "area rimossa"}},
+                {"not HUD: now a right click on the opposite corner",
+                 {"no HUD: ahora un clic derecho en la esquina opuesta", "não HUD: agora um clique direito no canto oposto", "hors HUD : maintenant un clic droit sur le coin opposé", "kein HUD: jetzt ein Rechtsklick auf die gegenüberliegende Ecke", "non HUD: ora un clic destro sull'angolo opposto"}},
+                {"HUD: now a left click on the opposite corner",
+                 {"HUD: ahora un clic izquierdo en la esquina opuesta", "HUD: agora um clique esquerdo no canto oposto", "HUD : maintenant un clic gauche sur le coin opposé", "HUD: jetzt ein Linksklick auf die gegenüberliegende Ecke", "HUD: ora un clic sinistro sull'angolo opposto"}},
+                {"too small for an area",
+                 {"demasiado pequeña para una zona", "pequena demais para uma área", "trop petit pour une zone", "zu klein für einen Bereich", "troppo piccola per un'area"}},
+                {"marked as not HUD",
+                 {"marcada como no HUD", "marcada como não HUD", "marquée comme hors HUD", "als kein HUD markiert", "segnata come non HUD"}},
+                {"marked as HUD",
+                 {"marcada como HUD", "marcada como HUD", "marquée comme HUD", "als HUD markiert", "segnata come HUD"}},
                 // the HDR calibration
                 {"HDR calibration: raise hdrScreenPeak until the small squares disappear into the square around them. Turn the screen's dynamic "
                  "tone mapping off first.",
@@ -137,6 +152,7 @@ namespace vkPost
                   "die HDR-Kalibrierung braucht ein HDR-Bild: ein HDR-Spiel oder autohdr in den Effekten",
                   "la calibrazione HDR richiede un'immagine HDR: un gioco HDR, o autohdr negli effetti"}},
                 // on-screen messages
+                {"performance mode", {"modo rendimiento", "modo desempenho", "mode performance", "Leistungsmodus", "modalità prestazioni"}},
                 {"effects on", {"efectos activados", "efeitos ligados", "effets activés", "Effekte an", "effetti attivi"}},
                 {"effects off", {"efectos desactivados", "efeitos desligados", "effets désactivés", "Effekte aus", "effetti disattivati"}},
                 {"before/after view on",

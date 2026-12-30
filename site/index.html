@@ -66,6 +66,7 @@
           <dt>Sharpening</dt><dd>Contrast Adaptive Sharpening, Denoised Luma Sharpening, FSR 1's RCAS and NVIDIA Image Scaling's sharpening, for games blurred by their TAA or upscaling.</dd>
           <dt>Anti-aliasing</dt><dd>FXAA, SMAA with luma, color or depth edges, CMAA 2, and TAA with motion estimation for games that have none.</dd>
           <dt>Color</dt><dd>Brightness, contrast, gamma, saturation, vibrance, temperature and tint, 3D LUTs (.cube and .png), debanding, film grain and vignette.</dd>
+          <dt>A clean HUD</dt><dd>Sharpening, grain and CRT shaders stay off the game's health bars, maps and text.</dd>
           <dt>Colorblind filters</dt><dd>Correct or simulate protanopia, deuteranopia, tritanopia and achromatopsia.</dd>
           <dt>Your screen's profile</dt><dd>An ICC profile or a .cube LUT per monitor, for every game.</dd>
         </dl>
@@ -93,11 +94,13 @@
           <dt>Frame generation</dt><dd>One to three frames between the game's, or adaptive to your refresh rate.</dd>
           <dt>Sharper motion</dt><dd>Black frame insertion and a CRT beam simulator for high refresh rate screens.</dd>
           <dt>Pacing</dt><dd>A frame rate limiter and a low latency mode.</dd>
+          <dt>Performance mode</dt><dd>Leaves out the most expensive effects while the game is below a frame rate you choose, and brings them back.</dd>
         </dl>
       </div>
       <div class="group">
         <h3>Control</h3>
         <dl>
+          <dt>Settings app</dt><dd>Pick a game, choose its effects, save. Sliders and lists instead of a config file, for all games or each one its own.</dd>
           <dt>Menu in the game</dt><dd>Add, move and tune effects while you play, with the keyboard, the mouse or a controller, in six languages. The game doesn't get the menu's keys and clicks.</dd>
           <dt>Before and after</dt><dd>A split view and a toggle key, screenshots to a folder or the clipboard.</dd>
           <dt>Presets</dt><dd>Switch presets in the game, share them as one file with <code>vkpost presets export</code>, per-game configs.</dd>
@@ -116,6 +119,16 @@
     <div class="shots">
       <a href="assets/screenshots/menu-built-in-effects.png"><img src="assets/screenshots/menu-built-in-effects.png" alt="The vkPost menu over a game, with the settings of the built-in effects" width="1920" height="1080" loading="lazy"></a>
       <a href="assets/screenshots/before-after-view.png"><img src="assets/screenshots/before-after-view.png" alt="A game split in the middle: the left half without effects, the right half with them" width="1920" height="1080" loading="lazy"></a>
+    </div>
+  </section>
+
+  <section class="menu app" aria-labelledby="app-title">
+    <div class="shots">
+      <a href="assets/screenshots/settings-app.png"><img src="assets/screenshots/settings-app.png" alt="vkPost's settings app: the games at the left, one game's effects with sliders at the right" width="992" height="712" loading="lazy"></a>
+    </div>
+    <div class="menu-text">
+      <h2 id="app-title">Or set it up outside of the game</h2>
+      <p>The settings app lists the games you started with vkPost. Pick one, choose its effects, save. If the game is running, it changes right away.</p>
     </div>
   </section>
 

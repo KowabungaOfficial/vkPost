@@ -4,7 +4,7 @@
 # architectures of one package, like openSUSE's own -32bit packages.
 # packaging/build-rpm.sh builds both in a Fedora container and sets Version from meson.build.
 Name:           vkpost%{?name_suffix}
-Version:        1.3.1
+Version:        1.4.0
 Release:        1%{?dist}
 Summary:        Vulkan post processing layer for games, the continuation of vkBasalt%{?name_suffix: (32-bit)}
 License:        Zlib AND BSD-3-Clause AND (MIT OR Unlicense) AND LicenseRef-Fedora-Public-Domain AND MIT
@@ -23,13 +23,21 @@ Recommends:     libwayland-client
 Recommends:     libxkbcommon
 Recommends:     curl
 Recommends:     libavif
+%if !0%{?name_suffix:1}
+# the settings app, vkpost-settings (Fedora's names, or openSUSE's)
+Requires:       hicolor-icon-theme
+Recommends:     python3-gobject
+Recommends:     (typelib(Gtk) = 4.0 or gtk4)
+Recommends:     (typelib(Adw) or libadwaita)
+%endif
 
 %description
 vkPost enhances the visuals of Vulkan games and of DirectX games through DXVK and
 VKD3D-Proton: sharpening, anti-aliasing, color correction, LUTs, debanding and
 ReShade FX shaders, also for OpenGL games. Start a game with the vkpost launcher
 (in Steam: vkpost %%command%%), which works for Vulkan, DirectX and OpenGL games;
-ENABLE_VKPOST=1 enables it for Vulkan and DirectX games.
+ENABLE_VKPOST=1 enables it for Vulkan and DirectX games. vkpost-settings is the
+settings app.
 
 The default config is /etc/vkPost.conf. Install vkpost-32bit as well for
 32-bit games.
@@ -63,13 +71,23 @@ install -Dpm644 -t %{buildroot}%{_datadir}/vkPost/presets presets/*.conf
 %{_libdir}/libvkpost-gl.so
 %if !0%{?name_suffix:1}
 %{_bindir}/vkpost
+%{_bindir}/vkpost-settings
 %{_datadir}/vkPost/presets/
+%{_datadir}/vkPost/settings/
+%{_datadir}/applications/io.github.KowabungaOfficial.vkPost.desktop
+%{_datadir}/metainfo/io.github.KowabungaOfficial.vkPost.metainfo.xml
+%{_datadir}/icons/hicolor/scalable/apps/io.github.KowabungaOfficial.vkPost.svg
 %endif
 # the same file in vkpost and vkpost-32bit: the library name in it is found for either architecture
 %{_datadir}/vulkan/implicit_layer.d/vkPost.json
 %config(noreplace) %{_sysconfdir}/vkPost.conf
 
 %changelog
+* Tue Dec 29 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 1.4.0-1
+- A settings app (vkpost-settings), effects that stay off the game's HUD, a performance mode, vkpost doctor, upscaling in
+  native Wayland windows, depth effects in more games, more in the Steam Deck plugin; the settings menu's keys and clicks
+  don't reach the game; fixes for ReShade shaders in Vulkan games; see CHANGELOG.md
+
 * Tue Dec 29 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 1.3.1-1
 - Fixes games crashing in GE-Proton's native Wayland mode. When something fails or crashes inside vkPost, it turns itself
   off, writes a crash log and the game goes on; see CHANGELOG.md

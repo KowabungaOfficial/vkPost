@@ -644,7 +644,7 @@ namespace vkPost
 
     namespace
     {
-        const char* const builtins[] = {"cas", "rcas", "dls", "fxaa", "smaa", "deband", "color", "lut", "grain", "vignette", "colorblind", "nis", "taa", "cmaa2", "autohdr", "hdrtonemap", "screenprofile"};
+        const char* const builtins[] = {"cas", "rcas", "dls", "fxaa", "smaa", "deband", "color", "lut", "grain", "vignette", "colorblind", "nis", "taa", "cmaa2", "autohdr", "hdrtonemap", "screenprofile", "hud"};
     }
 
     std::vector<std::string> builtinEffectNames()

@@ -19,11 +19,23 @@ namespace vkPost
     // the name of frame generation's ReShade effect (shader/fx/FrameGen.fx), made by vkPost for frameGeneration = on
     inline const std::string frameGenerationEffect = "vkpost_framegen";
     // the frame generation's pass for the frame at k/n of the way from the last frame to this one: vkpost_framegen:k:n
-    std::string frameGenerationEffectName(uint32_t k, uint32_t n);
+    // hud: the picture's alpha says where the HUD is (the hud effect), which isn't moved: vkpost_framegen:k:n:hud
+    std::string frameGenerationEffectName(uint32_t k, uint32_t n, bool hud = false);
     // temporal upscaling's pass (upscale = temporal) from the game's size, with sharpness 0 to 100:
-    // vkpost_temporal:WIDTH:HEIGHT:SHARPNESS
+    // vkpost_temporal:WIDTH:HEIGHT:SHARPNESS, and :hud as above
     inline const std::string temporalUpscaleEffect = "vkpost_temporal";
-    std::string temporalUpscaleEffectName(uint32_t inputWidth, uint32_t inputHeight, int sharpness);
+    std::string temporalUpscaleEffectName(uint32_t inputWidth, uint32_t inputHeight, int sharpness, bool hud = false);
+
+    // The texture semantic with the game's own picture, before all effects (the hud effect reads it)
+    inline const std::string originalSemantic = "VKPOST_ORIGINAL";
+
+    // Rectangles of the picture from an option like hudAreas: "x,y,width,height:..." in percent of the picture, from its
+    // top left corner; as left, top, right, bottom from 0 to 1. What isn't a rectangle is left out and named in *errors.
+    struct PictureArea
+    {
+        float left, top, right, bottom;
+    };
+    std::vector<PictureArea> parsePictureAreas(const std::string& text, std::string* errors = nullptr);
 
     class Config;
     struct ReshadePreset;
@@ -39,6 +51,7 @@ namespace vkPost
         std::string renderer    = "0x20000"; // __RENDERER__: 0x20000 Vulkan, 0x10000 + version OpenGL (0x14300 for 4.3)
         uint32_t    vendor      = 0;
         uint32_t    device      = 0;
+        bool        hudAlpha    = false;     // the hud effect may use the alpha channel (nothing outside of vkPost reads it)
     };
 
     // Where a ReShade effect comes from. Either an effect name set to a shader file in the config (a full path, or a
@@ -81,6 +94,9 @@ namespace vkPost
         std::vector<std::string>                    techniques; // the names of all techniques that run, for the log
     };
     ReshadePassList reshadePassList(const reshadefx::effect::effect_module& module, size_t technique);
+
+    // textures have as many mip levels as they can at most (a shader's MipLevels can be more, for a small window)
+    void limitMipLevels(reshadefx::effect::effect_module& module);
 
     // whether the entry point, or a function it calls, can discard the pixel (OpKill, OpTerminateInvocation or
     // OpDemoteToHelperInvocation)

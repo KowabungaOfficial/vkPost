@@ -263,6 +263,9 @@ if [ -f "$BUILD_DIR/src/vkpost" ]; then
     # the launcher's own options, and what it says to a mistyped one instead of running it as a game
     problems=""
     version="$(sed -n "s/^ *version: '\([^']*\)'.*/\1/p" "$SRC_DIR/meson.build" | head -n1)"
+    mkdir -p "$WORK/gui/bin" "$WORK/gui/share/vkPost/settings"
+    install -m 755 "$BUILD_DIR/src/vkpost" "$BUILD_DIR/app/vkpost-settings" "$WORK/gui/bin/"
+    cp "$BUILD_DIR/app/app.py" "$SRC_DIR/app/core.py" "$SRC_DIR/app/options.json" "$WORK/gui/share/vkPost/settings/"
     for shell in sh dash bash; do
         command -v "$shell" >/dev/null || continue
         # said <exit status> <text> <arguments...>: the launcher ends with the status and says the text
@@ -286,6 +289,8 @@ if [ -f "$BUILD_DIR/src/vkpost" ]; then
         said 3 "" sh -c "exit 3"
         said 0 "ENABLE_VKPOST=1" /usr/bin/env
         [ "$("$shell" "$BUILD_DIR/src/vkpost" --version 2>/dev/null)" = "vkpost $version" ] || problems+="$shell: --version isn't alone on stdout; "
+        # the settings app, installed next to it
+        [ "$("$shell" "$WORK/gui/bin/vkpost" gui --version 2>&1)" = "vkPost settings $version" ] || problems+="$shell: vkpost gui doesn't start the settings app; "
     done
     if [ -n "$problems" ]; then
         echo "FAIL  launcher-options: $problems"
@@ -321,6 +326,9 @@ run_cube deband-options "effects=deband;debandThreshold=4;debandWeber=0.1;deband
 run_cube taa "effects=taa"
 run_cube taa-still "effects=taa;taaMotionEstimation=off;taaSharpen=0"
 run_cube cmaa2 "effects=cmaa2"
+run_cube hud "effects=cas:grain:hud:colorblind;hudAreas=0,0,20,20:80,80,20,20;hudExceptAreas=0,0,5,5;hudShow=on"
+run_cube hud-first "effects=hud:cas" "hud is the first effect"
+run_cube hud-framegen "effects=cas:hud;frameGeneration=3"
 run_cube cmaa2-ultra "effects=cmaa2;cmaa2Quality=ultra;cmaa2ExtraSharpness=on"
 run_cube new-chain "effects=cmaa2:taa:nis:colorblind:deband:lut;lutFile=$LUT_CUBE;lutStrength=0.5;colorTint=0.3"
 # a window that can't show HDR: autohdr says so and the rest works
@@ -911,6 +919,46 @@ FX
         echo "SKIP  menu-mouse-clipboard (needs the vkpost launcher, xdotool and xclip)"
     fi
 
+    echo "== the performance mode leaves out effects while the game is too slow"
+    # with a frame rate that can't be reached every effect goes that isn't there for the colors (the picture stays gray);
+    # with one that is reached at once they come back
+    for variant in "vulkan|vkcube --width 640 --height 480|smaa:color:dls" "vulkan-last|vkcube --width 640 --height 480|color:cas" \
+        "opengl|env LD_PRELOAD=${SANITIZER_PRELOAD:+$SANITIZER_PRELOAD:}$BUILD_DIR/src/libvkpost-gl.so $BUILD_DIR/tests/vkpost-gl-test-app --size 640x480 --frames 1000000000|smaa:color:dls"; do
+        IFS='|' read -r label command chain <<<"$variant"
+        [ "$label" = opengl ] && [ ! -x "$BUILD_DIR/tests/vkpost-gl-test-app" ] && continue
+        log="$WORK/performance-$label.log"
+        printf 'effects = %s\ncolorSaturation = 0\nosd = off\nperformanceTarget = 100000\n' "$chain" >"$WORK/performance.conf"
+        export XDG_CACHE_HOME="$WORK/cache-performance-$label"
+        # shellcheck disable=SC2086 # a command and its arguments
+        VKPOST_LOG_LEVEL=info VKPOST_CONFIG_FILE="$WORK/performance.conf" timeout 120 $command >"$log" 2>&1 &
+        APP_PID=$!
+        problems=""
+        expected="$(tr ':' '\n' <<<"$chain" | grep -v color | paste -sd, -)"
+        paused() { sed -n 's/^paused=//p' "$XDG_CACHE_HOME"/vkPost/control/*/state 2>/dev/null; }
+        for _ in $(seq 60); do
+            sleep 0.5
+            [ "$(paused)" = "$expected" ] && break
+        done
+        [ "$(paused)" = "$expected" ] || problems+="left out: \"$(paused)\" instead of \"$expected\"; "
+        sleep 0.5
+        import -window root -crop 300x300+50+50 "$WORK/performance.png" 2>/dev/null
+        saturation="$(convert "$WORK/performance.png" -colorspace HSL -format '%[fx:mean.g < 0.02 ? 1 : 0]' info: 2>/dev/null)"
+        [ "$saturation" = 1 ] || problems+="the picture isn't gray, color was left out; "
+        printf 'effects = %s\ncolorSaturation = 0\nosd = off\nperformanceTarget = 1\n' "$chain" >"$WORK/performance.conf"
+        sleep 2
+        [ -z "$(paused)" ] || problems+="with a target that is reached still left out: $(paused); "
+        kill "$APP_PID" 2>/dev/null
+        wait "$APP_PID" 2>/dev/null
+        unset XDG_CACHE_HOME
+        if [ -n "$problems" ]; then
+            echo "FAIL  performance-$label: $problems"
+            FAILED=$((FAILED + 1))
+            FAILED_NAMES+=("performance-$label")
+        else
+            check_log "performance-$label" 0 "$log"
+        fi
+    done
+
     echo "== the game doesn't get the settings menu's keys and clicks"
     if [ -f "$BUILD_DIR/src/vkpost" ] && command -v xdotool >/dev/null && command -v xev >/dev/null; then
         # what a window gets, seen with xev: got <name>, since the last call
@@ -1306,6 +1354,59 @@ if command -v sway >/dev/null && command -v wtype >/dev/null && command -v grim 
         kill "$KEYS_PID" 2>/dev/null
         wait "$KEYS_PID" 2>/dev/null
     fi
+    # upscaling in a native Wayland window, whose size the game chooses: with the size it starts with, with the ones the
+    # compositor gives it later, and turned off and on again
+    upscale_log="$WORK/wayland-upscale.log"
+    SWAY_IPC="$(find "$WL_RUNTIME" -name 'sway-ipc*' -print -quit)"
+    if [ -n "$WL_SOCKET" ] && [ -n "$SWAY_IPC" ] && command -v swaymsg >/dev/null; then
+        upscale_config() { printf 'effects = color\ncolorSaturation = 0\nosd = off\n%s\n' "$1" >"$WORK/wl-upscale.conf"; }
+        # expect_upscale <last line of the log about it> <what>
+        expect_upscale() {
+            local line=""
+            for _ in $(seq 80); do
+                line="$(grep -E 'upscale: the game renders|upscale off' "$upscale_log" | tail -n 1)"
+                [[ "$line" == *"$1" ]] && break
+                sleep 0.1
+            done
+            [[ "$line" == *"$1" ]] || problems+="$2: \"$line\" instead of \"$1\"; "
+            sleep 0.5
+            local corners
+            XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" grim "$WORK/wl-upscale.png"
+            # vkcube's background without its color, in all four corners of the screen
+            corners="$(for gravity in NorthWest NorthEast SouthWest SouthEast; do
+                convert "$WORK/wl-upscale.png" -gravity "$gravity" -crop 3x3+0+0 -resize 1x1! -format '%[fx:int(255*mean.r)],%[fx:int(255*mean.g)],%[fx:int(255*mean.b)]\n' info:
+            done | sort -u)"
+            if [ "$(wc -l <<<"$corners")" != 1 ] || [ "$corners" = 0,0,0 ]; then
+                problems+="$2: the window's corners are $(tr '\n' ' ' <<<"$corners"); "
+            fi
+        }
+        other_problems="$problems"
+        problems=""
+        upscale_config $'upscale = fsr\nrenderScale = 0.5'
+        env -u DISPLAY XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" VKPOST_LOG_LEVEL=info \
+            VKPOST_CONFIG_FILE="$WORK/wl-upscale.conf" timeout 90 "${WL_CUBE[@]}" >"$upscale_log" 2>&1 &
+        CUBE_PID=$!
+        expect_upscale "the game renders at 320x240, upscaled to 640x480" "at the start"
+        SWAYSOCK="$SWAY_IPC" swaymsg -q 'output HEADLESS-1 mode --custom 800x600@75Hz'
+        expect_upscale "the game renders at 400x300, upscaled to 800x600" "after a resize"
+        SWAYSOCK="$SWAY_IPC" swaymsg -q 'output HEADLESS-1 mode --custom 640x480@75Hz'
+        expect_upscale "the game renders at 320x240, upscaled to 640x480" "after the resize back"
+        upscale_config 'upscale = off'
+        expect_upscale "upscale off" "turned off"
+        upscale_config $'upscale = nis\nrenderScale = 0.6'
+        expect_upscale "the game renders at 384x288, upscaled to 640x480" "turned on again"
+        kill "$CUBE_PID" 2>/dev/null
+        wait "$CUBE_PID" 2>/dev/null
+        if [ -n "$problems" ]; then
+            echo "FAIL  wayland-upscale: $problems"
+            FAILED=$((FAILED + 1))
+            FAILED_NAMES+=("wayland-upscale")
+        else
+            check_log wayland-upscale 0 "$upscale_log"
+        fi
+        problems="$other_problems"
+    fi
+
     # The game's Wayland connection: vkPost must not ask for the screens on it, the compositor would name vkPost's
     # wl_output in the events of the game's surfaces, and GE-Proton's Wayland driver crashes on one that it doesn't know
     # (issue #73). vkcube doesn't ask for them, so nothing may; only adaptive frame generation does, on a connection of its

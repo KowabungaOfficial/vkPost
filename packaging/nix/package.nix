@@ -15,6 +15,12 @@
   libxkbcommon,
   libavif,
   patchelf,
+  wrapGAppsHook4,
+  gobject-introspection,
+  gtk4,
+  libadwaita,
+  # the settings app, vkpost-settings (GTK 4 with Python); the 32-bit package doesn't need its own
+  withSettingsApp ? stdenv.hostPlatform.is64bit,
   src,
   version,
   vkpost32 ? null,
@@ -31,6 +37,10 @@ stdenv.mkDerivation {
     python3
     glslang
     patchelf
+  ]
+  ++ lib.optionals withSettingsApp [
+    wrapGAppsHook4
+    gobject-introspection
   ];
 
   buildInputs = [
@@ -39,13 +49,21 @@ stdenv.mkDerivation {
     libxcb
     wayland
     libxkbcommon
+  ]
+  ++ lib.optionals withSettingsApp [
+    gtk4
+    libadwaita
   ];
+
+  # only the settings app is wrapped (postFixup), not the launcher, whose environment games get
+  dontWrapGApps = true;
 
   mesonFlags = [
     # the library in lib/vkpost and its full path in the manifest (vkPost.x86_64.json): the Vulkan loader finds it on NixOS,
     # next to the 32-bit one (vkPost.x86.json)
     (lib.mesonBool "append_libdir_vkpost" true)
     (lib.mesonEnable "wayland" true)
+    (lib.mesonEnable "settings_app" withSettingsApp)
   ];
 
   postInstall = ''
@@ -70,6 +88,11 @@ stdenv.mkDerivation {
         ]
       } "$library"
     done
+  ''
+  + lib.optionalString withSettingsApp ''
+    wrapProgram $out/bin/vkpost-settings "''${gappsWrapperArgs[@]}" \
+      --set VKPOST_PYTHON ${python3.withPackages (packages: [ packages.pygobject3 ])}/bin/python3 \
+      --set-default VKPOST_LAUNCHER $out/bin/vkpost
   '';
 
   meta = {

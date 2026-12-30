@@ -156,6 +156,10 @@ def game_info(folder, state):
         "preset": text("preset"),
         "presets": names("presets"),
         "chain": names("chain"),
+        # the effects as the config lists them (a ReShade preset is one of them); None from a vkPost before 1.4.0, which
+        # can't add or remove effects either
+        "listed": names("listed") if "listed" in state else None,
+        "paused": names("paused"),
         "split": state.get("split") == "on",
         "timings": state.get("timings") == "on",
         "version": text("version"),
@@ -172,6 +176,8 @@ def commands_done(folder):
         return 0
 
 
+# an effect's name, as in the config: a built-in one, one the config sets, or one of a preset (look/Technique@File.fx)
+EFFECT_NAME = re.compile(r"[A-Za-z0-9_.\-/@]{1,200}")
 SETTING_KEY = re.compile(r"[A-Za-z0-9_.\-/@]{1,200}")
 SETTING_VALUE = re.compile(r"[A-Za-z0-9_.,+\- ]{1,200}")
 
@@ -183,6 +189,10 @@ def valid_command(command):
     if command.startswith("set "):
         key, equals, value = command[len("set "):].partition("=")
         return bool(equals) and bool(SETTING_KEY.fullmatch(key)) and bool(SETTING_VALUE.fullmatch(value)) and " " not in value
+    # add or remove EFFECT
+    verb, _, effect = command.partition(" ")
+    if verb in ("add", "remove"):
+        return bool(EFFECT_NAME.fullmatch(effect))
     # a preset by name, as the config has it ([name]: no line breaks, not too long)
     if command.startswith("preset ") and len(command) <= 200 and "\n" not in command and "\r" not in command:
         return bool(command[len("preset "):].strip())

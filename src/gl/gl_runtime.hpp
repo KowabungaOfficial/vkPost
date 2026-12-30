@@ -25,6 +25,18 @@ namespace vkPost::gl
     // frame, see depthCapture; per thread, the thread that also swaps
     void framebufferBound(uint32_t framebuffer);
 
+    // depthBeforeClear: whether the application's draws and depth clears are to be followed (depthCapture is on when it
+    // asks for the functions)
+    bool followsDepth();
+    // The vertices this thread drew, for the framebuffer it draws into. Counted always, it costs next to nothing.
+    extern thread_local constinit uint64_t drawnVertices;
+    // the application binds this framebuffer for drawing (0: the window)
+    void drawFramebufferChanges(uint32_t framebuffer);
+    // the application is about to clear the depth buffer it draws into: its depth is copied before if it's the picture's
+    // and the application draws something else after it, see EarlyClear
+    bool wantsDepthClears(); // on this thread; if not, there's no need to ask for the context
+    void beforeDepthClear(void* context);
+
     // the Wayland display of an EGL application, for the keys
     void useWaylandDisplay(wl_display* display);
 

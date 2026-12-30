@@ -494,6 +494,44 @@ namespace
         };
     }
 
+    // several effects in a row, with images between them: made(input, output, the game's image) for each of them
+    class Chain : public Effect
+    {
+    public:
+        using Make = std::function<std::unique_ptr<Effect>(std::vector<VkImage>, std::vector<VkImage>, std::vector<VkImage>)>;
+        Chain(Gpu& gpu, VkFormat format, std::vector<VkImage> input, std::vector<VkImage> output, const std::vector<Make>& makes) : gpu(gpu)
+        {
+            for (size_t i = 0; i < makes.size(); i++)
+            {
+                const std::vector<VkImage> in = i == 0 ? input : std::vector<VkImage>{between.back().image};
+                if (i + 1 < makes.size())
+                    between.push_back(gpu.createImage(format));
+                effects.push_back(makes[i](in, i + 1 < makes.size() ? std::vector<VkImage>{between.back().image} : output, input));
+            }
+        }
+        ~Chain()
+        {
+            effects.clear();
+            for (auto& image : between)
+                gpu.destroy(image);
+        }
+        void applyEffect(uint32_t imageIndex, VkCommandBuffer commandBuffer) override
+        {
+            for (auto& effect : effects)
+                effect->applyEffect(imageIndex, commandBuffer);
+        }
+        void updateEffect(uint32_t imageIndex) override
+        {
+            for (auto& effect : effects)
+                effect->updateEffect(imageIndex);
+        }
+
+    private:
+        Gpu&                                 gpu;
+        std::vector<Gpu::GpuImage>           between;
+        std::vector<std::unique_ptr<Effect>> effects;
+    };
+
     template<class T> Gpu::Factory factory()
     {
         return [](LogicalDevice* d, VkFormat f, VkExtent2D e, std::vector<VkImage> i, std::vector<VkImage> o, Config* c) {
@@ -602,6 +640,7 @@ int main(int argc, char** argv)
         {"nis", fragmentFactory(nis_frag, nisConstants), "nisSharpness=1"},
         {"taa", reshadeFactory("taa"), ""},
         {"cmaa2", reshadeFactory("cmaa2"), ""},
+        {"hud", reshadeFactory("hud"), ""},
     };
     auto effectNamed = [&](const char* name) -> const Named& {
         return *std::find_if(effects.begin(), effects.end(), [&](const Named& e) { return std::strcmp(e.name, name) == 0; });
@@ -1094,6 +1133,123 @@ int main(int argc, char** argv)
         const auto pq = gpu.runFrames(reshadeFactory("taa", VK_COLOR_SPACE_HDR10_ST2084_EXT), hdr10, texture(0, 0, 0.5f, 0.75f), still.get(), 4);
         check(difference(pq.back(), texture(0, 0, 0.5f, 0.75f)) < 2.0 * hdr10.step, "taa HDR10 keeps a still image",
               std::to_string(difference(pq.back(), texture(0, 0, 0.5f, 0.75f)) * 1023) + " steps");
+    }
+
+    // ---- hud: an effect that changes everything (the inverted picture), then hud: the game's own pixels where the HUD is
+    if (selected("hud"))
+    {
+        // a scene of random blocks that moves by (dx, dy), with stripes like letters in the top left corner that stay
+        const int hudFrom = 2, hudTo = 16;
+        auto      scene   = [&](int dx, int dy, float low, float high, bool withHud = true) {
+            Image image(size * size);
+            for (int y = 0; y < int(size); y++)
+                for (int x = 0; x < int(size); x++)
+                {
+                    uint32_t h = uint32_t((x + dx) / 4) * 73856093u ^ uint32_t((y + dy) / 4) * 19349663u;
+                    h ^= h >> 13;
+                    h *= 0x5bd1e995u;
+                    h ^= h >> 15;
+                    float v = 0.2f + 0.6f * float(h & 0xffff) / 65535.0f;
+                    if (withHud && x >= hudFrom && x < hudTo && y >= hudFrom && y < hudTo)
+                        v = (x / 2) % 2 ? 1.0f : 0.0f;
+                    v                   = low + (high - low) * (high > 1.0f ? std::pow(v, 2.5f) : v); // scRGB is linear
+                    image[y * size + x] = {v, v, v};
+                }
+            return image;
+        };
+        enum Alpha
+        {
+            NoAlpha,
+            FrameGeneration,
+            Upscaling
+        };
+        auto hudChain = [&](VkColorSpaceKHR hdr10Space, Config* config, Alpha after) {
+            return [&gpu, hdr10Space, config, after](LogicalDevice* d, VkFormat f, VkExtent2D e, std::vector<VkImage> in, std::vector<VkImage> out, Config*) {
+                const VkColorSpaceKHR    space = isFloatFormat(f) ? VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT : hdr10Space;
+                std::vector<Chain::Make> makes;
+                makes.push_back([=](auto i, auto o, auto) { return std::unique_ptr<Effect>(new LutEffect(d, f, e, i, o, config)); });
+                makes.push_back([=](auto i, auto o, auto game) {
+                    return std::unique_ptr<Effect>(new ReshadeEffect(d, f, e, i, o, config, "hud", space, true, game, after != NoAlpha));
+                });
+                if (after != NoAlpha)
+                    makes.push_back([=](auto i, auto o, auto) {
+                        return std::unique_ptr<Effect>(new ReshadeEffect(d, f, e, i, o, config,
+                                                                         after == FrameGeneration ? frameGenerationEffectName(1, 2, true)
+                                                                                                  : temporalUpscaleEffectName(size, size, 0, true),
+                                                                         space));
+                    });
+                return std::unique_ptr<Effect>(new Chain(gpu, f, in, out, makes));
+            };
+        };
+        // how far a part of the result is from another picture, at most
+        auto apart = [](const Image& a, const Image& b, int x0, int y0, int x1, int y1) {
+            float most = 0.0f;
+            for (int y = y0; y < y1; y++)
+                for (int x = x0; x < x1; x++)
+                    most = std::max(most, std::fabs(a[y * size + x].g - b[y * size + x].g));
+            return most;
+        };
+        const std::string invert = "lutDither=off;lutFile=" + work + "/invert.cube";
+        auto              config = configWith(invert + ";hudSensitivity=1");
+        auto              lut    = [&](const Format& format, const Image& image) { return gpu.run(effectNamed("lut").factory, format, image, config.get()); };
+        for (const auto& [format, space, low, high] : {std::tuple(&sdr, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, 0.1f, 0.9f),
+                                                       std::tuple(&hdr10, VK_COLOR_SPACE_HDR10_ST2084_EXT, 0.1f, 0.7f),
+                                                       std::tuple(&scrgb, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT, 0.05f, 6.0f)})
+        {
+            const std::string  name = std::string("hud ") + format->name + " ";
+            std::vector<Image> moving, standing;
+            for (int f = 0; f < 90; f++)
+            {
+                moving.push_back(scene(3 * f, 2 * f, low, high));
+                standing.push_back(scene(0, 0, low, high));
+            }
+            // (what the inverting LUT makes of HDR differs, so it is measured)
+            auto        run      = [&](const std::vector<Image>& frames) { return gpu.runSequence(hudChain(space, config.get(), NoAlpha), *format, frames, config.get()); };
+            const float close    = format->hdr && isFloatFormat(format->format) ? 0.01f : 1.5f * format->step;
+            const auto  found    = run(moving);
+            const Image inverted = lut(*format, moving.back());
+            check(apart(found.back(), moving.back(), hudFrom, hudFrom, hudTo, hudTo) <= close, name + "keeps the effects off what stays while the scene moves",
+                  "up to " + std::to_string(apart(found.back(), moving.back(), hudFrom, hudFrom, hudTo, hudTo)) + " from the game's picture");
+            check(apart(found.back(), inverted, 40, 40, size, size) <= close, name + "leaves the scene to the effects",
+                  "up to " + std::to_string(apart(found.back(), inverted, 40, 40, size, size)) + " from the effects' picture");
+            const auto  still         = run(standing);
+            const Image stillInverted = lut(*format, standing.back());
+            check(apart(still.back(), stillInverted, 0, 0, size, size) <= close, name + "learns nothing from a picture that stands still",
+                  "up to " + std::to_string(apart(still.back(), stillInverted, 0, 0, size, size)) + " from the effects' picture");
+        }
+
+        // the HUD disappears: the effects are back there once the scene moves
+        std::vector<Image> gone;
+        for (int f = 0; f < 120; f++)
+            gone.push_back(scene(3 * f, 2 * f, 0.1f, 0.9f, f < 90));
+        const auto  after         = gpu.runSequence(hudChain(VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, config.get(), NoAlpha), sdr, gone, config.get());
+        const Image afterInverted = lut(sdr, gone.back());
+        check(apart(after.back(), afterInverted, 0, 0, size, size) <= 1.5f * sdr.step, "hud SDR ends where the HUD disappeared",
+              "up to " + std::to_string(apart(after.back(), afterInverted, 0, 0, size, size)) + " from the effects' picture");
+
+        // the areas of the config: always HUD, never HUD, and only them without the detection
+        const Image image    = scene(0, 0, 0.1f, 0.9f, false);
+        const Image inverted = lut(sdr, image);
+        auto        areas    = configWith(invert + ";hudDetect=off;hudAreas=50,50,50,50;hudExceptAreas=0,0,10,10");
+        const Image marked   = gpu.run(hudChain(VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, areas.get(), NoAlpha), sdr, image, areas.get());
+        check(apart(marked, image, 32, 32, size, size) <= 1.5f * sdr.step && apart(marked, inverted, 0, 0, size, 23) <= 1.5f * sdr.step
+                  && apart(marked, inverted, 0, 0, 23, size) <= 1.5f * sdr.step,
+              "hud SDR hudAreas", "from the game's picture inside " + std::to_string(apart(marked, image, 32, 32, size, size)));
+        auto               excepted = configWith(invert + ";hudSensitivity=1;hudExceptAreas=0,0,40,40");
+        std::vector<Image> moving;
+        for (int f = 0; f < 90; f++)
+            moving.push_back(scene(3 * f, 2 * f, 0.1f, 0.9f));
+        const auto notHud = gpu.runSequence(hudChain(VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, excepted.get(), NoAlpha), sdr, moving, excepted.get());
+        check(apart(notHud.back(), lut(sdr, moving.back()), 0, 0, 25, 25) <= 1.5f * sdr.step, "hud SDR hudExceptAreas",
+              std::to_string(apart(notHud.back(), lut(sdr, moving.back()), 0, 0, 25, 25)));
+
+        // frame generation and temporal upscaling after it leave the HUD where it is
+        for (const auto& [what, name] : {std::pair(FrameGeneration, "frame generation"), std::pair(Upscaling, "temporal upscaling")})
+        {
+            const auto  result = gpu.runSequence(hudChain(VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, config.get(), what), sdr, moving, config.get());
+            const float off    = apart(result.back(), moving.back(), hudFrom + 1, hudFrom + 1, hudTo - 1, hudTo - 1);
+            check(off <= 2.5f * sdr.step, std::string("hud SDR with ") + name + ": the HUD stays", "up to " + std::to_string(off) + " from the game's picture");
+        }
     }
 
     // ---- cmaa2 keeps fine detail (1 pixel wide lines, like text) as it is, unlike a blur

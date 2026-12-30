@@ -92,7 +92,8 @@ WINEDEBUG=-all timeout 300 "$PROTON/bin/wine" wineboot -i >"$WORK/wineboot.log" 
 start() {
     local name="$1" bits="$2" api="$3" frames="$4"
     shift 4
-    (cd "$WORK/app$bits" && exec env XDG_DATA_HOME="$WORK/data$bits" "$@" timeout 120 "$PROTON/bin/wine" dxtest.exe --api "$api" --frames "$frames" --faults "${WINDOWS_FAULTS:-0}") \
+    (cd "$WORK/app$bits" && exec env XDG_DATA_HOME="$WORK/data$bits" "$@" timeout 120 "$PROTON/bin/wine" dxtest.exe --api "$api" --frames "$frames" --faults "${WINDOWS_FAULTS:-0}" \
+        --size "${SIZE:-320x240}" --fullscreen "${FULLSCREEN:-0}") \
         >"$WORK/$name.log" 2>&1 &
     APP_PID=$!
     for _ in $(seq 1200); do
@@ -160,6 +161,29 @@ for bits in 64 32; do
     grep -qa 'the screen shows 75 frames a second' "$WORK/$name.log" ||
         problems+="the refresh rate isn't the screen's 75 Hz ($(grep -am1 'the screen' "$WORK/$name.log")); "
     finish
+
+    # a game in fullscreen at a lower resolution than the screen: vkPost upscales it to the screen's instead of the compositor
+    for api in d3d9 d3d11 d3d12; do
+        name="upscale-$api-$bits"
+        problems=""
+        if SIZE=960x540 FULLSCREEN=1 start "$name" "$bits" "$api" 250 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info \
+            VKPOST_CONFIG="$GRAY;upscale=fsr;renderResolution=960x540"; then
+            colors "$name" "$GRAY_TOP" "$GRAY_BOTTOM"
+            # all of the screen but the edge between the halves
+            python3 -I -c 'import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+near = lambda p, want: all(abs(a - b) <= 3 for a, b in zip(image.getpixel(p), want))
+w, h = image.size
+sys.exit(not (all(near((x, y), (84, 84, 84)) for x in (3, w - 4) for y in (3, h // 2 - 8)) and all(near((x, y), (62, 62, 62)) for x in (3, w - 4) for y in (h // 2 + 8, h - 4))))' "$WORK/$name.png" ||
+                problems+="the picture doesn't fill the screen; "
+        else
+            problems+="no frames drawn; "
+        fi
+        finished "$name"
+        grep -qa 'upscale: the game renders at 960x540, upscaled to 1280x720' "$WORK/$name.log" || problems+="not upscaled ($(grep -am1 'upscale:' "$WORK/$name.log")); "
+        finish
+    done
 
     name="clipboard-$bits"
     problems=""

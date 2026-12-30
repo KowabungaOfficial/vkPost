@@ -217,6 +217,8 @@ namespace vkPost
                 wl_output* output;
                 uint32_t   name; // the global's
                 int32_t    refresh; // mHz
+                int32_t    width = 0, height = 0; // pixels, as it is mounted
+                bool       turned = false;        // by 90 degrees
             };
             wl_display*         display  = nullptr;
             wl_registry*        registry = nullptr;
@@ -459,17 +461,25 @@ namespace vkPost
 
         const wl_data_source_listener sourceListener = {sourceTarget, sourceSend, sourceCancelled};
 
-        void outputGeometry(void*, wl_output*, int32_t, int32_t, int32_t, int32_t, int32_t, const char*, const char*, int32_t)
+        void outputGeometry(void*, wl_output* output, int32_t, int32_t, int32_t, int32_t, int32_t, const char*, const char*, int32_t transform)
         {
+            for (Screens::Screen& screen : screens.screens)
+                if (screen.output == output)
+                    screen.turned = transform & 1; // 90, 270 and both flipped
         }
 
-        void outputMode(void*, wl_output* output, uint32_t flags, int32_t, int32_t, int32_t refresh)
+        void outputMode(void*, wl_output* output, uint32_t flags, int32_t width, int32_t height, int32_t refresh)
         {
             if (!(flags & WL_OUTPUT_MODE_CURRENT))
                 return;
             for (Screens::Screen& screen : screens.screens)
-                if (screen.output == output)
-                    screen.refresh = refresh;
+            {
+                if (screen.output != output)
+                    continue;
+                screen.width   = width;
+                screen.height  = height;
+                screen.refresh = refresh;
+            }
         }
 
         void outputDone(void*, wl_output*)
@@ -562,7 +572,7 @@ namespace vkPost
             if (std::string(interface) != wl_output_interface.name || screens.screens.size() >= 16)
                 return;
             auto* output = static_cast<wl_output*>(wl_registry_bind(registry, name, &wl_output_interface, version < 2 ? version : 2));
-            screens.screens.push_back({output, name, 0});
+            screens.screens.push_back({output, name, 0, 0, 0, false});
             wl_output_add_listener(output, &outputListener, nullptr);
         }
 
@@ -740,6 +750,22 @@ namespace vkPost
         for (const Screens::Screen& screen : screens.screens)
             fastest = std::max(fastest, screen.refresh);
         return fastest / 1000.0;
+    }
+
+    bool waylandScreenSize(uint32_t& width, uint32_t& height)
+    {
+        std::lock_guard<std::mutex> lock(waylandMutex);
+        if (!wayland.display || !updateScreens())
+            return false;
+        width = height = 0;
+        for (const Screens::Screen& screen : screens.screens)
+        {
+            const uint32_t w = uint32_t(std::max(screen.turned ? screen.height : screen.width, 0));
+            const uint32_t h = uint32_t(std::max(screen.turned ? screen.width : screen.height, 0));
+            if (uint64_t(w) * h > uint64_t(width) * height)
+                width = w, height = h;
+        }
+        return width > 0 && height > 0;
     }
 
     bool hasWaylandDisplay()

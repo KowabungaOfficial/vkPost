@@ -338,6 +338,7 @@ float3 ClipToBox(float3 color, float3 boxMin, float3 boxMax)
 float4 PS_Resolve(float4 vpos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 {
     const float3 current  = CatmullRomInput(uv);
+    const float  alpha    = tex2Dlod(BackBufferLinear, float4(uv, 0.0, 0.0)).a;
     const float3 currentY = ToYCoCg(current);
     // the colors around the place in this frame, its 3x3 pixels at the game's size: their range, mean and deviation
     const int2 pixel = int2(floor(uv * IN_SIZE));
@@ -364,10 +365,14 @@ float4 PS_Resolve(float4 vpos : SV_Position, float2 uv : TEXCOORD) : SV_Target
     const float stored = tex2Dfetch(LastTime, int2(0, 0)).r;
     const bool  fresh  = !(stored > 0.0 && tuTimer >= stored && tuTimer - stored < 250.0);
     // where this place was in the last frame: motion is in pixels of the game's size
-    const float2 motion   = tex2Dlod(Motion, float4(uv, 0.0, 0.0)).xy;
+    float2 motion = tex2Dlod(Motion, float4(uv, 0.0, 0.0)).xy;
+#ifdef VKPOST_HUD_MASK
+    // the HUD (alpha 0, from the hud effect) stays where it is, whatever moves behind it
+    motion *= step(0.5, alpha);
+#endif
     const float2 previous = uv + motion / IN_SIZE;
     if (fresh || any(previous < 0.0) || any(previous > 1.0))
-        return float4(current, 1.0);
+        return float4(current, alpha);
 
     // the history (kept in YCoCg) limited to what is around in this frame; less of it in fast motion
     const float3 history = ClipToBox(CatmullRomHistory(previous), boxMin, boxMax);
@@ -376,14 +381,15 @@ float4 PS_Resolve(float4 vpos : SV_Position, float2 uv : TEXCOORD) : SV_Target
     const float  a     = (1.0 - weight) / (1.0 + max(currentY.x, 0.0));
     const float  b     = weight / (1.0 + max(history.x, 0.0));
     const float3 blend = (currentY * a + history * b) / max(a + b, 1e-6);
-    return float4(FromYCoCg(blend), 1.0);
+    return float4(FromYCoCg(blend), alpha);
 }
 
 // the result sharpened (RCAS's way: as much as the neighbors allow without overshooting)
 float4 PS_Output(float4 vpos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 {
     const int2   p = int2(vpos.xy);
-    const float3 e = tex2Dfetch(Resolved, p).rgb;
+    const float4 center = tex2Dfetch(Resolved, p);
+    const float3 e      = center.rgb;
 #if VKPOST_SHARPNESS > 0
     const float3 b = tex2Dfetch(Resolved, p + int2(0, -1)).rgb, d = tex2Dfetch(Resolved, p + int2(-1, 0)).rgb;
     const float3 f = tex2Dfetch(Resolved, p + int2(1, 0)).rgb, h = tex2Dfetch(Resolved, p + int2(0, 1)).rgb;
@@ -393,9 +399,9 @@ float4 PS_Output(float4 vpos : SV_Position, float2 uv : TEXCOORD) : SV_Target
     const float3 lobeRgb = max(-hitMin, hitMax);
     const float  lobe    = max(-0.1875, min(max(lobeRgb.r, max(lobeRgb.g, lobeRgb.b)), 0.0)) * amount;
     const float3 sharpened = (lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0);
-    return float4(FromSignal(sharpened), 1.0);
+    return float4(FromSignal(sharpened), center.a);
 #else
-    return float4(FromSignal(e), 1.0);
+    return float4(FromSignal(e), center.a);
 #endif
 }
 

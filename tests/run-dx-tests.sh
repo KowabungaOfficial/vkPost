@@ -103,7 +103,8 @@ mkdir -p "$HOME"
 start() {
     local name="$1" api="$2"
     shift 2
-    (cd "$WORK" && timeout 300 "$@" "$WINE" dxtest.exe --api "$api" --frames "${FRAMES:-150}" --input "${INPUT:-0}") >"$WORK/$name.log" 2>&1 &
+    (cd "$WORK" && timeout 300 "$@" "$WINE" dxtest.exe --api "$api" --frames "${FRAMES:-150}" --input "${INPUT:-0}" \
+        --depth "${DEPTH:-0}") >"$WORK/$name.log" 2>&1 &
     APP_PID=$!
     for _ in $(seq 1 1200); do
         grep -q '10 frames drawn' "$WORK/$name.log" && { sleep 1; return 0; }
@@ -173,6 +174,26 @@ for api in d3d9 d3d11 d3d12; do
         near "$(pixel "$shot" 160 60)" "$GRAY_TOP" || problems+="the screenshot's top is $(pixel "$shot" 160 60); "
     fi
     if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
+done
+
+# a game that clears its depth buffer after it drew the scene (0.25) and then draws a weapon: the effects see the scene's
+# depth, or the weapon's (1.0) without depthBeforeClear
+for api in d3d9 d3d11 d3d12; do
+    for variant in "|64,64,64" "-off|255,255,255"; do
+        name="$api-depth${variant%%|*}"
+        problems=""
+        depth_config="effects=depth;depth=$SRC/tests/shaders/Depth.fx;depthCapture=on;osd=off"
+        [ "$name" = "$api-depth-off" ] && depth_config+=";depthBeforeClear=off"
+        if DEPTH=1 start "$name" "$api" env ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info VKPOST_CONFIG="$depth_config"; then
+            sleep 1
+            screenshot "$name"
+        else
+            problems+="no frames drawn; "
+        fi
+        finish "$name"
+        check_colors "$name" "${variant#*|}" "${variant#*|}" "$name"
+        if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
+    done
 done
 
 # the toggle key in a DXVK game: X11 keys through Wine's window

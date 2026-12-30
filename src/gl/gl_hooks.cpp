@@ -389,12 +389,94 @@ VKPOST_EXPORT void* eglGetProcAddress(const char* name)
     return function;
 }
 
+namespace
+{
+    // the current context of GLX or EGL
+    void* currentContext()
+    {
+        if (auto glx = as<GLXContext (*)()>(realGlXGetCurrentContext.get()))
+            if (GLXContext context = glx())
+                return context;
+        auto egl = as<EGLContext (*)()>(realEglGetCurrentContext.get());
+        return egl ? egl() : nullptr;
+    }
+} // namespace
+
+// depthBeforeClear: what is drawn between the clears of the depth buffer, and the clears. (The usual functions: a game
+// that only draws with others is seen as one that draws nothing, and its depth is read at the end of the frame.)
+#define VKPOST_GL_DRAWS(X) \
+    X(glDrawArrays, (unsigned m, int f, int n), (m, f, n), n) \
+    X(glDrawArraysInstanced, (unsigned m, int f, int n, int i), (m, f, n, i), uint64_t(n) * i) \
+    X(glDrawArraysInstancedBaseInstance, (unsigned m, int f, int n, int i, unsigned b), (m, f, n, i, b), uint64_t(n) * i) \
+    X(glDrawArraysIndirect, (unsigned m, const void* p), (m, p), 3000) \
+    X(glDrawElements, (unsigned m, int n, unsigned t, const void* p), (m, n, t, p), n) \
+    X(glDrawElementsBaseVertex, (unsigned m, int n, unsigned t, const void* p, int b), (m, n, t, p, b), n) \
+    X(glDrawElementsInstanced, (unsigned m, int n, unsigned t, const void* p, int i), (m, n, t, p, i), uint64_t(n) * i) \
+    X(glDrawElementsInstancedBaseVertex, (unsigned m, int n, unsigned t, const void* p, int i, int b), (m, n, t, p, i, b), uint64_t(n) * i) \
+    X(glDrawElementsInstancedBaseInstance, (unsigned m, int n, unsigned t, const void* p, int i, unsigned b), (m, n, t, p, i, b), uint64_t(n) * i) \
+    X(glDrawElementsInstancedBaseVertexBaseInstance, \
+      (unsigned m, int n, unsigned t, const void* p, int i, int b, unsigned c), \
+      (m, n, t, p, i, b, c), \
+      uint64_t(n) * i) \
+    X(glDrawElementsIndirect, (unsigned m, unsigned t, const void* p), (m, t, p), 3000) \
+    X(glDrawRangeElements, (unsigned m, unsigned a, unsigned z, int n, unsigned t, const void* p), (m, a, z, n, t, p), n) \
+    X(glDrawRangeElementsBaseVertex, (unsigned m, unsigned a, unsigned z, int n, unsigned t, const void* p, int b), (m, a, z, n, t, p, b), n) \
+    X(glMultiDrawArrays, (unsigned m, const int* f, const int* n, int d), (m, f, n, d), sum(n, d)) \
+    X(glMultiDrawElements, (unsigned m, const int* n, unsigned t, const void* const* p, int d), (m, n, t, p, d), sum(n, d)) \
+    X(glMultiDrawElementsBaseVertex, (unsigned m, const int* n, unsigned t, const void* const* p, int d, const int* b), (m, n, t, p, d, b), sum(n, d)) \
+    X(glMultiDrawArraysIndirect, (unsigned m, const void* p, int d, int s), (m, p, d, s), uint64_t(d) * 3000) \
+    X(glMultiDrawElementsIndirect, (unsigned m, unsigned t, const void* p, int d, int s), (m, t, p, d, s), uint64_t(d) * 3000) \
+    X(glBegin, (unsigned m), (m), 4) \
+    X(glCallList, (unsigned l), (l), 300) \
+    X(glCallLists, (int n, unsigned t, const void* p), (n, t, p), uint64_t(n) * 300)
+
+#define VKPOST_GL_DEPTH_CLEARS(X) \
+    X(glClear, (unsigned mask), (mask), mask & 0x100) /* GL_DEPTH_BUFFER_BIT */ \
+    X(glClearBufferfv, (unsigned b, int d, const float* v), (b, d, v), b == 0x1801) /* GL_DEPTH */ \
+    X(glClearBufferfi, (unsigned b, int d, float z, int s), (b, d, z, s), b == 0x84F9) /* GL_DEPTH_STENCIL */
+
+namespace
+{
+    uint64_t sum(const int* counts, int number)
+    {
+        uint64_t all = 0;
+        for (int i = 0; i < number; i++)
+            all += uint64_t(counts[i]);
+        return all;
+    }
+
+#define VKPOST_GL_REAL(name, parameters, arguments, value) RealFunction real_##name{#name, false};
+    VKPOST_GL_DRAWS(VKPOST_GL_REAL)
+    VKPOST_GL_DEPTH_CLEARS(VKPOST_GL_REAL)
+} // namespace
+
+#define VKPOST_GL_DRAW(name, parameters, arguments, vertices) \
+    VKPOST_EXPORT void name parameters \
+    { \
+        vkPost::gl::drawnVertices += uint64_t(vertices); \
+        if (auto real = as<void(*) parameters>(real_##name.get())) \
+            real arguments; \
+    }
+VKPOST_GL_DRAWS(VKPOST_GL_DRAW)
+
+#define VKPOST_GL_CLEAR(name, parameters, arguments, clearsDepth) \
+    VKPOST_EXPORT void name parameters \
+    { \
+        if ((clearsDepth) && vkPost::gl::wantsDepthClears()) \
+            vkPost::gl::beforeDepthClear(currentContext()); \
+        if (auto real = as<void(*) parameters>(real_##name.get())) \
+            real arguments; \
+    }
+VKPOST_GL_DEPTH_CLEARS(VKPOST_GL_CLEAR)
+
 // the framebuffers the application draws into: where the depth buffer of a frame is (depthCapture)
 constexpr unsigned GL_FRAMEBUFFER_TARGET      = 0x8D40;
 constexpr unsigned GL_DRAW_FRAMEBUFFER_TARGET = 0x8CA9;
 
 VKPOST_EXPORT void glBindFramebuffer(unsigned target, unsigned framebuffer)
 {
+    if (target == GL_FRAMEBUFFER_TARGET || target == GL_DRAW_FRAMEBUFFER_TARGET)
+        vkPost::gl::drawFramebufferChanges(framebuffer);
     if (framebuffer && (target == GL_FRAMEBUFFER_TARGET || target == GL_DRAW_FRAMEBUFFER_TARGET))
         vkPost::gl::framebufferBound(framebuffer);
     if (auto real = as<void (*)(unsigned, unsigned)>(realGlBindFramebuffer.get()))
@@ -403,6 +485,8 @@ VKPOST_EXPORT void glBindFramebuffer(unsigned target, unsigned framebuffer)
 
 VKPOST_EXPORT void glBindFramebufferEXT(unsigned target, unsigned framebuffer)
 {
+    if (target == GL_FRAMEBUFFER_TARGET || target == GL_DRAW_FRAMEBUFFER_TARGET)
+        vkPost::gl::drawFramebufferChanges(framebuffer);
     if (framebuffer && (target == GL_FRAMEBUFFER_TARGET || target == GL_DRAW_FRAMEBUFFER_TARGET))
         vkPost::gl::framebufferBound(framebuffer);
     if (auto real = as<void (*)(unsigned, unsigned)>(realGlBindFramebufferEXT.get()))
@@ -466,6 +550,20 @@ namespace
                     hook.real->offer(real);
                 return hook.hook;
             }
+        }
+#define VKPOST_GL_HOOK(name, parameters, arguments, value) {#name, reinterpret_cast<void*>(&name), &real_##name},
+        static const Hook drawHooks[] = {VKPOST_GL_DRAWS(VKPOST_GL_HOOK) VKPOST_GL_DEPTH_CLEARS(VKPOST_GL_HOOK)};
+        if (std::strncmp(name, "glDraw", 6) != 0 && std::strncmp(name, "glMultiDraw", 11) != 0 && std::strncmp(name, "glC", 3) != 0
+            && std::strcmp(name, "glBegin") != 0)
+            return nullptr;
+        for (const Hook& hook : drawHooks)
+        {
+            if (std::strcmp(name, hook.name) != 0)
+                continue;
+            if (real != hook.hook)
+                hook.real->offer(real);
+            // the application's draws only take the way through vkPost when it needs them
+            return vkPost::gl::followsDepth() ? hook.hook : nullptr;
         }
         return nullptr;
     }

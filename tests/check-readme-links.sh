@@ -26,9 +26,9 @@ Fedora-openSUSE-64bit.rpm
 Flatpak.flatpak
 SteamDeck-Linux.tar.gz
 Linux-ARM64.tar.gz
-Decky-Plugin.zip
 EOF
 )
+vkPost-Decky-Plugin.zip
 SHA256SUMS"
 release_file() { printf '%s\n' "$release_files" | grep -qxF -- "$1"; }
 

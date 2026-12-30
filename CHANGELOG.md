@@ -1,16 +1,42 @@
 # Changelog
 
-## Unreleased
+## 1.4.0
 
 ### New
+- A settings app, `vkpost-settings` ("vkPost" in the desktop's menu, or `vkpost gui`): pick a game, choose its effects, save. It lists the games that were started with vkPost, sets the built-in effects with sliders, adds ReShade shaders and presets and RetroArch presets, and has the frame rate limit, performance mode, upscaling, frame generation, screen and key settings, for all games or for one. A running game changes when it is saved. GTK 4 and libadwaita, from Ubuntu 22.04's to the newest; in all packages but the Flatpak extension
+- The Steam Deck plugin has quick settings (sharpness, the frame rate limit, the performance mode, upscaling with its render scale, keeping the HUD clean) and adds and removes effects. Its file in the releases is `vkPost-Decky-Plugin.zip` now, without the version, so that one address always installs the newest one
+- `vkpost add EFFECT...` and `vkpost remove EFFECT...` change the effects of a running game
 - `vkpost doctor [GAME]` checks the installation (64 and 32-bit, the Vulkan layer, the OpenGL library, second installations, versions that don't match), the Vulkan loader and driver, the config's effects and their files, and the games: whether vkPost was loaded into one, when, with which effects, driver and errors, its last crash, and its Steam launch options. It says what to do about each problem. `vkpost doctor --report` makes the text for a bug report, without the user name
 - Games leave a small record of their last start in `~/.cache/vkPost/games`, for the doctor (at most 100, only on this computer)
 - The settings menu's keys and clicks don't reach the game anymore while the menu is open, on X11 and XWayland, in Vulkan and OpenGL games, native and with Proton and Wine; other keys and the desktop's shortcuts still work. The mouse has a pointer over the menu also when the game hides it. A controller that is used for the menu is vkPost's alone meanwhile. `menuBlocksGame = off` for the way it was. (Not in native Wayland windows, and not the mouse of a game that holds it itself)
 - Forms for bug reports and ideas on GitHub
+- The performance mode (`performanceTarget = 60`): below that frame rate the most expensive effects are left out, one after the other, by the GPU time they take, and come back when there's time for them. Effects for the colors (`color`, `lut`, `colorblind`, `screenprofile`, `hdrtonemap`, `autohdr`) and the ones of `performanceKeep` stay. Vulkan and OpenGL games
+- Upscaling (`upscale`) in native Wayland windows, also when they are resized, and in Proton's native Wayland mode for games in fullscreen at a lower resolution than the screen's (`renderResolution`, and `outputResolution` with more than one screen)
+- `hud`, which keeps the effects before it (sharpening, grain, CRT shaders) off the game's HUD: vkPost finds the HUD by what stays where it is while the scene moves. `hudShow = on` shows in red what it found, and with two clicks next to the settings menu an area is always HUD (`hudAreas`) or never (`hudExceptAreas`). Frame generation and `upscale = temporal` leave the HUD where it is too. Vulkan and OpenGL games, SDR and HDR
+- Depth effects in games that clear the depth buffer before they draw the weapon, the HUD or a menu (`depthBeforeClear = on`, the default): the depth is copied right before that clear. Vulkan games with render passes and dynamic rendering, Direct3D 9 to 12 with DXVK and VKD3D-Proton, and OpenGL games
+
+### Fixed
+- Adding the first effect in the settings menu without a config took `cas` away, which is on by default
+- ReShade shaders in Vulkan games (native and Direct3D), found by comparing every shader of ten collections with the OpenGL version, most of it as old as vkBasalt:
+  - A technique that only prepares textures and never writes the picture (iMMERSE's Launchpad, SweetFX's Splitscreen, prod80's Luma Fade) made the game black
+  - Without a depth buffer (`depthCapture = off`, or none found) a depth effect took the picture's red for the depth; it is 0 now, as in ReShade, and `bufready_depth` tells the shader whether there is one
+  - A pass that draws only a part of the screen (Lilium's HDR and SDR analysis its texts) or writes only some channels left the rest from an older frame
+  - Passes after the last one that writes the picture didn't see the result, which bloom and eye adaptation (MagicBloom) and everything else that keeps the last frame work with
+- The values vkPost gives ReShade shaders:
+  - They are written as what the shader declares them as. A shader with `float` for the frame count or a random number (SweetFX's ASCII, FXShaders' Pong) got next to 0 all the time, a `bool` frame count wasn't every other frame, and a value with more parts than the shader has room for wrote over the next one
+  - `pingpong` ones went back and forth faster and faster the longer a game ran
+  - `random` ones used the C library's `rand()`, which is the game's too, and were always 0 without a `max`
+- A ReShade shader that asks for more mip levels than a texture of a small window can have made an invalid Vulkan image (and no texture in OpenGL)
 
 ### Tests
+- `tests/picture_test.py`: every built-in effect, every shader of the ReShade collections and RetroArch presets on a picture, in a Vulkan and in an OpenGL program. The built-in ones do what they are for, and all of them the same in both
+- `tests/settings_app_test.py`: the settings app has vkPost's options, ranges and defaults and writes configs exactly as vkPost does (300 random ones), and its window with GTK 4 and libadwaita of Ubuntu 22.04, Debian 12, Fedora, openSUSE and Arch
 - `tests/run-doctor-tests.sh`, in CI
+- `hud` on moving scenes with a HUD, with one that disappears and on still pictures, in SDR, HDR10 and scRGB, alone and before frame generation and temporal upscaling
 - What a program gets with the settings menu open: native Vulkan and OpenGL programs, a Direct3D 11 program in Wine, and after a crash in vkPost
+- Upscaling in a native Wayland window with resizes, with programs that keep to their own size, and in GE-Proton's Wayland mode
+- The performance mode with a simulated game (vsync, a slow processor, loading screens) and in Vulkan and OpenGL programs
+- Programs that clear their depth in the middle of a frame, in eleven ways in Vulkan, in Direct3D 9, 11 and 12, and in OpenGL and OpenGL ES
 
 ## 1.3.1
 
