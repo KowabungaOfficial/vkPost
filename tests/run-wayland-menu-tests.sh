@@ -415,6 +415,36 @@ for n in $(seq "${EXITS:-30}"); do
 done
 [ "$bad" = 0 ] || problems+="$bad of ${EXITS:-30} crashed or didn't end; "
 report
+# a child that the program forks ends while the menu is open: the program goes on as before
+ended=""
+for try in $(seq "${CHILDREN:-8}"); do
+    start child "" env LAYERS= bash -c "vulkan" || break
+    send "at 300 300 640 480"
+    menu opened
+    got; SEEN="$NEXT"
+    kill -USR1 "$APP_PID"
+    for _ in $(seq 100); do
+        ended="$(sed -n 's/^child ended: //p' "$WORK/$name.log")"
+        [ -n "$ended" ] && break
+        sleep 0.1
+    done
+    [ "$ended" = 0 ] && break
+    # (lavapipe's own end waits forever or crashes in many children, also without vkPost: it is before vkPost's)
+    kill "$APP_PID"
+    wait "$APP_PID" 2>/dev/null
+    APP_PID=""
+done
+if [ -z "$problems" ] && [ "$ended" != 0 ]; then
+    echo "SKIP  child (the driver doesn't let one end)"
+else
+    [ -n "$(ls "$WORK/cache/vkPost/control" 2>/dev/null)" ] || problems+="the folder of its commands is gone; "
+    send "key 103" "click" "wheel 1" "move 4 4"
+    expect "" "with the menu, after a child has ended"
+    menu closed
+    send "key 103" "click" "move 4 4"
+    expect "$KEY,$CLICK,motion" "after the menu"
+    finish
+fi
 start global-objects "screenshotAtFrame=12;screenshotDir=$WORK/shots" env LAYERS= bash -c "vulkan --global 1 --seconds 0.5"
 wait "$APP_PID" || problems+="exit code $?; "
 APP_PID=""

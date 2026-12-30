@@ -277,7 +277,8 @@ namespace vkPost
 
         Writer& writer()
         {
-            static Writer instance;
+            // never destroyed: its thread may still run when the program ends (see finish())
+            static Writer& instance = *new Writer;
             return instance;
         }
     } // namespace

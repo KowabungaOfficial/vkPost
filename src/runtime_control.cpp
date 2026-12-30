@@ -406,6 +406,7 @@ namespace vkPost
 
     RuntimeControl::Action RuntimeControl::update(Config* config)
     {
+        process = getpid();
         keyboard.update();
         gamepad.update();
 
@@ -941,6 +942,9 @@ namespace vkPost
 
     void RuntimeControl::end()
     {
+        // the connections and the controller are the game's, too, not only the child's
+        if (process != getpid())
+            return;
         ended = true;
         releaseInput();
         gamepad.enable(false);

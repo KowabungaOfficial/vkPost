@@ -9,6 +9,7 @@
 //     --exit:       another thread ends the program with exit() then, while this one goes on drawing
 //     --global:     ends with return from main() and destroys its Vulkan objects only after that, as the destructor of a
 //                   global object does
+//     SIGUSR1:      it forks a child that ends with exit() at once, and goes on
 //     --scale:      its image has that many pixels for a unit of the window, as on a screen with a scale
 //     --late:       reads its events every N frames only, when vkPost has long seen them
 //     --again:      after that many seconds, it destroys its keyboard and pointer and makes new ones
@@ -21,6 +22,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <poll.h>
@@ -42,6 +45,26 @@ static void endWith(int code)
         for (;;)
             pause();
     exit(code);
+}
+
+static volatile sig_atomic_t wantsChild;
+static void                  onSignal(int number)
+{
+    (void) number;
+    wantsChild = 1;
+}
+static void makeChild(void)
+{
+    fflush(stdout);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        alarm(3); // (a driver may wait for its threads, which the child doesn't have)
+        exit(0);
+    }
+    int status = -1;
+    waitpid(child, &status, 0);
+    printf("child ended: %d\n", status);
 }
 
 #define CHECK(call)                                                      \
@@ -420,10 +443,16 @@ int main(int argc, char** argv)
     for (uint32_t i = 0; i < count; i++)
         CHECK(vkCreateSemaphore(device, &semaphoreInfo, NULL, &drawn[i]));
 
+    signal(SIGUSR1, onSignal);
     const double start = now();
     pthread_t    thread;
     for (int frame = 0; !closed && now() - start < seconds; frame++)
     {
+        if (wantsChild)
+        {
+            wantsChild = 0;
+            makeChild();
+        }
         // the events, as a game reads them: before each frame
         if (!churn && frame % late == 0)
         {
