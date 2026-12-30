@@ -18,6 +18,7 @@
 
 ### Fixed
 - Adding the first effect in the settings menu without a config took `cas` away, which is on by default
+- A quick tap of a menu key could get lost in native Wayland windows while the menu was open, and the keyboard's layout was read again (a few milliseconds) each time the compositor sent it, also when it hadn't changed
 - The mouse in the settings menu pointed at the wrong row in native Wayland windows on screens with a scale (125%, 150%, 200%)
 - ReShade shaders in Vulkan games (native and Direct3D), found by comparing every shader of ten collections with the OpenGL version, most of it as old as vkBasalt:
   - A technique that only prepares textures and never writes the picture (iMMERSE's Launchpad, SweetFX's Splitscreen, prod80's Luma Fade) made the game black

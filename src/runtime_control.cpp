@@ -916,7 +916,7 @@ namespace vkPost
 #if VKPOST_WAYLAND
         if (hasWaylandDisplay())
         {
-            holdWaylandInput(keys, windowWidth, windowHeight);
+            holdWaylandInput(keys, menuKey.binding.keySyms, windowWidth, windowHeight);
             return;
         }
 #endif
@@ -932,7 +932,7 @@ namespace vkPost
         inputHeld = false;
         gamepad.exclusive(false);
 #if VKPOST_WAYLAND
-        releaseWaylandInput();
+        releaseWaylandInput(menuKey.binding.keySyms);
 #endif
 #if VKPOST_XCB
         x11::releaseInput();

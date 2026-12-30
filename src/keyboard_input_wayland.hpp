@@ -39,10 +39,11 @@ namespace vkPost
 
     // While the menu is open: its keys (X11 key symbols) and the mouse don't reach the game (see wayland_hold.hpp), and the
     // mouse has a pointer over the game's window even if the game hides it. Called every frame, with the size of the image
-    // the menu is drawn on.
-    void holdWaylandInput(const std::vector<uint32_t>& keySyms, uint32_t width, uint32_t height);
-    // the game gets them again
-    void releaseWaylandInput();
+    // the menu is drawn on. menuKey: the symbols of the key that opens and closes it: what was pressed before it is the
+    // game's, also when it all came at once (a slow frame).
+    void holdWaylandInput(const std::vector<uint32_t>& keySyms, const std::vector<uint32_t>& menuKey, uint32_t width, uint32_t height);
+    // the game gets them again: what comes after the menu key that closed it
+    void releaseWaylandInput(const std::vector<uint32_t>& menuKey);
     // the same after a crash: no locks, no memory
     void dropWaylandInput();
 

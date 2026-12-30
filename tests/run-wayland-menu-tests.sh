@@ -201,7 +201,18 @@ for dispatcher in 0 1; do
         got
         send "key 103" "key 107" "sleep 150" "key 108" "click" "key 107" "sleep 100" "key 103"
         expect "$KEY,$OPENS,$KEY" "all at once"
-        WAIT=0.4
+        WAIT=0.3
+    fi
+    finish
+
+    if start "$kind-slow" "fpsLimit=4" bash -c "vulkan --late 50 --dispatcher $dispatcher"; then
+        # four frames a second: vkPost gets the menu's key and what was pressed before and after it at once. The program reads
+        # its events with the 50th frame
+        sleep 0.5
+        send "key 103" "key 107" "key 108" "sleep 700" "key 108" "key 30" "key 107" "key 103"
+        WAIT=11
+        expect "$KEY,$OPENS,$OTHER,$KEY" "in slow frames"
+        WAIT=0.3
     fi
     finish
 

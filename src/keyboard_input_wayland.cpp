@@ -61,6 +61,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -225,8 +226,12 @@ namespace vkPost
             xkb_keymap*        keymap   = nullptr;
             std::string        keymapText; // what keymap was made of
             std::set<uint32_t> pressedKeyCodes; // evdev key codes of the keys that are down
-            // keys pressed since the last poll, so that a tap shorter than a frame still counts as one press
-            std::set<uint32_t> tappedKeyCodes;
+            // keys pressed between the last two polls, so that a tap shorter than a frame still counts as one press, and
+            // since the last one
+            std::set<uint32_t> tappedKeyCodes, newTaps;
+            // the serial of the last press of each key, and the latest one of any event when the keyboard was polled before
+            std::map<uint32_t, uint32_t> pressSerials;
+            uint32_t                     serialBefore = 0, serialPolled = 0;
 
             // the mouse: over one of the game's surfaces, where, and the clicks and wheel steps since the last poll
             wl_pointer* pointer       = nullptr;
@@ -359,6 +364,7 @@ namespace vkPost
         {
             wayland.pressedKeyCodes.clear();
             wayland.tappedKeyCodes.clear();
+            wayland.newTaps.clear();
         }
 
         void keyboardKey(void*, wl_keyboard*, uint32_t serial, uint32_t, uint32_t key, uint32_t state)
@@ -367,7 +373,8 @@ namespace vkPost
             if (state == WL_KEYBOARD_KEY_STATE_PRESSED)
             {
                 wayland.pressedKeyCodes.insert(key);
-                wayland.tappedKeyCodes.insert(key);
+                wayland.newTaps.insert(key);
+                wayland.pressSerials[key] = serial;
             }
             else
             {
@@ -717,6 +724,7 @@ namespace vkPost
                 wayland.keyboard = nullptr;
                 wayland.pressedKeyCodes.clear();
                 wayland.tappedKeyCodes.clear();
+                wayland.newTaps.clear();
             }
         }
 
@@ -907,6 +915,25 @@ namespace vkPost
             return codes;
         }
 
+        // The serial of the press that opened or closed the menu just now; if it wasn't its key (a controller, vkpost menu),
+        // the one of the latest event
+        uint32_t serialOfMenuKey(const std::vector<uint32_t>& menuKey)
+        {
+            bool     found  = false;
+            uint32_t latest = 0;
+            for (uint32_t code : keyCodesOf(menuKey))
+            {
+                const auto press = wayland.pressSerials.find(code);
+                if (press != wayland.pressSerials.end() && int32_t(press->second - wayland.serialBefore) > 0
+                    && (!found || int32_t(press->second - latest) > 0))
+                {
+                    found  = true;
+                    latest = press->second;
+                }
+            }
+            return found ? latest : wayland.serial;
+        }
+
         // How many pixels of an image of that size a unit of the surface has. The compositor may scale a window up (a screen
         // with a scale: more pixels than units) and the game may let it scale the image (a lower resolution in fullscreen:
         // fewer), and neither tells vkPost. False if it is a guess: then the largest one that fits where the mouse has been,
@@ -943,7 +970,7 @@ namespace vkPost
         }
     } // namespace
 
-    void holdWaylandInput(const std::vector<uint32_t>& keySyms, uint32_t width, uint32_t height)
+    void holdWaylandInput(const std::vector<uint32_t>& keySyms, const std::vector<uint32_t>& menuKey, uint32_t width, uint32_t height)
     {
         std::lock_guard<std::mutex> lock(waylandMutex);
         if (!wayland.display || wayland.holdUsable == 0)
@@ -965,7 +992,7 @@ namespace vkPost
         if (first || wayland.keymaps != wayland.heldKeymap)
         {
             wayland.heldKeymap = wayland.keymaps;
-            waylandHold::begin(keyCodesOf(keySyms), wayland.serial);
+            waylandHold::begin(keyCodesOf(keySyms), serialOfMenuKey(menuKey));
         }
         wayland.scannedNs       = now;
         const bool wasLocked    = waylandHold::pointerLocked();
@@ -995,13 +1022,13 @@ namespace vkPost
         }
     }
 
-    void releaseWaylandInput()
+    void releaseWaylandInput(const std::vector<uint32_t>& menuKey)
     {
         std::lock_guard<std::mutex> lock(waylandMutex);
         if (!wayland.held)
             return;
         wayland.held = false;
-        waylandHold::end(wayland.serial);
+        waylandHold::end(serialOfMenuKey(menuKey));
         // the game doesn't know about the arrow
         if (wayland.shapeSerial && wayland.shapeSerial == wayland.enterSerial && wayland.pointerInside)
             waylandHold::restoreCursor(
@@ -1089,8 +1116,12 @@ namespace vkPost
         {
             return false;
         }
-        wayland.tappedKeyCodes.clear();
         readEvents();
+        // (the mouse's poll reads the keyboard's events too)
+        wayland.tappedKeyCodes.swap(wayland.newTaps);
+        wayland.newTaps.clear();
+        wayland.serialBefore = wayland.serialPolled;
+        wayland.serialPolled = wayland.serial;
         return true;
     }
 
