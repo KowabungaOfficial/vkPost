@@ -856,6 +856,34 @@ problems="$(check_run launcher $? "$log")"
 color_near "$(awk '/^pixel top/ { print $3 }' "$log")" "$GRAY_TOP" || problems+="no effects; "
 if [ -z "$problems" ]; then pass launcher; else fail launcher "$problems"; fi
 
+# another library that is preloaded and has the functions that show a frame (MangoHud, Steam's overlay; tests/gl/overlay.c):
+# before and after vkpost in the launch options, for programs that link OpenGL and that look it up, and the ways such a
+# library gets to the real function. It sees every frame once, with the effects
+OVERLAY="$BUILD_DIR/tests/libvkpost-gl-overlay.so"
+for order in "overlay vkpost" "vkpost overlay"; do
+    for api in glx egl; do
+        for load in linked dlsym; do
+            for calls in next opengl first; do
+                name="overlay-${order%% *}-first-$api-$load-$calls"
+                log="$WORK/$name.log"
+                if [ "$order" = "overlay vkpost" ]; then
+                    OVERLAY_CALLS="$calls" LD_PRELOAD="$OVERLAY" VKPOST_GL_LIBRARY="$PRELOAD" VKPOST_CONFIG="$GRAY" timeout 120 \
+                        sh "$LAUNCHER" "$APP" --api "$api" --load "$load" --frames 6 >"$log" 2>&1
+                else
+                    # shellcheck disable=SC2016 # the launcher's LD_PRELOAD
+                    OVERLAY_CALLS="$calls" OVERLAY="$OVERLAY" VKPOST_GL_LIBRARY="$PRELOAD" VKPOST_CONFIG="$GRAY" timeout 120 \
+                        sh "$LAUNCHER" sh -c 'LD_PRELOAD="$LD_PRELOAD:$OVERLAY" exec "$@"' sh "$APP" --api "$api" --load "$load" --frames 6 >"$log" 2>&1
+                fi
+                problems="$(check_run "$name" $? "$log")"
+                color_near "$(awk '/^pixel top/ { print $3 }' "$log")" "$GRAY_TOP" || problems+="no effects; "
+                seen="$(sed -n 's/^overlay: 6 frames, 1 deep, the last one //p' "$log")"
+                color_near "${seen:-none}" "$GRAY_BOTTOM" || problems+="the other library: $(grep '^overlay:' "$log" || echo "no frames"); "
+                if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
+            done
+        done
+    done
+done
+
 # the Vulkan side of the launcher: the layer, registered for the tests only (not with a sanitizer build: the layer
 # would be loaded into programs without the sanitizer runtime)
 VULKAN_LAYER=0

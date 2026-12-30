@@ -213,7 +213,9 @@ if get_option('opengl')
         depend_files: files('shader/smaa.h', 'shader/smaa_settings.h', 'shader/fxaa3_11.h'))
 
     gl_version_script = meson.current_source_dir() / 'gl/vkpost-gl.map'
-    gl_link_args = cpp.get_supported_link_arguments(['-Wl,--exclude-libs,ALL', '-Wl,--version-script=' + gl_version_script])
+    # -Bsymbolic-functions: the functions vkPost hands out are its own, also when another library that was preloaded before it
+    # has some with the same names (MangoHud)
+    gl_link_args = cpp.get_supported_link_arguments(['-Wl,--exclude-libs,ALL', '-Wl,-Bsymbolic-functions', '-Wl,--version-script=' + gl_version_script])
     if get_option('static_libstdcxx')
         gl_link_args += ['-static-libstdc++', '-static-libgcc', '-Wl,--gc-sections']
     endif

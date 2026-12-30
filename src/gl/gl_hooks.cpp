@@ -11,6 +11,7 @@
 #include <exception>
 
 #include <dlfcn.h>
+#include <link.h>
 
 #include "gl_runtime.hpp"
 #include "logger.hpp"
@@ -128,7 +129,85 @@ namespace
         }
     };
 
-    RealFunction realGlXSwapBuffers{"glXSwapBuffers", GLX};
+    // whether a function is OpenGL's own, not one of another library that was preloaded (MangoHud, Steam's overlay)
+    bool ofOpenGL(void* function)
+    {
+        Dl_info         info   = {};
+        const ElfW(Sym)* symbol = nullptr;
+        if (!dladdr1(function, &info, reinterpret_cast<void**>(const_cast<ElfW(Sym)**>(&symbol)), RTLD_DL_SYMENT) || !info.dli_fname)
+            return true;
+        // (a game's library may have a variable with that name: its pointer to the function)
+        if (symbol && (symbol->st_info & 0xf) != STT_FUNC && (symbol->st_info & 0xf) != STT_GNU_IFUNC)
+            return true;
+        const char* slash = std::strrchr(info.dli_fname, '/');
+        const char* file  = slash ? slash + 1 : info.dli_fname;
+        for (const char* start : {"libGL", "libEGL", "libOpenGL"})
+            if (std::strncmp(file, start, std::strlen(start)) == 0)
+                return true;
+        return false;
+    }
+
+    // Shows the frame. An application that looks the function up gets vkPost's, and vkPost OpenGL's: another library that was
+    // preloaded after vkPost would never be asked. The frame goes through it, so that MangoHud is drawn over the effects.
+    struct SwapFunction : RealFunction
+    {
+        void* next = nullptr; // accessed with atomic builtins
+
+        void* after()
+        {
+            // it called vkPost again, instead of OpenGL: that's what it wanted
+            if (inside)
+                return openGL();
+            void* f = __atomic_load_n(&next, __ATOMIC_RELAXED);
+            if (!f)
+            {
+                f = realDlsym(RTLD_NEXT, name);
+                if (!f || ofOpenGL(f))
+                    f = get();
+                __atomic_store_n(&next, f, __ATOMIC_RELAXED);
+            }
+            return f;
+        }
+
+        void* openGL()
+        {
+            void* f = get();
+            if (!f || ofOpenGL(f))
+                return f;
+            static const char* const egl[] = {"libEGL.so.1", "libEGL.so", nullptr};
+            static const char* const glx[] = {"libGLX.so.0", "libGL.so.1", "libGL.so", nullptr};
+            for (const char* const* names = library == EGL ? egl : glx; const char* file = *names; names++)
+            {
+                if (void* handle = dlopen(file, RTLD_LAZY | RTLD_NOLOAD))
+                {
+                    void* found = realDlsym(handle, name);
+                    dlclose(handle);
+                    if (found)
+                        return found;
+                }
+            }
+            return nullptr;
+        }
+
+        // this thread shows a frame of vkPost's: what it calls isn't another one
+        static thread_local bool inside;
+        struct Showing
+        {
+            const bool first = !inside;
+            Showing()
+            {
+                inside = true;
+            }
+            ~Showing()
+            {
+                if (first)
+                    inside = false;
+            }
+        };
+    };
+    thread_local bool SwapFunction::inside = false;
+
+    SwapFunction realGlXSwapBuffers{{"glXSwapBuffers", GLX}};
     RealFunction realGlBindFramebuffer{"glBindFramebuffer", GLX};
     RealFunction realGlBindFramebufferEXT{"glBindFramebufferEXT", GLX};
     RealFunction realGlXGetProcAddress{"glXGetProcAddress", GLX};
@@ -137,9 +216,9 @@ namespace
     RealFunction realGlXGetCurrentContext{"glXGetCurrentContext", GLX};
     RealFunction realGlXGetCurrentDrawable{"glXGetCurrentDrawable", GLX};
     RealFunction realGlXQueryDrawable{"glXQueryDrawable", GLX};
-    RealFunction realEglSwapBuffers{"eglSwapBuffers", EGL};
-    RealFunction realEglSwapBuffersWithDamageKHR{"eglSwapBuffersWithDamageKHR", EGL};
-    RealFunction realEglSwapBuffersWithDamageEXT{"eglSwapBuffersWithDamageEXT", EGL};
+    SwapFunction realEglSwapBuffers{{"eglSwapBuffers", EGL}};
+    SwapFunction realEglSwapBuffersWithDamageKHR{{"eglSwapBuffersWithDamageKHR", EGL}};
+    SwapFunction realEglSwapBuffersWithDamageEXT{{"eglSwapBuffersWithDamageEXT", EGL}};
     RealFunction realEglGetProcAddress{"eglGetProcAddress", EGL};
     RealFunction realEglGetDisplay{"eglGetDisplay", EGL};
     RealFunction realEglGetPlatformDisplay{"eglGetPlatformDisplay", EGL};
@@ -255,12 +334,17 @@ namespace
 
 VKPOST_EXPORT void glXSwapBuffers(Display* display, GLXDrawable drawable)
 {
-    auto real = as<void (*)(Display*, GLXDrawable)>(realGlXSwapBuffers.get());
-    beforeGlxSwap(display, drawable);
-    vkPost::gl::limitFrame(false, uint64_t(drawable));
+    auto real = as<void (*)(Display*, GLXDrawable)>(realGlXSwapBuffers.after());
+    const SwapFunction::Showing showing;
+    if (showing.first)
+    {
+        beforeGlxSwap(display, drawable);
+        vkPost::gl::limitFrame(false, uint64_t(drawable));
+    }
     if (real)
         real(display, drawable);
-    vkPost::gl::limitFrame(true, uint64_t(drawable));
+    if (showing.first)
+        vkPost::gl::limitFrame(true, uint64_t(drawable));
 }
 
 // The effects write the whole back buffer, so after a swap it holds vkPost's picture, not the application's: one that draws
@@ -303,39 +387,45 @@ VKPOST_EXPORT void* glXGetProcAddress(const unsigned char* name)
 
 VKPOST_EXPORT EGLBoolean eglSwapBuffers(EGLDisplay display, EGLSurface surface)
 {
-    auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface)>(realEglSwapBuffers.get());
-    beforeEglSwap(display, surface);
-    vkPost::gl::limitFrame(false, uint64_t(uintptr_t(surface)));
+    auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface)>(realEglSwapBuffers.after());
+    const SwapFunction::Showing showing;
+    if (showing.first)
+    {
+        beforeEglSwap(display, surface);
+        vkPost::gl::limitFrame(false, uint64_t(uintptr_t(surface)));
+    }
     const EGLBoolean result = real ? real(display, surface) : 0;
-    vkPost::gl::limitFrame(true, uint64_t(uintptr_t(surface)));
+    if (showing.first)
+        vkPost::gl::limitFrame(true, uint64_t(uintptr_t(surface)));
     return result;
 }
 
 VKPOST_EXPORT EGLBoolean eglSwapBuffersWithDamageKHR(EGLDisplay display, EGLSurface surface, const EGLint* rects, EGLint count)
 {
-    auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface, const EGLint*, EGLint)>(realEglSwapBuffersWithDamageKHR.get());
+    auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface, const EGLint*, EGLint)>(realEglSwapBuffersWithDamageKHR.after());
+    const SwapFunction::Showing showing;
+    if (!showing.first)
+        return real ? real(display, surface, rects, count) : 0;
     beforeEglSwap(display, surface);
     vkPost::gl::limitFrame(false, uint64_t(uintptr_t(surface)));
-    struct After
-    {
-        uint64_t window;
-        ~After() { vkPost::gl::limitFrame(true, window); }
-    } after{uint64_t(uintptr_t(surface))};
     // the effects change the whole image: the damage is everything
-    return real ? real(display, surface, rects, 0) : 0;
+    const EGLBoolean result = real ? real(display, surface, rects, 0) : 0;
+    vkPost::gl::limitFrame(true, uint64_t(uintptr_t(surface)));
+    return result;
 }
 
 VKPOST_EXPORT EGLBoolean eglSwapBuffersWithDamageEXT(EGLDisplay display, EGLSurface surface, const EGLint* rects, EGLint count)
 {
-    auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface, const EGLint*, EGLint)>(realEglSwapBuffersWithDamageEXT.get());
+    auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface, const EGLint*, EGLint)>(realEglSwapBuffersWithDamageEXT.after());
+    const SwapFunction::Showing showing;
+    if (!showing.first)
+        return real ? real(display, surface, rects, count) : 0;
     beforeEglSwap(display, surface);
     vkPost::gl::limitFrame(false, uint64_t(uintptr_t(surface)));
-    struct After
-    {
-        uint64_t window;
-        ~After() { vkPost::gl::limitFrame(true, window); }
-    } after{uint64_t(uintptr_t(surface))};
-    return real ? real(display, surface, rects, 0) : 0;
+    // the effects change the whole image: the damage is everything
+    const EGLBoolean result = real ? real(display, surface, rects, 0) : 0;
+    vkPost::gl::limitFrame(true, uint64_t(uintptr_t(surface)));
+    return result;
 }
 
 VKPOST_EXPORT EGLBoolean eglQuerySurface(EGLDisplay display, EGLSurface surface, EGLint attribute, EGLint* value)

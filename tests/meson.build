@@ -102,6 +102,10 @@ if get_option('opengl') and gl_dep.found() and egl_dep.found()
         'gl/gl_stress_test.c',
         dependencies : [gl_dep, egl_dep, x11_dep, dependency('threads')],
         install : false)
+    shared_library('vkpost-gl-overlay',
+        'gl/overlay.c',
+        dependencies : [dependency('dl')],
+        install : false)
     sdl_dep = dependency('sdl2', required: false)
     if sdl_dep.found()
         executable('vkpost-gl-sdl-test',
