@@ -27,6 +27,7 @@ unit_tests = executable('vkpost-unit-tests',
     '../src/avif_writer.cpp',
     '../src/settings.cpp',
     '../src/supersampling.cpp',
+    '../src/larger_screen.cpp',
     '../src/presentation.cpp',
     '../src/translations.cpp',
     '../src/stb_image.c',
@@ -107,8 +108,33 @@ if get_option('opengl') and gl_dep.found() and egl_dep.found()
         'gl/overlay.c',
         dependencies : [dependency('dl')],
         install : false)
+    shared_library('vkpost-gl-between',
+        'gl/between.c',
+        dependencies : [dependency('dl')],
+        install : false)
+    # the structures of X11's extension libraries that vkPost has copies of
+    x11_extension_deps = []
+    foreach library : ['xrandr', 'xi', 'xinerama', 'xxf86vm']
+        x11_extension_deps += dependency(library, required : false)
+    endforeach
+    if x11_extension_deps[0].found() and x11_extension_deps[1].found() and x11_extension_deps[2].found() and x11_extension_deps[3].found()
+        executable('vkpost-x11-types-test',
+            'x11_types_test.cpp',
+            dependencies : [x11_dep] + x11_extension_deps,
+            install : false)
+    endif
     sdl_dep = dependency('sdl2', required: false)
     if sdl_dep.found()
+        executable('vkpost-gl-larger-screen-test',
+            'gl/larger_screen_test.c',
+            dependencies : [sdl_dep, gl_dep],
+            install : false)
+        if vulkan_dep.found()
+            executable('vkpost-vulkan-window-test',
+                'gl/vulkan_window_test.c',
+                dependencies : [sdl_dep, vulkan_dep],
+                install : false)
+        endif
         executable('vkpost-gl-sdl-test',
             'gl/gl_sdl_test.c',
             dependencies : [sdl_dep, dependency('dl')],
