@@ -75,6 +75,15 @@ namespace
         return function(handle, name);
     }
 
+    // The library of a function that vkPost keeps isn't unloaded anymore: applications that end their window system and start it
+    // again (SDL) close the OpenGL libraries, and get them at another place in memory the next time
+    VKPOST_NO_SANITIZE void keepLoaded(void* function)
+    {
+        Dl_info info = {};
+        if (function && dladdr(function, &info) && info.dli_fname)
+            dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE);
+    }
+
     // a function of the window system library, if the application has loaded it
     void* findReal(const char* name, std::initializer_list<const char*> libraries)
     {
@@ -117,6 +126,7 @@ namespace
                     f = findReal(name, {"libEGL.so.1", "libEGL.so"});
                 else
                     f = findReal(name, {"libGLX.so.0", "libGL.so.1", "libGL.so"});
+                keepLoaded(f);
                 __atomic_store_n(&function, f, __ATOMIC_RELAXED);
             }
             return f;
@@ -125,7 +135,8 @@ namespace
         VKPOST_NO_SANITIZE void offer(void* f)
         {
             void* expected = nullptr;
-            __atomic_compare_exchange_n(&function, &expected, f, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+            if (__atomic_compare_exchange_n(&function, &expected, f, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+                keepLoaded(f);
         }
     };
 

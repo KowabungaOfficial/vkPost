@@ -1049,9 +1049,18 @@ if [ -f "$SDL_APP" ]; then
                 XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" swaymsg -t get_tree >"$WORK/sway-tree.json" 2>&1
             fi
         fi
+        if [ -z "$problems" ]; then pass sdl-wayland; else fail sdl-wayland "$problems"; fi
+
+        # SDL ends and starts again, and gets OpenGL at another place in memory (tests/gl/reload_test.c)
+        log="$WORK/sdl-reload.log"
+        problems=""
+        env -u DISPLAY XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" SDL_VIDEODRIVER=wayland VKPOST_CONFIG="$GRAY" \
+            LD_PRELOAD="$PRELOAD" timeout 120 "$BUILD_DIR/tests/vkpost-gl-reload-test" >"$log" 2>&1 || problems+="exit code $?; "
+        grep -q '^round 4' "$log" || problems+="it didn't start four times; "
+        grep -q 'vkPost err' "$log" && problems+="$(grep -m1 'vkPost err' "$log"); "
         kill "$SWAY_PID" 2>/dev/null
         wait "$SWAY_PID" 2>/dev/null
-        if [ -z "$problems" ]; then pass sdl-wayland; else fail sdl-wayland "$problems"; fi
+        if [ -z "$problems" ]; then pass sdl-reload; else fail sdl-reload "$problems"; fi
     else
         echo "== skipping SDL on Wayland (needs sway and grim)"
     fi

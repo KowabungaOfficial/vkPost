@@ -279,6 +279,11 @@ vkpost %command%
 ```
 That's the same for native and Proton games, Vulkan, DirectX and OpenGL. With the [portable install](#-steam-deck-and-other-distros) use the full path the installer shows, e.g. `/home/deck/.local/bin/vkpost %command%`. `ENABLE_VKPOST=1 %command%` works too, for Vulkan and DirectX games, and is the way for Flatpak Steam.
 
+Together with MangoHud (the order doesn't matter, MangoHud is drawn over the effects):
+```ini
+mangohud vkpost %command%
+```
+
 ### <img style="width: 30px; height: 30px;" src="misc/LutrisLogo.svg"> Lutris
 With Lutris, right click on a game, press `Configure` and go to the `System options` tab (with `Show advanced options` on). Put `vkpost` into `Command prefix`.
 
@@ -319,7 +324,7 @@ When a game's OpenGL runs on Vulkan with Mesa's Zink driver (the default on some
 
 `vkpost --zink %command%` makes the game's OpenGL run on Zink and applies the Vulkan layer, without the OpenGL library. That's for OpenGL games the OpenGL library doesn't work with, such as games on a driver older than OpenGL 4.3 (or OpenGL ES 3.2); it needs Mesa with Zink and a Vulkan driver.
 
-The launcher sets `ENABLE_VKPOST=1` and adds `/usr/$LIB/libvkpost-gl.so` to `LD_PRELOAD`: the dynamic loader picks the 64 or 32-bit library for every program. `VKPOST_GL_DLSYM=0` turns off the hook of `dlsym` (how SDL and Wine find OpenGL's functions), should a program not get along with it.
+The launcher sets `ENABLE_VKPOST=1` and puts `/usr/$LIB/libvkpost-gl.so` in front of `LD_PRELOAD`: the dynamic loader picks the 64 or 32-bit library for every program. `VKPOST_GL_DLSYM=0` turns off the hook of `dlsym` (how SDL and Wine find OpenGL's functions), should a program not get along with it.
 
 ### Web Browsers
 Videos, browser games and every other page get the effects too ([vkBasalt#236](https://github.com/DadSchoorse/vkBasalt/issues/236)). They apply to the whole window, the browser's toolbars included.
@@ -937,7 +942,7 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bo
 
 `tests/picture_test.py builddir` puts every effect on a picture, in a Vulkan and in an OpenGL program: the built-in effects have to do what they are for, and they and every shader of the collections in `RESHADE_SHADERS` the same in both (needs numpy and Pillow, and an X display). `tests/settings_app_test.py builddir` tests the settings app.
 
-`tests/run-gl-tests.sh builddir` tests the OpenGL version (build with `-Dtests=true`; the test programs need the OpenGL, EGL and X11 development files, and SDL2 for the SDL tests): GLX and EGL contexts, core, compatibility and legacy profiles, OpenGL ES 3.2 (also as if the driver had none of the optional ES extensions, with `VKPOST_GL_HIDE_EXTENSIONS`), OpenGL loaded directly or with `dlopen` and `dlsym` like SDL does, multisampled windows, resizes and framebuffer objects left bound, with debug contexts that report every OpenGL error vkPost would cause and a check of the program's OpenGL state after every frame. It checks what the window shows for every built-in effect, ReShade shaders (also the image orientation and passes that write the back buffer), the keys, screenshots, the before/after view, messages, presets, the launcher with OpenGL and Vulkan programs, OpenGL on Zink with both the OpenGL library and the Vulkan layer (the effects must be applied once), `--zink`, and SDL programs on X11 and on native Wayland (with sway). It also checks depth from the window and from framebuffer objects, multisampled ones too, the control from outside with the `vkpost` command and the Decky plugin's backend, and `vkpost shaders` (CI downloads the collections it tests with it). `RESHADE_SHADERS` works like for the runtime tests, and runs every shader in desktop OpenGL and in OpenGL ES (`tests/reshade-expected-skips-es.txt` lists the ones ES can't run).
+`tests/run-gl-tests.sh builddir` tests the OpenGL version (build with `-Dtests=true`; the test programs need the OpenGL, EGL and X11 development files, and SDL2 for the SDL tests): GLX and EGL contexts, core, compatibility and legacy profiles, OpenGL ES 3.2 (also as if the driver had none of the optional ES extensions, with `VKPOST_GL_HIDE_EXTENSIONS`), OpenGL loaded directly or with `dlopen` and `dlsym` like SDL does, multisampled windows, resizes and framebuffer objects left bound, with debug contexts that report every OpenGL error vkPost would cause and a check of the program's OpenGL state after every frame. It checks what the window shows for every built-in effect, ReShade shaders (also the image orientation and passes that write the back buffer), the keys, screenshots, the before/after view, messages, presets, the launcher with OpenGL and Vulkan programs, OpenGL on Zink with both the OpenGL library and the Vulkan layer (the effects must be applied once), `--zink`, another overlay like MangoHud before and after vkPost, and SDL programs on X11 and on native Wayland (with sway), also ones that are quit while they draw or that start their window system again with OpenGL at another place in memory. It also checks depth from the window and from framebuffer objects, multisampled ones too, the control from outside with the `vkpost` command and the Decky plugin's backend, and `vkpost shaders` (CI downloads the collections it tests with it). `RESHADE_SHADERS` works like for the runtime tests, and runs every shader in desktop OpenGL and in OpenGL ES (`tests/reshade-expected-skips-es.txt` lists the ones ES can't run).
 
 `tests/run-desktop-tests.sh builddir` checks `vkpost desktop`: the shaders it writes for Hyprland, KDE Plasma, GNOME and picom compile, the desktops' tools are called as they expect (with stand-ins), and with picom installed, on X11, that the screen really changes and changes back.
 
