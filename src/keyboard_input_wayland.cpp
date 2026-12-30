@@ -1,6 +1,7 @@
 #include "keyboard_input_wayland.hpp"
 
 #include "logger.hpp"
+#include "wayland_hold.hpp"
 
 // libwayland-client and libxkbcommon are loaded at run time instead of being linked: vkPost is loaded into every
 // Vulkan game and must not fail to load where they are missing, for example the 32-bit versions on an X11 system.
@@ -29,6 +30,7 @@
 #define wl_display_prepare_read (*vkpost_wl_display_prepare_read)
 #define wl_display_dispatch_pending (*vkpost_wl_display_dispatch_pending)
 #define wl_registry_interface (*vkpost_wl_registry_interface)
+#define wl_callback_interface (*vkpost_wl_callback_interface)
 #define wl_seat_interface (*vkpost_wl_seat_interface)
 #define wl_keyboard_interface (*vkpost_wl_keyboard_interface)
 #define wl_pointer_interface (*vkpost_wl_pointer_interface)
@@ -53,14 +55,18 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <csignal>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include <dlfcn.h>
@@ -75,6 +81,7 @@
 extern "C"
 {
     const wl_interface* vkpost_wl_registry_interface = nullptr;
+    const wl_interface* vkpost_wl_callback_interface = nullptr;
     const wl_interface* vkpost_wl_seat_interface     = nullptr;
     const wl_interface* vkpost_wl_keyboard_interface = nullptr;
     const wl_interface* vkpost_wl_pointer_interface  = nullptr;
@@ -101,6 +108,21 @@ namespace vkPost
         }
 
 #define VKPOST_LOAD(library, name) loadSymbol(library, #name, vkpost_##name)
+
+        // xdg-output-unstable-v1: the size of a screen in the units of the surfaces' positions
+        extern const wl_interface* const xdgOutputTypes[];
+        const wl_message   xdgOutputManagerRequests[] = {{"destroy", "", nullptr}, {"get_xdg_output", "no", const_cast<const wl_interface**>(xdgOutputTypes)}};
+        const wl_message   xdgOutputRequests[]        = {{"destroy", "", nullptr}};
+        const wl_message   xdgOutputEvents[]          = {{"logical_position", "ii", const_cast<const wl_interface**>(xdgOutputTypes + 2)},
+                                                         {"logical_size", "ii", const_cast<const wl_interface**>(xdgOutputTypes + 2)},
+                                                         {"done", "", nullptr},
+                                                         {"name", "2s", const_cast<const wl_interface**>(xdgOutputTypes + 2)},
+                                                         {"description", "2s", const_cast<const wl_interface**>(xdgOutputTypes + 2)}};
+        const wl_interface xdgOutputManagerInterface  = {"zxdg_output_manager_v1", 3, 2, xdgOutputManagerRequests, 0, nullptr};
+        const wl_interface xdgOutputInterface         = {"zxdg_output_v1", 3, 1, xdgOutputRequests, 5, xdgOutputEvents};
+        const wl_interface* const xdgOutputTypes[]    = {&xdgOutputInterface, nullptr, nullptr, nullptr};
+
+        void* waylandLibrary = nullptr;
 
         // returns true if both libraries and every symbol were found, only tries once
         bool loadLibraries()
@@ -149,6 +171,7 @@ namespace vkPost
             ok &= VKPOST_LOAD(wl, wl_display_prepare_read);
             ok &= VKPOST_LOAD(wl, wl_display_dispatch_pending);
             ok &= VKPOST_LOAD(wl, wl_registry_interface);
+            ok &= VKPOST_LOAD(wl, wl_callback_interface);
             ok &= VKPOST_LOAD(wl, wl_seat_interface);
             ok &= VKPOST_LOAD(wl, wl_keyboard_interface);
             ok &= VKPOST_LOAD(wl, wl_pointer_interface);
@@ -166,10 +189,26 @@ namespace vkPost
                 Logger::warn("libwayland-client or libxkbcommon is too old, Wayland key bindings are not available");
                 return false;
             }
-            loaded = 1;
+            waylandLibrary = wl;
+            loaded         = 1;
             return true;
         }
 #undef VKPOST_LOAD
+
+        uint64_t nowNs()
+        {
+            return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        }
+
+        // cursor-shape-v1 (wayland-protocols' staging/cursor-shape): the compositor draws one of its own pointers
+        extern const wl_interface* const cursorShapeTypes[];
+        const wl_message                 cursorShapeManagerRequests[] = {{"destroy", "", nullptr}, {"get_pointer", "no", const_cast<const wl_interface**>(cursorShapeTypes)}};
+        const wl_message                 cursorShapeDeviceRequests[]  = {{"destroy", "", nullptr}, {"set_shape", "uu", const_cast<const wl_interface**>(cursorShapeTypes + 2)}};
+        const wl_interface               cursorShapeManagerInterface  = {"wp_cursor_shape_manager_v1", 1, 2, cursorShapeManagerRequests, 0, nullptr};
+        const wl_interface               cursorShapeDeviceInterface   = {"wp_cursor_shape_device_v1", 1, 2, cursorShapeDeviceRequests, 0, nullptr};
+        // (libwayland's wl_pointer isn't linked: requests aren't checked against it)
+        const wl_interface* const cursorShapeTypes[] = {&cursorShapeDeviceInterface, nullptr, nullptr, nullptr};
+        constexpr uint32_t        cursorShapeDefault = 1; // the arrow
 
         // Everything here is made on the game's connection, which the game knows nothing about. Only objects whose events
         // the game never gets to see belong here: the compositor names every wl_output of a connection in the
@@ -185,13 +224,20 @@ namespace vkPost
             wl_keyboard*       keyboard = nullptr;
             xkb_context*       context  = nullptr;
             xkb_keymap*        keymap   = nullptr;
+            std::string        keymapText; // what keymap was made of
             std::set<uint32_t> pressedKeyCodes; // evdev key codes of the keys that are down
-            // keys pressed since the last poll, so that a tap shorter than a frame still counts as one press
-            std::set<uint32_t> tappedKeyCodes;
+            // keys pressed between the last two polls, so that a tap shorter than a frame still counts as one press, and
+            // since the last one
+            std::set<uint32_t> tappedKeyCodes, newTaps;
+            // the serial of the last press of each key, and the latest one of any event when the keyboard was polled before
+            std::map<uint32_t, uint32_t> pressSerials;
+            uint32_t                     serialBefore = 0, serialPolled = 0;
 
             // the mouse: over one of the game's surfaces, where, and the clicks and wheel steps since the last poll
             wl_pointer* pointer       = nullptr;
             bool        pointerInside = false;
+            uint32_t    enterSerial   = 0;
+            wl_surface* enterSurface  = nullptr;
             double      pointerX = 0.0, pointerY = 0.0;
             int         leftClicks = 0, rightClicks = 0;
             int         wheelSteps = 0;   // from axis_discrete
@@ -206,6 +252,27 @@ namespace vkPost
             wl_data_source*                       source      = nullptr;
             std::shared_ptr<std::vector<uint8_t>> png;
             uint32_t                              serial = 0;
+
+            // what the game doesn't get while the menu is open (wayland_hold.hpp)
+            int       holdUsable = -1; // -1: not tried yet, 0: this libwayland can't be used, 1: it can
+            bool      held       = false;
+            uint64_t  scannedNs  = 0;
+            uint32_t  keymaps = 0, heldKeymap = 0; // how many keymaps there were, the one the menu's keys were looked up in
+            // the pointer while the game has locked the mouse: vkPost draws it and moves it by the mouse's movements
+            bool   lockedPointer = false;
+            bool   placed        = false; // where it starts is known
+            double lockedX = 0.0, lockedY = 0.0;
+            // Else it's the compositor's arrow, over the game's window. vkPost draws one too if the compositor can't, or if it
+            // isn't sure where on the image the mouse is: the image can have more pixels than the surface has units (a screen
+            // with a scale), and only the game knows how many
+            double    imageScale  = 1.0; // the pixels of a unit
+            double    farthestX = 0.0, farthestY = 0.0; // the largest positions the mouse has had in this window
+            uint32_t  imageWidth = 0, imageHeight = 0;  // the image's size then
+            bool      ownArrow    = false;
+            uint32_t  cursorShapeName    = 0; // the global's, 0: the compositor has none
+            wl_proxy* cursorShapeManager = nullptr;
+            wl_proxy* cursorShapeDevice  = nullptr;
+            uint32_t  shapeSerial        = 0; // the enter event the game's pointer image was replaced for, 0: it wasn't
         };
 
         // the screens and the refresh rates of their current modes, for adaptive frame generation: on a connection of
@@ -219,9 +286,27 @@ namespace vkPost
                 int32_t    refresh; // mHz
                 int32_t    width = 0, height = 0; // pixels, as it is mounted
                 bool       turned = false;        // by 90 degrees
+                int32_t    scale = 1;             // rounded up, for compositors without xdg-output
+                wl_proxy*  xdgOutput    = nullptr;
+                int32_t    logicalWidth = 0, logicalHeight = 0; // in the units of the surfaces, as it is looked at
+
+                uint32_t shownWidth() const
+                {
+                    return uint32_t(std::max(turned ? height : width, 0));
+                }
+                uint32_t shownHeight() const
+                {
+                    return uint32_t(std::max(turned ? width : height, 0));
+                }
+                // the pixels of a unit
+                double unit() const
+                {
+                    return logicalWidth > 0 && width > 0 ? double(shownWidth()) / logicalWidth : std::max(scale, 1);
+                }
             };
-            wl_display*         display  = nullptr;
-            wl_registry*        registry = nullptr;
+            wl_display*         display          = nullptr;
+            wl_registry*        registry         = nullptr;
+            wl_proxy*           xdgOutputManager = nullptr;
             std::vector<Screen> screens;
         };
 
@@ -242,13 +327,24 @@ namespace vkPost
             {
                 return;
             }
-            xkb_keymap* keymap = xkb_keymap_new_from_buffer(
-                wayland.context, map, strnlen(map, size), XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+            // compositors send the same one again and again (for each keyboard the game makes, and when another keyboard is
+            // used), and reading it takes a few milliseconds
+            const std::string_view text(map, strnlen(map, size));
+            if (wayland.keymap && text == wayland.keymapText)
+            {
+                munmap(map, size);
+                return;
+            }
+            xkb_keymap* keymap =
+                xkb_keymap_new_from_buffer(wayland.context, text.data(), text.size(), XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+            if (keymap)
+                wayland.keymapText = text;
             munmap(map, size);
             if (keymap)
             {
                 xkb_keymap_unref(wayland.keymap);
                 wayland.keymap = keymap;
+                wayland.keymaps++;
             }
         }
 
@@ -268,6 +364,7 @@ namespace vkPost
         {
             wayland.pressedKeyCodes.clear();
             wayland.tappedKeyCodes.clear();
+            wayland.newTaps.clear();
         }
 
         void keyboardKey(void*, wl_keyboard*, uint32_t serial, uint32_t, uint32_t key, uint32_t state)
@@ -276,7 +373,8 @@ namespace vkPost
             if (state == WL_KEYBOARD_KEY_STATE_PRESSED)
             {
                 wayland.pressedKeyCodes.insert(key);
-                wayland.tappedKeyCodes.insert(key);
+                wayland.newTaps.insert(key);
+                wayland.pressSerials[key] = serial;
             }
             else
             {
@@ -301,12 +399,23 @@ namespace vkPost
             keyboardRepeatInfo,
         };
 
-        void pointerEnter(void*, wl_pointer*, uint32_t serial, wl_surface*, wl_fixed_t x, wl_fixed_t y)
+        void pointerIsAt(wl_fixed_t x, wl_fixed_t y)
+        {
+            wayland.pointerX  = wl_fixed_to_double(x);
+            wayland.pointerY  = wl_fixed_to_double(y);
+            wayland.farthestX = std::max(wayland.farthestX, wayland.pointerX);
+            wayland.farthestY = std::max(wayland.farthestY, wayland.pointerY);
+        }
+
+        void pointerEnter(void*, wl_pointer*, uint32_t serial, wl_surface* surface, wl_fixed_t x, wl_fixed_t y)
         {
             wayland.serial        = serial;
+            wayland.enterSerial   = serial;
+            if (surface != wayland.enterSurface)
+                wayland.farthestX = wayland.farthestY = 0.0;
+            wayland.enterSurface  = surface;
             wayland.pointerInside = true;
-            wayland.pointerX      = wl_fixed_to_double(x);
-            wayland.pointerY      = wl_fixed_to_double(y);
+            pointerIsAt(x, y);
         }
 
         void pointerLeave(void*, wl_pointer*, uint32_t, wl_surface*)
@@ -316,8 +425,9 @@ namespace vkPost
 
         void pointerMotion(void*, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y)
         {
-            wayland.pointerX = wl_fixed_to_double(x);
-            wayland.pointerY = wl_fixed_to_double(y);
+            pointerIsAt(x, y);
+            // it moves: not locked (anymore)
+            wayland.lockedPointer = false;
         }
 
         void pointerButton(void*, wl_pointer*, uint32_t serial, uint32_t, uint32_t button, uint32_t state)
@@ -486,8 +596,53 @@ namespace vkPost
         {
         }
 
-        void outputScale(void*, wl_output*, int32_t)
+        void outputScale(void*, wl_output* output, int32_t scale)
         {
+            for (Screens::Screen& screen : screens.screens)
+                if (screen.output == output)
+                    screen.scale = scale;
+        }
+
+        void logicalPosition(void*, wl_proxy*, int32_t, int32_t)
+        {
+        }
+
+        void logicalSize(void*, wl_proxy* xdgOutput, int32_t width, int32_t height)
+        {
+            for (Screens::Screen& screen : screens.screens)
+                if (screen.xdgOutput == xdgOutput)
+                    screen.logicalWidth = width, screen.logicalHeight = height;
+        }
+
+        void logicalDone(void*, wl_proxy*)
+        {
+        }
+
+        void logicalName(void*, wl_proxy*, const char*)
+        {
+        }
+
+        struct
+        {
+            void (*position)(void*, wl_proxy*, int32_t, int32_t) = logicalPosition;
+            void (*size)(void*, wl_proxy*, int32_t, int32_t)     = logicalSize;
+            void (*done)(void*, wl_proxy*)                       = logicalDone;
+            void (*name)(void*, wl_proxy*, const char*)          = logicalName;
+            void (*description)(void*, wl_proxy*, const char*)   = logicalName;
+        } xdgOutputListener;
+
+        // the xdg-output of the screens that don't have one yet
+        void askLogicalSizes()
+        {
+            for (Screens::Screen& screen : screens.screens)
+            {
+                if (screen.xdgOutput || !screens.xdgOutputManager)
+                    continue;
+                screen.xdgOutput = wl_proxy_marshal_flags(
+                    screens.xdgOutputManager, 1, &xdgOutputInterface, wl_proxy_get_version(screens.xdgOutputManager), 0, nullptr, screen.output);
+                if (screen.xdgOutput)
+                    wl_proxy_add_listener(screen.xdgOutput, reinterpret_cast<void (**)()>(&xdgOutputListener), nullptr);
+            }
         }
 
         // the events up to version 2 of wl_output, which is what is bound
@@ -502,16 +657,57 @@ namespace vkPost
         }
         const wl_output_listener outputListener = makeOutputListener();
 
+        void destroyCursorShape()
+        {
+            // (request 0 of both: destroy)
+            for (wl_proxy** proxy : {&wayland.cursorShapeDevice, &wayland.cursorShapeManager})
+            {
+                if (*proxy)
+                    wl_proxy_marshal_flags(*proxy, 0, nullptr, wl_proxy_get_version(*proxy), WL_MARSHAL_FLAG_DESTROY);
+                *proxy = nullptr;
+            }
+            wayland.shapeSerial = 0;
+        }
+
+        // the compositor's arrow for the mouse over the game's window; false if the compositor can't
+        bool showArrow()
+        {
+            if (!wayland.cursorShapeName)
+                return false;
+            if (!wayland.cursorShapeDevice)
+            {
+                wayland.cursorShapeManager =
+                    static_cast<wl_proxy*>(wl_registry_bind(wayland.registry, wayland.cursorShapeName, &cursorShapeManagerInterface, 1));
+                if (wayland.cursorShapeManager)
+                    wayland.cursorShapeDevice = wl_proxy_marshal_flags(
+                        wayland.cursorShapeManager, 1, &cursorShapeDeviceInterface, 1, 0, nullptr, reinterpret_cast<wl_proxy*>(wayland.pointer));
+                if (!wayland.cursorShapeDevice)
+                    return false;
+            }
+            wl_proxy_marshal_flags(wayland.cursorShapeDevice, 1, nullptr, 1, 0, wayland.enterSerial, cursorShapeDefault);
+            return true;
+        }
+
+        // the game's pointer image makes room for the compositor's arrow, or for the one that vkPost draws
+        void replaceCursor(bool drawn)
+        {
+            wayland.ownArrow = drawn || !showArrow();
+            if (wayland.ownArrow)
+                wl_pointer_set_cursor(wayland.pointer, wayland.enterSerial, nullptr, 0, 0);
+            wayland.shapeSerial = wayland.enterSerial;
+        }
+
         void seatCapabilities(void*, wl_seat* seat, uint32_t capabilities)
         {
             const bool hasPointer = capabilities & WL_SEAT_CAPABILITY_POINTER;
             if (hasPointer && !wayland.pointer)
             {
                 wayland.pointer = wl_seat_get_pointer(seat);
-                wl_pointer_add_listener(wayland.pointer, &pointerListener, nullptr);
+                wl_pointer_add_listener(wayland.pointer, &pointerListener, waylandHold::ownMark());
             }
             else if (!hasPointer && wayland.pointer)
             {
+                destroyCursorShape();
                 wl_pointer_destroy(wayland.pointer);
                 wayland.pointer       = nullptr;
                 wayland.pointerInside = false;
@@ -520,7 +716,7 @@ namespace vkPost
             if (hasKeyboard && !wayland.keyboard)
             {
                 wayland.keyboard = wl_seat_get_keyboard(seat);
-                wl_keyboard_add_listener(wayland.keyboard, &keyboardListener, nullptr);
+                wl_keyboard_add_listener(wayland.keyboard, &keyboardListener, waylandHold::ownMark());
             }
             else if (!hasKeyboard && wayland.keyboard)
             {
@@ -528,6 +724,7 @@ namespace vkPost
                 wayland.keyboard = nullptr;
                 wayland.pressedKeyCodes.clear();
                 wayland.tappedKeyCodes.clear();
+                wayland.newTaps.clear();
             }
         }
 
@@ -553,12 +750,18 @@ namespace vkPost
             {
                 wayland.dataManagerName = name;
             }
+            else if (!wayland.cursorShapeName && std::string(interface) == cursorShapeManagerInterface.name)
+            {
+                wayland.cursorShapeName = name;
+            }
         }
 
         void registryGlobalRemove(void*, wl_registry*, uint32_t name)
         {
             if (name == wayland.dataManagerName)
                 wayland.dataManagerName = 0;
+            if (name == wayland.cursorShapeName)
+                wayland.cursorShapeName = 0;
         }
 
         const wl_registry_listener registryListener = {
@@ -569,11 +772,25 @@ namespace vkPost
         // the registry of the connection for the screens
         void screenAdded(void*, wl_registry* registry, uint32_t name, const char* interface, uint32_t version)
         {
+            if (!screens.xdgOutputManager && std::string(interface) == xdgOutputManagerInterface.name)
+            {
+                screens.xdgOutputManager = static_cast<wl_proxy*>(wl_registry_bind(registry, name, &xdgOutputManagerInterface, 1));
+                return;
+            }
             if (std::string(interface) != wl_output_interface.name || screens.screens.size() >= 16)
                 return;
-            auto* output = static_cast<wl_output*>(wl_registry_bind(registry, name, &wl_output_interface, version < 2 ? version : 2));
-            screens.screens.push_back({output, name, 0, 0, 0, false});
-            wl_output_add_listener(output, &outputListener, nullptr);
+            Screens::Screen screen = {};
+            screen.output          = static_cast<wl_output*>(wl_registry_bind(registry, name, &wl_output_interface, version < 2 ? version : 2));
+            screen.name            = name;
+            screens.screens.push_back(screen);
+            wl_output_add_listener(screen.output, &outputListener, nullptr);
+        }
+
+        void destroyScreen(Screens::Screen& screen)
+        {
+            if (screen.xdgOutput) // request 0: destroy
+                wl_proxy_marshal_flags(screen.xdgOutput, 0, nullptr, wl_proxy_get_version(screen.xdgOutput), WL_MARSHAL_FLAG_DESTROY);
+            wl_output_destroy(screen.output);
         }
 
         void screenRemoved(void*, wl_registry*, uint32_t name)
@@ -582,7 +799,7 @@ namespace vkPost
             {
                 if (screens.screens[i].name != name)
                     continue;
-                wl_output_destroy(screens.screens[i].output);
+                destroyScreen(screens.screens[i]);
                 screens.screens.erase(screens.screens.begin() + ptrdiff_t(i));
                 return;
             }
@@ -598,7 +815,10 @@ namespace vkPost
             if (!screens.display)
                 return;
             for (Screens::Screen& screen : screens.screens)
-                wl_output_destroy(screen.output);
+                destroyScreen(screen);
+            if (screens.xdgOutputManager)
+                wl_proxy_marshal_flags(
+                    screens.xdgOutputManager, 0, nullptr, wl_proxy_get_version(screens.xdgOutputManager), WL_MARSHAL_FLAG_DESTROY);
             if (screens.registry)
                 wl_registry_destroy(screens.registry);
             wl_display_disconnect(screens.display);
@@ -616,16 +836,18 @@ namespace vkPost
                     return false;
                 screens.registry = wl_display_get_registry(screens.display);
                 wl_registry_add_listener(screens.registry, &screensRegistryListener, nullptr);
-                // first round trip: the globals, second: the screens' modes
-                if (wl_display_roundtrip(screens.display) < 0 || wl_display_roundtrip(screens.display) < 0)
-                {
+                // first round trip: the globals, second: the screens' modes and sizes
+                bool ok = wl_display_roundtrip(screens.display) >= 0;
+                if (ok)
+                    askLogicalSizes();
+                ok = ok && wl_display_roundtrip(screens.display) >= 0;
+                if (!ok)
                     closeScreens();
-                    return false;
-                }
-                return true;
+                return ok;
             }
 
             bool ok = true;
+            askLogicalSizes();
             while (ok && wl_display_prepare_read(screens.display) != 0)
                 ok = wl_display_dispatch_pending(screens.display) >= 0;
             if (ok)
@@ -649,7 +871,11 @@ namespace vkPost
         {
             while (wl_display_prepare_read_queue(wayland.display, wayland.queue) != 0)
             {
-                wl_display_dispatch_queue_pending(wayland.display, wayland.queue);
+                // (it fails when the connection is broken, and what waits in the queue stays there)
+                if (wl_display_dispatch_queue_pending(wayland.display, wayland.queue) < 0)
+                {
+                    return;
+                }
             }
             wl_display_flush(wayland.display);
 
@@ -664,7 +890,163 @@ namespace vkPost
             }
             wl_display_dispatch_queue_pending(wayland.display, wayland.queue);
         }
+
+        // vkPost's own objects on the game's connection that are there now
+        std::vector<wl_proxy*> ownObjects()
+        {
+            std::vector<wl_proxy*> own;
+            for (void* object : std::initializer_list<void*>{wayland.registry, wayland.seat, wayland.keyboard, wayland.pointer})
+                if (object)
+                    own.push_back(static_cast<wl_proxy*>(object));
+            return own;
+        }
+
+        // the evdev codes of the keys that have one of the symbols (without Shift, as isKeySymPressedWayland())
+        std::vector<uint32_t> keyCodesOf(const std::vector<uint32_t>& keySyms)
+        {
+            std::vector<uint32_t> codes;
+            for (uint32_t code = 0; wayland.keymap && code < 0x300; code++)
+            {
+                const xkb_keysym_t* syms  = nullptr;
+                const int           count = xkb_keymap_key_get_syms_by_level(wayland.keymap, code + 8, 0, 0, &syms);
+                for (int i = 0; i < count; i++)
+                    if (std::find(keySyms.begin(), keySyms.end(), syms[i]) != keySyms.end())
+                    {
+                        codes.push_back(code);
+                        break;
+                    }
+            }
+            return codes;
+        }
+
+        // The serial of the press that opened or closed the menu just now; if it wasn't its key (a controller, vkpost menu),
+        // the one of the latest event
+        uint32_t serialOfMenuKey(const std::vector<uint32_t>& menuKey)
+        {
+            bool     found  = false;
+            uint32_t latest = 0;
+            for (uint32_t code : keyCodesOf(menuKey))
+            {
+                const auto press = wayland.pressSerials.find(code);
+                if (press != wayland.pressSerials.end() && int32_t(press->second - wayland.serialBefore) > 0
+                    && (!found || int32_t(press->second - latest) > 0))
+                {
+                    found  = true;
+                    latest = press->second;
+                }
+            }
+            return found ? latest : wayland.serial;
+        }
+
+        // How many pixels of an image of that size a unit of the surface has. The compositor may scale a window up (a screen
+        // with a scale: more pixels than units) and the game may let it scale the image (a lower resolution in fullscreen:
+        // fewer), and neither tells vkPost. False if it is a guess: then the largest one that fits where the mouse has been,
+        // so that it gets everywhere.
+        bool findImageScale(uint32_t width, uint32_t height, double& scale)
+        {
+            scale = 1.0;
+            if (!updateScreens() || !width || !height)
+                return true;
+            auto fits = [&](double candidate) {
+                return wayland.farthestX * candidate <= width + 1.0 && wayland.farthestY * candidate <= height + 1.0;
+            };
+            bool   sure = false, ambiguous = false;
+            double best = 0.0;
+            for (const Screens::Screen& screen : screens.screens)
+            {
+                const double unit = screen.unit();
+                if (fits(unit))
+                    best = std::max(best, unit);
+                if (screen.shownWidth() == width && screen.shownHeight() == height && fits(unit))
+                    sure = true;
+                // a game that doesn't know about scales, in fullscreen, or a window that happens to have that size
+                else if (unit != 1.0 && uint32_t(screen.logicalWidth) == width && uint32_t(screen.logicalHeight) == height)
+                    ambiguous = true;
+            }
+            if (fits(1.0))
+                best = std::max(best, 1.0);
+            // it has been outside of the image: a lower resolution, scaled to the screen
+            for (const Screens::Screen& screen : screens.screens)
+                if (best == 0.0 && screen.logicalWidth > 0 && fits(double(width) / screen.logicalWidth))
+                    best = double(width) / screen.logicalWidth;
+            scale = best > 0.0 ? best : std::min(width / std::max(wayland.farthestX, 1.0), height / std::max(wayland.farthestY, 1.0));
+            return sure && !ambiguous;
+        }
     } // namespace
+
+    void holdWaylandInput(const std::vector<uint32_t>& keySyms, const std::vector<uint32_t>& menuKey, uint32_t width, uint32_t height)
+    {
+        std::lock_guard<std::mutex> lock(waylandMutex);
+        if (!wayland.display || wayland.holdUsable == 0)
+            return;
+        if (wayland.holdUsable < 0)
+        {
+            wl_callback* callback = wl_display_sync(wayland.wrapper);
+            wayland.holdUsable    = callback && waylandHold::attach(waylandLibrary, wayland.display, ownObjects(), reinterpret_cast<wl_proxy*>(callback));
+            if (callback)
+                wl_callback_destroy(callback);
+            if (!wayland.holdUsable)
+                return;
+        }
+        // the game may make new objects while the menu is open: a keyboard is plugged in, or the mouse is locked
+        const uint64_t now   = nowNs();
+        const bool     first = !wayland.held;
+        if (!first && now - wayland.scannedNs < 100000000 && wayland.keymaps == wayland.heldKeymap && wayland.shapeSerial == wayland.enterSerial)
+            return;
+        if (first || wayland.keymaps != wayland.heldKeymap)
+        {
+            wayland.heldKeymap = wayland.keymaps;
+            waylandHold::begin(keyCodesOf(keySyms), serialOfMenuKey(menuKey));
+        }
+        wayland.scannedNs       = now;
+        const bool wasLocked    = waylandHold::pointerLocked();
+        const int  objects      = waylandHold::update(ownObjects());
+        if (first)
+        {
+            wayland.held   = true;
+            wayland.placed = false;
+            Logger::debug("the menu's keys and the mouse are kept from " + std::to_string(objects) + " of the game's Wayland objects");
+        }
+        if (!waylandHold::pointerLocked())
+            wayland.lockedPointer = false;
+        else if (first || !wasLocked)
+            wayland.lockedPointer = true;
+        if (width != wayland.imageWidth || height != wayland.imageHeight)
+        {
+            if (wayland.imageWidth)
+                wayland.farthestX = wayland.pointerX, wayland.farthestY = wayland.pointerY;
+            wayland.imageWidth  = width;
+            wayland.imageHeight = height;
+        }
+        if (wayland.pointer && wayland.pointerInside && !wayland.lockedPointer)
+        {
+            const bool sure = findImageScale(width, height, wayland.imageScale);
+            replaceCursor(!sure);
+            wl_display_flush(wayland.display);
+        }
+    }
+
+    void releaseWaylandInput(const std::vector<uint32_t>& menuKey)
+    {
+        std::lock_guard<std::mutex> lock(waylandMutex);
+        if (!wayland.held)
+            return;
+        wayland.held = false;
+        waylandHold::end(serialOfMenuKey(menuKey));
+        // the game doesn't know about the arrow
+        if (wayland.shapeSerial && wayland.shapeSerial == wayland.enterSerial && wayland.pointerInside)
+            waylandHold::restoreCursor(
+                wayland.enterSerial, wayland.enterSurface, wl_fixed_from_double(wayland.pointerX), wl_fixed_from_double(wayland.pointerY));
+        wayland.shapeSerial   = 0;
+        wayland.lockedPointer = false;
+        wayland.ownArrow      = false;
+        wayland.imageScale    = 1.0;
+    }
+
+    void dropWaylandInput()
+    {
+        waylandHold::drop();
+    }
 
     void setWaylandDisplay(wl_display* display)
     {
@@ -703,6 +1085,9 @@ namespace vkPost
         {
             return;
         }
+        if (wayland.holdUsable > 0)
+            waylandHold::detach();
+        destroyCursorShape();
         if (wayland.keyboard)
             wl_keyboard_destroy(wayland.keyboard);
         if (wayland.pointer)
@@ -735,8 +1120,12 @@ namespace vkPost
         {
             return false;
         }
-        wayland.tappedKeyCodes.clear();
         readEvents();
+        // (the mouse's poll reads the keyboard's events too)
+        wayland.tappedKeyCodes.swap(wayland.newTaps);
+        wayland.newTaps.clear();
+        wayland.serialBefore = wayland.serialPolled;
+        wayland.serialPolled = wayland.serial;
         return true;
     }
 
@@ -760,8 +1149,7 @@ namespace vkPost
         width = height = 0;
         for (const Screens::Screen& screen : screens.screens)
         {
-            const uint32_t w = uint32_t(std::max(screen.turned ? screen.height : screen.width, 0));
-            const uint32_t h = uint32_t(std::max(screen.turned ? screen.width : screen.height, 0));
+            const uint32_t w = screen.shownWidth(), h = screen.shownHeight();
             if (uint64_t(w) * h > uint64_t(width) * height)
                 width = w, height = h;
         }
@@ -774,7 +1162,7 @@ namespace vkPost
         return wayland.display != nullptr;
     }
 
-    bool pollWaylandPointer(PointerState& state)
+    bool pollWaylandPointer(PointerState& state, uint32_t width, uint32_t height)
     {
         state = PointerState();
         std::lock_guard<std::mutex> lock(waylandMutex);
@@ -784,6 +1172,33 @@ namespace vkPost
         state.inside      = wayland.pointerInside;
         state.x           = int32_t(wayland.pointerX);
         state.y           = int32_t(wayland.pointerY);
+        if (wayland.held)
+        {
+            double dx = 0.0, dy = 0.0;
+            waylandHold::takeMotion(dx, dy);
+            if (wayland.lockedPointer && state.inside && width && height)
+            {
+                // it starts in the menu's corner of the screen, and is as fast as on a screen of 1080 lines
+                if (!wayland.placed)
+                {
+                    wayland.placed  = true;
+                    wayland.lockedX = width / 4.0;
+                    wayland.lockedY = height / 4.0;
+                }
+                const double speed = std::max(1.0, height / 1080.0);
+                wayland.lockedX    = std::clamp(wayland.lockedX + dx * speed, 0.0, double(width - 1));
+                wayland.lockedY    = std::clamp(wayland.lockedY + dy * speed, 0.0, double(height - 1));
+                state.x            = int32_t(wayland.lockedX);
+                state.y            = int32_t(wayland.lockedY);
+                state.drawn        = true;
+            }
+            else if (width && height)
+            {
+                state.x     = std::clamp(int32_t(wayland.pointerX * wayland.imageScale), 0, int32_t(width - 1));
+                state.y     = std::clamp(int32_t(wayland.pointerY * wayland.imageScale), 0, int32_t(height - 1));
+                state.drawn = state.inside && wayland.ownArrow;
+            }
+        }
         state.leftClicks  = wayland.leftClicks;
         state.rightClicks = wayland.rightClicks;
         // up is negative on Wayland; a step of a wheel without discrete steps is 10 (libinput's)

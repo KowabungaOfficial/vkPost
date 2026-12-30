@@ -50,6 +50,7 @@ vkPost_src = [
     'pixels.cpp',
     'presentation.cpp',
     'post.cpp',
+    'program_end.cpp',
     'renderpass.cpp',
     'reshade_common.cpp',
     'reshade_preset.cpp',
@@ -101,7 +102,7 @@ xkbcommon_dep      = dependency('xkbcommon', required: get_option('wayland'))
 wayland_deps       = []
 vkPost_cpp_args    = xcb_args
 if wayland_client_dep.found() and xkbcommon_dep.found()
-    vkPost_src += 'keyboard_input_wayland.cpp'
+    vkPost_src += ['keyboard_input_wayland.cpp', 'wayland_hold.cpp']
     # only the headers: both libraries are loaded at run time (see keyboard_input_wayland.cpp)
     wayland_deps = [wayland_client_dep.partial_dependency(compile_args: true, includes: true),
                     xkbcommon_dep.partial_dependency(compile_args: true, includes: true),
@@ -138,7 +139,7 @@ endif
 vkpost_layer = shared_library(meson.project_name().to_lower(),
     vkPost_src, shader_include, builtin_fx,
     link_with: [keyboard_input_x11_lib],
-    cpp_args: vkPost_cpp_args,
+    cpp_args: vkPost_cpp_args + (get_option('tests') ? ['-DVKPOST_TESTS=1'] : []),
     c_args: stb_c_args,
     link_args: vkPost_link_args,
     link_depends: version_script,
@@ -183,7 +184,7 @@ if get_option('opengl')
         'util.cpp',
     ]
     if wayland_client_dep.found() and xkbcommon_dep.found()
-        gl_common_src += 'keyboard_input_wayland.cpp'
+        gl_common_src += ['keyboard_input_wayland.cpp', 'wayland_hold.cpp']
     endif
     if xcb_args.length() > 0
         gl_common_src += 'x11_client.cpp'
@@ -197,6 +198,7 @@ if get_option('opengl')
         'gl/gl_retroarch.cpp',
         'gl/gl_runtime.cpp',
         'gl/gl_state.cpp',
+        'program_end.cpp',
     ]
 
     # the built-in shaders as OpenGL GLSL (see gl/embed_shaders.py)

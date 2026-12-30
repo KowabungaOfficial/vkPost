@@ -2,10 +2,12 @@
 // which loads OpenGL with dlopen and dlsym: the way most native Linux games do it. Works on X11 (GLX) and on Wayland
 // (EGL, SDL_VIDEODRIVER=wayland).
 //
-//   gl_sdl_test [--frames N] [--wait-ms N] [--profile core|compat] [--stop-file PATH]
+//   gl_sdl_test [--frames N] [--wait-ms N] [--profile core|compat] [--stop-file PATH] [--input 1|2]
 //
 // With --stop-file it ends cleanly once that file exists (signals are no good for that: SDL turns SIGTERM into a quit
 // event, but timeout(1) programs differ in the exit code they return after passing a signal on).
+// --input 1 prints the keys, clicks and movements it gets, 2 also has the mouse for itself (SDL's relative mode, for the
+// camera of a first-person game).
 
 #include <SDL2/SDL.h>
 #include <stdio.h>
@@ -28,6 +30,7 @@ int main(int argc, char** argv)
     int         waitMs  = 50;
     const char* profile = "core";
     const char* stopFile = NULL;
+    int         input    = 0;
     for (int i = 1; i + 1 < argc; i += 2)
     {
         if (!strcmp(argv[i], "--frames"))
@@ -38,6 +41,8 @@ int main(int argc, char** argv)
             profile = argv[i + 1];
         else if (!strcmp(argv[i], "--stop-file"))
             stopFile = argv[i + 1];
+        else if (!strcmp(argv[i], "--input"))
+            input = atoi(argv[i + 1]);
     }
 
     if (SDL_Init(SDL_INIT_VIDEO) != 0)
@@ -95,6 +100,8 @@ int main(int argc, char** argv)
             printf("drawable %dx%d\n", w, h);
             // the test script waits for this before taking its screenshot, then ends the program with SIGTERM
             printf("10 frames drawn\n");
+            if (input == 2 && SDL_SetRelativeMouseMode(SDL_TRUE) != 0)
+                printf("no relative mode: %s\n", SDL_GetError());
             fflush(stdout);
         }
 
@@ -103,6 +110,19 @@ int main(int argc, char** argv)
         {
             if (event.type == SDL_QUIT)
                 frame = frames;
+            if (!input)
+                continue;
+            // (the key codes as Linux has them: SDL's, of USB keyboards, for the few that the tests press)
+            if ((event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) && !event.key.repeat)
+                printf("key %s %s\n", SDL_GetScancodeName(event.key.keysym.scancode), event.type == SDL_KEYDOWN ? "down" : "up");
+            else if (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP)
+                printf("button %d %s\n", event.button.button, event.type == SDL_MOUSEBUTTONDOWN ? "down" : "up");
+            else if (event.type == SDL_MOUSEMOTION)
+                printf(input == 2 ? "relative %d %d\n" : "motion %d %d\n", input == 2 ? event.motion.xrel : event.motion.x,
+                       input == 2 ? event.motion.yrel : event.motion.y);
+            else if (event.type == SDL_MOUSEWHEEL)
+                printf("wheel %d\n", event.wheel.y);
+            fflush(stdout);
         }
         if (stopFile && access(stopFile, F_OK) == 0)
             frame = frames;

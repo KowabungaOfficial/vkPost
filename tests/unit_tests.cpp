@@ -1134,6 +1134,27 @@ namespace
         CHECK(layoutText("", 0).width > 0);
     }
 
+    void testPointerBox()
+    {
+        // the mouse's pointer: its tip is the first pixel, it has no gaps in a row, and it grows with the picture
+        for (uint32_t height : {1u, 480u, 1080u, 2160u, 4320u})
+        {
+            const TextBox box = pointerBox(height);
+            CHECK(box.width > 0 && box.height > box.width && box.roles.size() == size_t(box.width) * box.height);
+            CHECK(box.height >= std::max(height, 480u) / 40 && box.height <= std::max(height, 480u) / 40 + 17);
+            CHECK(box.roles[0] == TextBox::Background);
+            const std::vector<BoxSpan> spans = opaqueSpans(box);
+            size_t                     drawn = 0, transparent = 0;
+            for (const BoxSpan& span : spans)
+                for (uint32_t y = span.y; y < span.y + span.height; y++)
+                    for (uint32_t x = span.x; x < span.x + span.width; x++, drawn++)
+                        transparent += box.roles[size_t(y) * box.width + x] == TextBox::Transparent;
+            CHECK(!spans.empty() && spans[0].x == 0 && spans[0].y == 0);
+            CHECK(transparent == 0);
+            CHECK(drawn == size_t(std::count_if(box.roles.begin(), box.roles.end(), [](uint8_t role) { return role != TextBox::Transparent; })));
+        }
+    }
+
     void testPixelFormats()
     {
         auto white = packSolid(2, 1, 1, 1, VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
@@ -3456,6 +3477,7 @@ int main(int argc, char** argv)
     testDownloadedShaders();
     testAppConfig();
     testTextLayout();
+    testPointerBox();
     testPixelFormats();
     testScreenshotFiles();
     testReshadePresets();

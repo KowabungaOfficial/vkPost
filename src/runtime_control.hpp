@@ -97,6 +97,10 @@ namespace vkPost
         std::string                    api = "vulkan";
         bool                           remoteEnabled = true;
         std::unique_ptr<RemoteControl> remote;
+        // the program ends: the folder of the commands goes, the game gets its input back
+        void end();
+        pid_t process = 0; // the one that draws: a child that the game forks ends, too, with a copy of all this
+        bool ended = false;
         std::string                    presetRequest;
         uint64_t                       lastPublishNs = 0;
         bool                           publishNextFrame = false;

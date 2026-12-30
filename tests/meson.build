@@ -110,3 +110,31 @@ if get_option('opengl') and gl_dep.found() and egl_dep.found()
             install : false)
     endif
 endif
+
+# native Wayland programs for the settings menu's test in tests/run-runtime-tests.sh: one that prints its input, and one
+# that is a keyboard and a mouse
+wayland_test_dep      = dependency('wayland-client', required: false)
+wayland_protocols_dep = dependency('wayland-protocols', required: false)
+wayland_scanner       = find_program('wayland-scanner', required: false)
+xkbcommon_test_dep    = dependency('xkbcommon', required: false)
+if vulkan_dep.found() and wayland_test_dep.found() and wayland_protocols_dep.found() and wayland_scanner.found() and xkbcommon_test_dep.found()
+    protocols       = wayland_protocols_dep.get_variable('pkgdatadir')
+    protocol_source = []
+    foreach protocol : ['stable/xdg-shell/xdg-shell.xml', 'unstable/pointer-constraints/pointer-constraints-unstable-v1.xml',
+        'unstable/relative-pointer/relative-pointer-unstable-v1.xml']
+        foreach kind : [['client-header', '@BASENAME@-client-protocol.h'], ['private-code', '@BASENAME@-protocol.c']]
+            protocol_source += custom_target(
+                input : protocols / protocol,
+                output : kind[1],
+                command : [wayland_scanner, kind[0], '@INPUT@', '@OUTPUT@'])
+        endforeach
+    endforeach
+    executable('vkpost-wayland-input-test',
+        'wayland/input_test.c', protocol_source,
+        dependencies : [vulkan_dep, wayland_test_dep, dependency('threads')],
+        install : false)
+    executable('vkpost-wayland-send-input',
+        'wayland/send_input.c',
+        dependencies : [wayland_test_dep, xkbcommon_test_dep],
+        install : false)
+endif

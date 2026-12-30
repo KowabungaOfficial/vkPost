@@ -29,6 +29,7 @@ namespace vkPost
         int     leftClicks  = 0;
         int     rightClicks = 0;
         int     wheel       = 0; // steps up (+) and down (-)
+        bool    drawn       = false; // vkPost has to draw the pointer: the compositor doesn't show one where the mouse is
     };
 
     // Reads the keyboard state once; call update() once per frame and then query any number of bindings.
