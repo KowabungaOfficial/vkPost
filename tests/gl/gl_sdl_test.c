@@ -2,12 +2,16 @@
 // which loads OpenGL with dlopen and dlsym: the way most native Linux games do it. Works on X11 (GLX) and on Wayland
 // (EGL, SDL_VIDEODRIVER=wayland).
 //
-//   gl_sdl_test [--frames N] [--wait-ms N] [--profile core|compat] [--stop-file PATH] [--input 1|2]
+//   gl_sdl_test [--frames N] [--wait-ms N] [--profile core|compat] [--stop-file PATH] [--input 1|2] [--again N] [--exit MILLISECONDS]
 //
 // With --stop-file it ends cleanly once that file exists (signals are no good for that: SDL turns SIGTERM into a quit
 // event, but timeout(1) programs differ in the exit code they return after passing a signal on).
 // --input 1 prints the keys, clicks and movements it gets, 2 also has the mouse for itself (SDL's relative mode, for the
 // camera of a first-person game).
+
+// --again: ends SDL's video, its connection to the compositor with it, and starts it again that many times, as games do
+// that show a window with settings first (--stop-file goes to the next one then, and the file is removed).
+// --exit: that long after its first frame begins, another thread ends the program with exit(), while this one draws.
 
 #include <SDL2/SDL.h>
 #include <stdio.h>
@@ -24,7 +28,35 @@ typedef void (*EnableFn)(unsigned int);
 typedef void (*ScissorFn)(int, int, int, int);
 typedef void (*ViewportFn)(int, int, int, int);
 
+static int again;
+static int run(int argc, char** argv);
+
+static int          exitAfter;
+static SDL_atomic_t ending;
+static int          exitThread(void* milliseconds)
+{
+    SDL_Delay((Uint32) (size_t) milliseconds);
+    printf("exit\n");
+    fflush(stdout);
+    SDL_AtomicSet(&ending, 1);
+    exit(0);
+    return 0;
+}
+
 int main(int argc, char** argv)
+{
+    int result = 0;
+    for (int i = 1; i + 1 < argc; i += 2)
+        if (!strcmp(argv[i], "--again"))
+            again = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--exit"))
+            exitAfter = atoi(argv[i + 1]);
+    for (int i = 0; i <= again && result == 0; i++)
+        result = run(argc, argv);
+    return result;
+}
+
+static int run(int argc, char** argv)
 {
     int         frames  = 100;
     int         waitMs  = 50;
@@ -81,6 +113,9 @@ int main(int argc, char** argv)
 
     for (int frame = 0; frame < frames; frame++)
     {
+        // (its own calls would crash too when the driver is gone)
+        while (SDL_AtomicGet(&ending))
+            pause();
         int w, h;
         SDL_GL_GetDrawableSize(window, &w, &h);
         viewport(0, 0, w, h);
@@ -94,6 +129,8 @@ int main(int argc, char** argv)
         scissor(0, h - 16, 16, 16);
         clearColor(1.0f, 1.0f, 1.0f, 1.0f);
         clear(GL_COLOR_BUFFER_BIT);
+        if (frame == 0 && exitAfter)
+            SDL_DetachThread(SDL_CreateThread(exitThread, "exit", (void*) (size_t) exitAfter));
         SDL_GL_SwapWindow(window);
         if (frame == 9)
         {
@@ -125,7 +162,11 @@ int main(int argc, char** argv)
             fflush(stdout);
         }
         if (stopFile && access(stopFile, F_OK) == 0)
+        {
             frame = frames;
+            if (again)
+                unlink(stopFile);
+        }
         SDL_Delay(waitMs);
     }
     printf("frames done\n");

@@ -10,6 +10,8 @@
 //     --global:     ends with return from main() and destroys its Vulkan objects only after that, as the destructor of a
 //                   global object does
 //     SIGUSR1:      it forks a child that ends with exit() at once, and goes on
+//     SIGUSR2:      it destroys its Vulkan objects, reads its events for two more seconds, closes its window and its
+//                   connection to the compositor, and starts again with new ones
 //     --scale:      its image has that many pixels for a unit of the window, as on a screen with a scale
 //     --late:       reads its events every N frames only, when vkPost has long seen them
 //     --again:      after that many seconds, it destroys its keyboard and pointer and makes new ones
@@ -47,11 +49,13 @@ static void endWith(int code)
     exit(code);
 }
 
-static volatile sig_atomic_t wantsChild;
+static volatile sig_atomic_t wantsChild, wantsRestart;
 static void                  onSignal(int number)
 {
-    (void) number;
-    wantsChild = 1;
+    if (number == SIGUSR1)
+        wantsChild = 1;
+    else
+        wantsRestart = 1;
 }
 static void makeChild(void)
 {
@@ -342,7 +346,20 @@ static void destroyVulkan(void)
         printf("destroyed at the end\n");
 }
 
+static int run(int argc, char** argv);
+
 int main(int argc, char** argv)
+{
+    int result;
+    do
+    {
+        wantsRestart = 0;
+        result       = run(argc, argv);
+    } while (wantsRestart && result == 0);
+    return result;
+}
+
+static int run(int argc, char** argv)
 {
     double seconds = 60, again = 0;
     int    late = 1, scale = 1, churn = 0;
@@ -444,9 +461,10 @@ int main(int argc, char** argv)
         CHECK(vkCreateSemaphore(device, &semaphoreInfo, NULL, &drawn[i]));
 
     signal(SIGUSR1, onSignal);
+    signal(SIGUSR2, onSignal);
     const double start = now();
     pthread_t    thread;
-    for (int frame = 0; !closed && now() - start < seconds; frame++)
+    for (int frame = 0; !closed && !wantsRestart && now() - start < seconds; frame++)
     {
         if (wantsChild)
         {
@@ -529,6 +547,14 @@ int main(int argc, char** argv)
         return 0;
     }
     destroyVulkan();
+    if (wantsRestart)
+    {
+        printf("without Vulkan\n");
+        const double end = now() + 2;
+        while (now() < end && wl_display_roundtrip(display) >= 0)
+            usleep(20000);
+        printf("a new connection\n");
+    }
     // vkPost's library may be gone now, the objects are still there: their events have to go somewhere
     wl_display_roundtrip(display);
     makeInput(useLock);
@@ -537,6 +563,18 @@ int main(int argc, char** argv)
     xdg_surface_destroy(xdgSurface);
     wl_surface_destroy(surface);
     wl_display_disconnect(display);
+    compositor      = NULL;
+    seat            = NULL;
+    shell           = NULL;
+    constraints     = NULL;
+    relativeManager = NULL;
+    surface         = NULL;
+    keyboard        = NULL;
+    pointer         = NULL;
+    relative        = NULL;
+    lock            = NULL;
+    device          = VK_NULL_HANDLE;
+    configured      = 0;
     printf("done\n");
     return 0;
 }

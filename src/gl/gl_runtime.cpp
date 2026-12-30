@@ -138,9 +138,11 @@ void main()
             std::vector<std::string> timestampNames[timestampFrames];
         };
 
-        std::mutex                                               mutex;
+        OwnedMutex                                               mutex;
         std::shared_ptr<Config>                                  config;
-        std::atomic<bool>                                        bypassed{false}; // in the config, or vkPost failed
+        std::atomic<bool>                                        bypassed{false}; // in the config, vkPost failed, or the program is about to end
+        std::atomic<int>                                         swapping{0}; // the threads that swap a frame with effects right now
+        thread_local bool                                        swaps = false; // this one does
         RuntimeControl                                           control;
         std::unordered_map<void*, std::unique_ptr<ContextState>> contexts;
 
@@ -413,6 +415,8 @@ void main()
             }
             for (const auto& name : chainOf(format))
             {
+                if (bypassed) // the program ends: finish() waits for this
+                    break;
                 try
                 {
                     state.effects.push_back({name, createEffect(state.device, config.get(), name, width, height, format)});
@@ -425,6 +429,7 @@ void main()
                 }
             }
             state.built = true;
+            watchForEnd(true);
             control.setSettings(collectSettings(state));
             setPerformanceChain(state);
             recordRun(state);
@@ -1108,7 +1113,7 @@ void main()
                     gl.QueryCounter(stamps[0], GL_TIMESTAMP);
                 }
                 const std::vector<bool>& paused = control.performance.paused();
-                for (size_t j = 0; j < state.effects.size(); j++)
+                for (size_t j = 0; j < state.effects.size() && !bypassed; j++)
                 {
                     // the performance mode leaves it out: the next one reads what it would have read
                     if (!(control.performance.on() && j < paused.size() && paused[j]))
@@ -1201,7 +1206,7 @@ void main()
         {
             return nullptr;
         }
-        std::lock_guard<std::mutex> lock(mutex);
+        std::lock_guard<OwnedMutex> lock(mutex);
         initConfig();
         if (bypassed)
         {
@@ -1211,6 +1216,7 @@ void main()
         auto& slot = contexts[context];
         if (!slot)
         {
+            watchForEnd(true);
             slot         = std::make_unique<ContextState>();
             slot->usable = contained([&]() { return initContext(*slot, getProcAddress); },
                                      [&](const std::string& what) {
@@ -1260,6 +1266,11 @@ void main()
         {
             return nullptr;
         }
+        if (!swaps)
+        {
+            swaps = true;
+            swapping++;
+        }
         render(*slot, width, height);
         if (bypassed) // it failed
         {
@@ -1293,6 +1304,7 @@ void main()
 
     void beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress)
     {
+        watchForEnd();
         // the wait for the GPU is done without the lock, other contexts' threads go on meanwhile
         if (std::function<void()> wait = beforeSwapLocked(context, width, height, getProcAddress))
             wait();
@@ -1300,6 +1312,12 @@ void main()
 
     void limitFrame(bool afterSwap, uint64_t window)
     {
+        if (afterSwap && swaps)
+        {
+            swaps = false;
+            swapping--;
+            watchForEnd();
+        }
         // the limiter has a lock of its own: the wait doesn't keep other contexts' threads waiting
         if (bypassed || control.limiter.early() != afterSwap)
             return;
@@ -1403,7 +1421,7 @@ void main()
 
     void beforeDepthClear(void* context)
     {
-        std::lock_guard<std::mutex> lock(mutex);
+        std::lock_guard<OwnedMutex> lock(mutex);
         auto                        found = contexts.find(context);
         if (bypassed || found == contexts.end() || !found->second->usable || !found->second->depthCapture)
             return;
@@ -1452,7 +1470,7 @@ void main()
 
     void contextDestroyed(void* context)
     {
-        std::lock_guard<std::mutex> lock(mutex);
+        std::lock_guard<OwnedMutex> lock(mutex);
         auto found = contexts.find(context);
         if (found == contexts.end())
             return;
@@ -1460,21 +1478,27 @@ void main()
         if (crashHappened())
             (void) found->second.release();
         contexts.erase(found);
+        // no window left to show the menu in
+        if (contexts.empty() && !crashHappened())
+            control.releaseInput();
     }
 
-    void finishControl()
+    void finish(std::chrono::milliseconds longest)
     {
-        // another thread may be drawing; one that was ended in the middle of it, or is this one, never gives the lock back
-        for (int i = 0; i < 100; i++)
-        {
-            if (mutex.try_lock())
-            {
-                control.end();
-                mutex.unlock();
-                return;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
+        static std::atomic<bool> done{false};
+        if (done.exchange(true))
+            return;
+        bypassed = true;
+        // the frame another thread is at, whose shaders may just be compiled, and its way to the screen: the driver does
+        // some of its work only there
+        const bool locked = mutex.lockAtEnd(longest);
+        for (int i = 0; locked && longest.count() > 0 && i < 125 && swapping > (swaps ? 1 : 0); i++)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        ScreenshotWriter::finish();
+        if (!locked)
+            return;
+        control.end();
+        mutex.unlock();
     }
 
     void useWaylandDisplay(wl_display* display)
@@ -1487,14 +1511,24 @@ void main()
         (void) display;
 #endif
     }
+
+    void waylandDisplayCloses(wl_display* display)
+    {
+#if VKPOST_WAYLAND
+        // (vkPost closes connections of its own through here, too, and holds its locks then)
+        if (display && usesWaylandDisplay(display) && !crashHappened())
+            contained([&]() { releaseWaylandDisplay(display); }, [](const std::string& what) { turnOff("closing a window", what); });
+#else
+        (void) display;
+#endif
+    }
 } // namespace vkPost::gl
 
 namespace vkPost
 {
-    void finishAtEnd()
+    void finishAtEnd(std::chrono::milliseconds longest)
     {
-        ScreenshotWriter::finish();
-        gl::finishControl();
+        gl::finish(longest);
     }
 
     void turnOff(const char* where, const std::string& why)

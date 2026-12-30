@@ -1,6 +1,7 @@
 // The entry points of libvkpost-gl.so, loaded into OpenGL applications with LD_PRELOAD (see the vkpost launcher):
 // glXSwapBuffers and eglSwapBuffers apply the effects before the real swap. Applications that load OpenGL themselves
 // (SDL, Wine, ...) get these functions from glXGetProcAddress, eglGetProcAddress or dlsym, which are hooked too.
+// wl_display_disconnect is one of them because vkPost listens to the keyboard on the application's connection.
 
 #include <atomic>
 #include <initializer_list>
@@ -92,10 +93,16 @@ namespace
     }
 
     // the real functions behind the hooks; set when the application looks them up, else found on first use
+    enum Library
+    {
+        GLX,
+        EGL,
+        WAYLAND,
+    };
     struct RealFunction
     {
         const char* name;
-        bool        egl;
+        Library     library;
         void*       function = nullptr; // accessed with atomic builtins
 
         void* get()
@@ -103,7 +110,12 @@ namespace
             void* f = __atomic_load_n(&function, __ATOMIC_RELAXED);
             if (!f)
             {
-                f = egl ? findReal(name, {"libEGL.so.1", "libEGL.so"}) : findReal(name, {"libGLX.so.0", "libGL.so.1", "libGL.so"});
+                if (library == WAYLAND)
+                    f = findReal(name, {"libwayland-client.so.0"});
+                else if (library == EGL)
+                    f = findReal(name, {"libEGL.so.1", "libEGL.so"});
+                else
+                    f = findReal(name, {"libGLX.so.0", "libGL.so.1", "libGL.so"});
                 __atomic_store_n(&function, f, __ATOMIC_RELAXED);
             }
             return f;
@@ -116,27 +128,28 @@ namespace
         }
     };
 
-    RealFunction realGlXSwapBuffers{"glXSwapBuffers", false};
-    RealFunction realGlBindFramebuffer{"glBindFramebuffer", false};
-    RealFunction realGlBindFramebufferEXT{"glBindFramebufferEXT", false};
-    RealFunction realGlXGetProcAddress{"glXGetProcAddress", false};
-    RealFunction realGlXGetProcAddressARB{"glXGetProcAddressARB", false};
-    RealFunction realGlXDestroyContext{"glXDestroyContext", false};
-    RealFunction realGlXGetCurrentContext{"glXGetCurrentContext", false};
-    RealFunction realGlXGetCurrentDrawable{"glXGetCurrentDrawable", false};
-    RealFunction realGlXQueryDrawable{"glXQueryDrawable", false};
-    RealFunction realEglSwapBuffers{"eglSwapBuffers", true};
-    RealFunction realEglSwapBuffersWithDamageKHR{"eglSwapBuffersWithDamageKHR", true};
-    RealFunction realEglSwapBuffersWithDamageEXT{"eglSwapBuffersWithDamageEXT", true};
-    RealFunction realEglGetProcAddress{"eglGetProcAddress", true};
-    RealFunction realEglGetDisplay{"eglGetDisplay", true};
-    RealFunction realEglGetPlatformDisplay{"eglGetPlatformDisplay", true};
-    RealFunction realEglGetPlatformDisplayEXT{"eglGetPlatformDisplayEXT", true};
-    RealFunction realEglDestroyContext{"eglDestroyContext", true};
-    RealFunction realEglGetCurrentContext{"eglGetCurrentContext", true};
-    RealFunction realEglGetCurrentSurface{"eglGetCurrentSurface", true};
-    RealFunction realEglQuerySurface{"eglQuerySurface", true};
-    RealFunction realEglSetDamageRegionKHR{"eglSetDamageRegionKHR", true};
+    RealFunction realGlXSwapBuffers{"glXSwapBuffers", GLX};
+    RealFunction realGlBindFramebuffer{"glBindFramebuffer", GLX};
+    RealFunction realGlBindFramebufferEXT{"glBindFramebufferEXT", GLX};
+    RealFunction realGlXGetProcAddress{"glXGetProcAddress", GLX};
+    RealFunction realGlXGetProcAddressARB{"glXGetProcAddressARB", GLX};
+    RealFunction realGlXDestroyContext{"glXDestroyContext", GLX};
+    RealFunction realGlXGetCurrentContext{"glXGetCurrentContext", GLX};
+    RealFunction realGlXGetCurrentDrawable{"glXGetCurrentDrawable", GLX};
+    RealFunction realGlXQueryDrawable{"glXQueryDrawable", GLX};
+    RealFunction realEglSwapBuffers{"eglSwapBuffers", EGL};
+    RealFunction realEglSwapBuffersWithDamageKHR{"eglSwapBuffersWithDamageKHR", EGL};
+    RealFunction realEglSwapBuffersWithDamageEXT{"eglSwapBuffersWithDamageEXT", EGL};
+    RealFunction realEglGetProcAddress{"eglGetProcAddress", EGL};
+    RealFunction realEglGetDisplay{"eglGetDisplay", EGL};
+    RealFunction realEglGetPlatformDisplay{"eglGetPlatformDisplay", EGL};
+    RealFunction realEglGetPlatformDisplayEXT{"eglGetPlatformDisplayEXT", EGL};
+    RealFunction realEglDestroyContext{"eglDestroyContext", EGL};
+    RealFunction realEglGetCurrentContext{"eglGetCurrentContext", EGL};
+    RealFunction realEglGetCurrentSurface{"eglGetCurrentSurface", EGL};
+    RealFunction realEglQuerySurface{"eglQuerySurface", EGL};
+    RealFunction realEglSetDamageRegionKHR{"eglSetDamageRegionKHR", EGL};
+    RealFunction realWlDisplayDisconnect{"wl_display_disconnect", WAYLAND};
 
     template<typename T>
     T as(void* function)
@@ -354,6 +367,15 @@ VKPOST_EXPORT EGLBoolean eglDestroyContext(EGLDisplay display, EGLContext contex
     return real ? real(display, context) : 0;
 }
 
+// The application closes its connection to the compositor (when it ends, or to start its window system again, as a game does
+// that shows a window with settings first): vkPost's keyboard and mouse are on it
+VKPOST_EXPORT void wl_display_disconnect(wl_display* display)
+{
+    vkPost::gl::waylandDisplayCloses(display);
+    if (auto real = as<void (*)(wl_display*)>(realWlDisplayDisconnect.get()))
+        real(display);
+}
+
 VKPOST_EXPORT EGLDisplay eglGetDisplay(void* native)
 {
     auto real = as<EGLDisplay (*)(void*)>(realEglGetDisplay.get());
@@ -445,7 +467,7 @@ namespace
         return all;
     }
 
-#define VKPOST_GL_REAL(name, parameters, arguments, value) RealFunction real_##name{#name, false};
+#define VKPOST_GL_REAL(name, parameters, arguments, value) RealFunction real_##name{#name, GLX};
     VKPOST_GL_DRAWS(VKPOST_GL_REAL)
     VKPOST_GL_DEPTH_CLEARS(VKPOST_GL_REAL)
 } // namespace
@@ -503,7 +525,7 @@ VKPOST_EXPORT void vkPostGlZinkUsesVulkanLayer()
 VKPOST_EXPORT VKPOST_NO_SANITIZE void* dlsym(void* __restrict handle, const char* __restrict name) noexcept
 {
     void* function = realDlsym(handle, name);
-    if (!function || (name[0] != 'g' && name[0] != 'e') || !hookDlsym())
+    if (!function || (name[0] != 'g' && name[0] != 'e' && name[0] != 'w') || !hookDlsym())
         return function;
     if (void* hook = hookFor(name, function))
         return hook;
@@ -537,6 +559,7 @@ namespace
             {"eglDestroyContext", reinterpret_cast<void*>(&eglDestroyContext), &realEglDestroyContext},
             {"eglQuerySurface", reinterpret_cast<void*>(&eglQuerySurface), &realEglQuerySurface},
             {"eglSetDamageRegionKHR", reinterpret_cast<void*>(&eglSetDamageRegionKHR), &realEglSetDamageRegionKHR},
+            {"wl_display_disconnect", reinterpret_cast<void*>(&wl_display_disconnect), &realWlDisplayDisconnect},
             {"glXQueryDrawable", reinterpret_cast<void*>(&glXQueryDrawable), &realGlXQueryDrawable},
             {"glBindFramebuffer", reinterpret_cast<void*>(&glBindFramebuffer), &realGlBindFramebuffer},
             {"glBindFramebufferEXT", reinterpret_cast<void*>(&glBindFramebufferEXT), &realGlBindFramebufferEXT},

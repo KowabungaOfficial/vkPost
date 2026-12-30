@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 
 #include "gl_api.hpp"
@@ -39,9 +40,11 @@ namespace vkPost::gl
 
     // the Wayland display of an EGL application, for the keys
     void useWaylandDisplay(wl_display* display);
+    // the application is about to close a connection to the compositor: this one, or another
+    void waylandDisplayCloses(wl_display* display);
 
     // the program ends (program_end.hpp)
-    void finishControl();
+    void finish(std::chrono::milliseconds longest);
 
     // false when vkPost is bypassed for this application (bypass, bypassApps): the hooks then only pass calls on
     bool enabled();

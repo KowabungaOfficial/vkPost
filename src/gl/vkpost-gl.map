@@ -16,6 +16,7 @@
         eglGetPlatformDisplay;
         eglGetPlatformDisplayEXT;
         eglGetProcAddress;
+        wl_display_disconnect;
         dlsym;
         vkPostGlZinkUsesVulkanLayer;
         glBindFramebuffer;

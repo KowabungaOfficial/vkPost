@@ -160,65 +160,36 @@ namespace vkPost
     std::unordered_set<void*>                                             zinkInstances;   // OpenGL on Vulkan (Mesa's Zink)
     std::unordered_set<void*>                                             d3dInstances;    // DXVK and VKD3D-Proton
 
-    // A mutex that knows its thread: after a crash in the middle of vkPost's work the lock is still there, and the game's
-    // next Vulkan call needs it
-    class GlobalLock
-    {
-    public:
-        void lock()
-        {
-            mutex.lock();
-            owner.store(std::this_thread::get_id(), std::memory_order_relaxed);
-        }
-        bool try_lock()
-        {
-            if (!mutex.try_lock())
-                return false;
-            owner.store(std::this_thread::get_id(), std::memory_order_relaxed);
-            return true;
-        }
-        void unlock()
-        {
-            owner.store(std::thread::id(), std::memory_order_relaxed);
-            mutex.unlock();
-        }
-        void unlockIfMine()
-        {
-            if (owner.load(std::memory_order_relaxed) == std::this_thread::get_id())
-                unlock();
-        }
+    OwnedMutex globalLock;
 
-    private:
-        std::mutex                   mutex;
-        std::atomic<std::thread::id> owner{};
-    };
-    GlobalLock globalLock;
-
-    using scoped_lock = std::lock_guard<GlobalLock>;
+    using scoped_lock = std::lock_guard<OwnedMutex>;
 
     // depth capture is off and nothing is intercepted but what a layer needs, when the app is excluded in the config
     bool bypassEnabled = false;
 
     RuntimeControl control;
 
-    void finishAtEnd()
-    {
-        ScreenshotWriter::finish();
-        // another thread may be drawing; one that was ended in the middle of it, or is this one, never gives the lock back
-        for (int i = 0; i < 100; i++)
-        {
-            if (globalLock.try_lock())
-            {
-                control.end();
-                globalLock.unlock();
-                return;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-    }
-
-    // vkPost failed in this run: new swapchains are the game's own, the ones it has get no effects
+    // vkPost failed in this run, or the program is about to end: new swapchains are the game's own, the ones it has get no effects
     std::atomic<bool> turnedOff{false};
+
+    void finishAtEnd(std::chrono::milliseconds longest)
+    {
+        static std::atomic<bool> done{false};
+        if (done.exchange(true))
+            return;
+        turnedOff = true;
+        // the frame another thread is at, or a swapchain whose effects are being made
+        const bool locked = globalLock.lockAtEnd(longest);
+        // and its frames that are still being drawn
+        if (locked && longest.count() > 0 && !crashHappened())
+            for (auto& it : swapchainMap)
+                contained([&]() { it.second->waitForSubmissions(250000000); }, [](const std::string&) {});
+        ScreenshotWriter::finish();
+        if (!locked)
+            return;
+        control.end();
+        globalLock.unlock();
+    }
 
     void turnOff(const char* where, const std::string& why)
     {
@@ -779,6 +750,12 @@ namespace vkPost
         std::vector<VkImage> inputImages, outputImages;
         chainEffectImages(pLogicalSwapchain, i, effectCount, inputImages, outputImages);
         crashStep("setting up the effect " + name);
+        auto copy = [&]() {
+            return std::make_shared<TransferEffect>(pLogicalSwapchain->pLogicalDevice, pLogicalSwapchain->format, pLogicalSwapchain->imageExtent,
+                                                    inputImages, outputImages, pConfig.get());
+        };
+        if (turnedOff) // the program ends: finishAtEnd() waits for this
+            return copy();
         try
         {
             std::shared_ptr<Effect> effect = createEffect(name, pLogicalSwapchain, inputImages, outputImages);
@@ -789,8 +766,7 @@ namespace vkPost
         {
             Logger::err("effect \"" + name + "\" could not be loaded and is skipped: " + e.what());
             pLogicalSwapchain->effectErrors.push_back(name + ": " + e.what());
-            return std::make_shared<TransferEffect>(pLogicalSwapchain->pLogicalDevice, pLogicalSwapchain->format, pLogicalSwapchain->imageExtent,
-                                                    inputImages, outputImages, pConfig.get());
+            return copy();
         }
     }
 
@@ -1543,12 +1519,16 @@ namespace vkPost
             enabledFeatures.*feature = VK_TRUE;
         }
 
+        // (the driver has been loaded with the instance, and starts its compiler here)
+        watchForEnd(true);
         VkLayerDeviceLink* nextLink = layerCreateInfo->u.pLayerInfo; // the layers below move it on
         VkResult           ret      = contained([&]() { return createFunc(physicalDevice, &modifiedCreateInfo, pAllocator, pDevice); },
                                  [](const std::string& what) {
                                      turnOff("creating the device", what);
                                      return VK_ERROR_INITIALIZATION_FAILED;
                                  });
+
+        watchForEnd(true);
 
         for (auto feature : addedToAppFeatures2)
         {
@@ -2490,7 +2470,7 @@ namespace vkPost
     // vkPost's work of a frame and the present, with the effects
     VkResult presentFrame(VkQueue queue, const VkPresentInfoKHR* pPresentInfo, PresentProgress& progress)
     {
-        std::unique_lock<GlobalLock> lock(globalLock);
+        std::unique_lock<OwnedMutex> lock(globalLock);
 
         LogicalDevice* pLogicalDevice = findDevice(GetKey(queue));
 
@@ -2943,7 +2923,7 @@ namespace vkPost
     {
         if (progress.presented)
             return progress.result;
-        std::unique_lock<GlobalLock> lock(globalLock);
+        std::unique_lock<OwnedMutex> lock(globalLock);
         LogicalDevice*               pLogicalDevice = findDevice(GetKey(queue));
         if (!progress.submitted)
         {
@@ -3017,6 +2997,7 @@ namespace vkPost
                                });
         if (plain)
             result = presentPlain(queue, pPresentInfo, progress);
+        watchForEnd();
         return result;
     }
 

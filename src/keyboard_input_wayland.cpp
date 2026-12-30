@@ -55,6 +55,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cerrno>
@@ -312,6 +313,7 @@ namespace vkPost
 
         std::mutex      waylandMutex;
         WaylandKeyboard wayland;
+        std::atomic<wl_display*> usedDisplay{nullptr}; // wayland.display
         Screens         screens;
 
         void keyboardKeymap(void*, wl_keyboard*, uint32_t format, int32_t fd, uint32_t size)
@@ -1064,6 +1066,7 @@ namespace vkPost
         }
 
         wayland.display = display;
+        usedDisplay.store(display, std::memory_order_release);
         wayland.queue   = wl_display_create_queue(display);
         // our objects are created on our own queue, so the game never dispatches our events and the other way round
         wayland.wrapper = static_cast<wl_display*>(wl_proxy_create_wrapper(display));
@@ -1109,8 +1112,14 @@ namespace vkPost
         xkb_keymap_unref(wayland.keymap);
         xkb_context_unref(wayland.context);
         wayland = WaylandKeyboard();
+        usedDisplay.store(nullptr, std::memory_order_release);
         closeScreens();
         Logger::debug("released Wayland display");
+    }
+
+    bool usesWaylandDisplay(wl_display* display)
+    {
+        return usedDisplay.load(std::memory_order_acquire) == display;
     }
 
     bool pollWaylandKeyboard()

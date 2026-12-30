@@ -1,6 +1,7 @@
 #include "wayland_hold.hpp"
 
 #include "logger.hpp"
+#include "program_end.hpp"
 
 // only the types: nothing of libwayland-client is linked, see keyboard_input_wayland.cpp
 #include <wayland-util.h>
@@ -725,9 +726,7 @@ namespace vkPost
             return false;
         }
         // the game's objects call into vkPost from now on: it must not be unloaded (when the game ends Vulkan, for one)
-        Dl_info info = {};
-        if (dladdr(reinterpret_cast<void*>(&probeDispatcher), &info) && info.dli_fname)
-            dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
+        stayLoaded();
         return true;
     }
 
@@ -785,8 +784,10 @@ namespace vkPost
 
     void waylandHold::end(uint32_t serial)
     {
-        if (holding.load(std::memory_order_relaxed) && beginKnown.load(std::memory_order_relaxed))
+        if (holding.load(std::memory_order_relaxed) && serial != 0)
         {
+            // (opened before there was any event, by a controller or in a new window: everything up to now was the menu's)
+            const uint32_t after = beginKnown.load(std::memory_order_relaxed) ? beginSerial.load(std::memory_order_relaxed) : serial - 0x40000000u;
             // (each number is changed while its span isn't used)
             const bool known = spans[0].known.load(std::memory_order_relaxed);
             spans[1].known.store(false, std::memory_order_release);
@@ -794,7 +795,7 @@ namespace vkPost
             spans[1].last.store(spans[0].last.load(std::memory_order_relaxed), std::memory_order_relaxed);
             spans[1].known.store(known, std::memory_order_release);
             spans[0].known.store(false, std::memory_order_release);
-            spans[0].after.store(beginSerial.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            spans[0].after.store(after, std::memory_order_relaxed);
             spans[0].last.store(serial, std::memory_order_relaxed);
             spans[0].known.store(true, std::memory_order_release);
         }
