@@ -811,6 +811,32 @@ namespace vkPost::x11
         return result;
     }
 
+    bool monitorSize(uint32_t& width, uint32_t& height)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const Library*              x = mainConnection();
+        if (!x || !x->randr_id)
+            return false;
+        const xcb_query_extension_reply_t* extension = x->get_extension_data(main.c, x->randr_id);
+        if (!extension || !extension->present)
+            return false;
+        RandrGetMonitorsReply* reply = x->randr_get_monitors_reply(main.c, x->randr_get_monitors(main.c, main.root, 1), nullptr);
+        if (!reply)
+            return false;
+        bool found = false;
+        for (RandrMonitorIterator it = x->randr_get_monitors_monitors_iterator(reply); it.rem; x->randr_monitor_info_next(&it))
+        {
+            const RandrMonitorInfo& m = *it.data;
+            if (!m.width || !m.height || (found && !m.primary))
+                continue;
+            width  = m.width;
+            height = m.height;
+            found  = true;
+        }
+        std::free(reply);
+        return found;
+    }
+
     double refreshRateOf(uint32_t window)
     {
         std::lock_guard<std::mutex> lock(mutex);

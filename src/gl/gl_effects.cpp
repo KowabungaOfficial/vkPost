@@ -634,6 +634,45 @@ namespace vkPost::gl
         };
     } // namespace
 
+    void Downscaler::create(Device& device, uint32_t gameWidth, uint32_t gameHeight, uint32_t width, uint32_t height, GLenum format, float sharp)
+    {
+        destroy(device);
+        sharpness = sharp;
+        const auto pass = [&](bool second) {
+            SpecConstants constants;
+            constants.addBool(second);
+            constants.addFloat(float(second ? gameHeight : gameWidth));
+            constants.addFloat(float(second ? height : width));
+            constants.addFloat(std::clamp(sharp, 0.0f, 1.0f));
+            constants.addInt(format == GL_RGBA16F ? 1 : 0); // scRGB
+            return std::make_unique<SimpleEffect>(device, "supersampling", shaders::supersample_frag, constants, false);
+        };
+        sideways     = pass(false);
+        down         = pass(true);
+        game         = createImage(device, format, gameWidth, gameHeight);
+        across       = createImage(device, GL_RGBA16F, width, gameHeight);
+        outputHeight = height;
+    }
+
+    void Downscaler::apply(Device& device, const Image& output)
+    {
+        sideways->apply(device, game, across);
+        down->apply(device, across, output);
+    }
+
+    void Downscaler::destroy(Device& device)
+    {
+        for (auto* pass : {&sideways, &down})
+        {
+            if (*pass)
+                (*pass)->destroy(device);
+            pass->reset();
+        }
+        destroyImage(device, game);
+        destroyImage(device, across);
+        outputHeight = 0;
+    }
+
     std::unique_ptr<Effect>
     createEffect(Device& device, Config* config, const std::string& effectName, uint32_t width, uint32_t height, GLenum format)
     {

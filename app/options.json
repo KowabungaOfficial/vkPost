@@ -107,7 +107,7 @@
       {"key": "upscale", "type": "choice", "title": "Method", "choices": ["off", "fsr", "nis", "temporal", "sharp", "integer", "bilinear"], "names": ["Off", "FSR 1", "NVIDIA Image Scaling", "Temporal", "Sharp bilinear (pixel art)", "Whole factors (pixel art)", "Bilinear"], "default": "off"},
       {"key": "renderScale", "type": "float", "title": "Render scale", "min": 0.25, "max": 1, "step": 0.05, "default": 0.75, "percent": true},
       {"key": "upscaleSharpness", "type": "float", "title": "Sharpness", "min": 0, "max": 1, "step": 0.05, "default": 0.8}]},
-    {"title": "Supersampling", "about": "For older games: they render at more pixels than your screen has, for smooth edges and fine detail. Windows games need Proton 10 or newer: start the game again, then choose the larger resolution in its own settings.", "options": [
+    {"title": "Supersampling", "about": "For older games: they render at more pixels than your screen has, for smooth edges and fine detail. OpenGL games made for Linux: start the game again and play in fullscreen. Windows games need Proton 10 or newer: start the game again, then choose the larger resolution in its own settings.", "options": [
       {"key": "supersampling", "type": "choice", "title": "Resolution", "choices": ["off", "1.25", "1.5", "1.75", "2", "2.5", "3", "4"], "names": ["Off", "1.25x", "1.5x", "1.75x", "2x (4K on a 1080p screen)", "2.5x", "3x", "4x"], "default": "off", "about": "Times the width and the height. 2x is four times the pixels"},
       {"key": "supersamplingSharpness", "type": "float", "title": "Sharpness", "min": 0, "max": 1, "step": 0.05, "default": 0.7}]},
     {"title": "Frames", "options": [

@@ -934,7 +934,7 @@ namespace vkPost
         {
             pLogicalSwapchain->effectErrors.push_back(pLogicalSwapchain->upscaleError);
         }
-        else if (upscaleMode != UpscaleMode::Off || scaled)
+        else if ((upscaleMode != UpscaleMode::Off || scaled) && !(upscaleMode == UpscaleMode::Supersample && pLogicalSwapchain->scaledBefore))
         {
             // (the size it has already: nothing to scale, nothing to ask for)
             const VkExtent2D size = upscaleMode == UpscaleMode::Off
@@ -1906,6 +1906,7 @@ namespace vkPost
         // the swapchain gets the window's size and the last pass upscales into it
         bool              upscaled = false;
         bool              supersampled = false; // the same with a larger size, and the first pass scales it down
+        bool              scaledBefore = false;
         std::string       upscaleError;
         const UpscaleMode upscaleMode = configuredUpscale(isWindowsGame(pLogicalDevice));
         const bool        larger      = upscaleMode == UpscaleMode::Supersample;
@@ -1950,7 +1951,16 @@ namespace vkPost
         {
             const VkExtent2D asked = pCreateInfo->imageExtent;
             const bool       native = capabilities.currentExtent.width == 0xFFFFFFFF;
-            if (zink)
+            if (zink && larger)
+            {
+                // vkPost's OpenGL library does it, before Zink gets the picture
+                using Asked = int (*)();
+                auto asks   = reinterpret_cast<Asked>(dlsym(RTLD_DEFAULT, "vkPostGlSupersamples"));
+                scaledBefore = asks && asks();
+                if (!scaledBefore)
+                    upscaleError = "supersampling: OpenGL games need vkPost's OpenGL library for it, start them with vkpost %command% (without --zink)";
+            }
+            else if (zink)
             {
                 upscaleError = option + ": not for OpenGL games";
             }
@@ -2119,6 +2129,7 @@ namespace vkPost
         pLogicalSwapchain->upscaled                                  = upscaled;
         pLogicalSwapchain->supersampled                              = supersampled;
         pLogicalSwapchain->upscaleError                              = upscaleError;
+        pLogicalSwapchain->scaledBefore                              = scaledBefore;
         pLogicalSwapchain->presentation                              = presentation;
         pLogicalSwapchain->presentMode                               = modifiedCreateInfo.presentMode;
         pLogicalSwapchain->format                                    = pCreateInfo->imageFormat;
@@ -4052,6 +4063,20 @@ namespace vkPost
         return result;
     }
 
+    // A game that draws with Vulkan: vkPost's OpenGL library, which the launcher loads into every game, has told it that its
+    // X11 screen is larger (supersampling). That's for OpenGL, here the swapchain is
+    void leaveScreenToVulkan(VkInstance instance)
+    {
+        {
+            scoped_lock l(globalLock);
+            if (zinkInstances.count(GetKey(instance)))
+                return;
+        }
+        using Notify = void (*)();
+        if (auto notify = reinterpret_cast<Notify>(dlsym(RTLD_DEFAULT, "vkPostGlVulkanWindow")))
+            notify();
+    }
+
     // the X11 window of a surface, for the mouse in the settings menu and the monitor it is on
     VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateXlibSurfaceKHR(VkInstance                        instance,
                                                                const VkXlibSurfaceCreateInfoKHR* pCreateInfo,
@@ -4065,6 +4090,7 @@ namespace vkPost
         }
         if (!dispatch.CreateXlibSurfaceKHR)
             return VK_ERROR_EXTENSION_NOT_PRESENT;
+        leaveScreenToVulkan(instance);
         VkResult result = dispatch.CreateXlibSurfaceKHR(instance, pCreateInfo, pAllocator, pSurface);
         if (result == VK_SUCCESS)
         {
@@ -4087,6 +4113,7 @@ namespace vkPost
         }
         if (!dispatch.CreateXcbSurfaceKHR)
             return VK_ERROR_EXTENSION_NOT_PRESENT;
+        leaveScreenToVulkan(instance);
         VkResult result = dispatch.CreateXcbSurfaceKHR(instance, pCreateInfo, pAllocator, pSurface);
         if (result == VK_SUCCESS)
         {

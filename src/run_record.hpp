@@ -37,6 +37,8 @@ namespace vkPost
         static std::string folder();
         // an app's file name in the folder: its name without characters a file name can't have
         static std::string fileName(const std::string& app);
+        // What an app drew with the last time: "opengl" (also on Vulkan with Zink) or "vulkan", "" if there's no record of it
+        static std::string lastApi(const std::string& app);
         // the oldest files go when there are more than keep
         static void removeOld(const std::string& folder, size_t keep);
 

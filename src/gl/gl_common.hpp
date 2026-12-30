@@ -105,6 +105,29 @@ namespace vkPost::gl
         virtual bool usesOriginal() const { return false; }
     };
 
+    // Supersampling: scales the game's picture down into the window's size, with the shader of the Vulkan layer
+    class Downscaler
+    {
+    public:
+        // throws if it can't be made
+        void create(Device& device, uint32_t gameWidth, uint32_t gameHeight, uint32_t width, uint32_t height, GLenum format, float sharpness);
+        void apply(Device& device, const Image& output);
+        void destroy(Device& device);
+
+        Image game; // the game's picture is copied into this first
+        float sharpness = 0.0f;
+
+        bool fits(uint32_t gameWidth, uint32_t gameHeight, uint32_t width, uint32_t height, GLenum format) const
+        {
+            return down && game.width == gameWidth && game.height == gameHeight && across.width == width && outputHeight == height && game.format == format;
+        }
+
+    private:
+        std::unique_ptr<Effect> sideways, down;
+        Image                   across; // scaled in one direction, linear light
+        uint32_t                outputHeight = 0;
+    };
+
     // sRGB encoding of writes into sRGB images: switched on desktop OpenGL, always on in OpenGL ES (and kept on there)
     void setSrgbWrites(Device& device, bool on);
 

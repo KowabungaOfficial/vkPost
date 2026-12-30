@@ -52,6 +52,23 @@ namespace vkPost
         return name.empty() ? "unknown" : name;
     }
 
+    std::string RunRecord::lastApi(const std::string& app)
+    {
+        const std::string where = folder();
+        if (where.empty())
+            return "";
+        std::ifstream file(where + "/" + fileName(app));
+        std::string   line, api;
+        while (std::getline(file, line))
+        {
+            if (line.compare(0, 4, "api=") == 0)
+                api = line.substr(4);
+            else if (line.compare(0, 12, "through=Zink") == 0)
+                return "opengl";
+        }
+        return api;
+    }
+
     void RunRecord::removeOld(const std::string& folder, size_t keep)
     {
         std::error_code                                                                error;

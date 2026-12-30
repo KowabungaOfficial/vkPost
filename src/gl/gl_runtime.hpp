@@ -12,7 +12,9 @@ namespace vkPost::gl
     // Applies the effects to the back buffer of the current context's drawable, right before the application's
     // swap. The context must be current; nothing happens if it can't be used (OpenGL ES, older than 4.3).
     // getProcAddress loads the context's functions (the application's glXGetProcAddress or eglGetProcAddress).
-    void beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress);
+    // Supersampling: gameWidth and gameHeight are the size of the game's picture. It's read from the drawable that is current
+    // for reading, scaled to the window's size and drawn into the one for drawing (offscreen.hpp). False if that wasn't done.
+    bool beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress, uint32_t gameWidth = 0, uint32_t gameHeight = 0);
 
     // fpsLimit: called right before the real swap (afterSwap = false) and right after it (true); waits there as the limit
     // and fpsLimitMethod say

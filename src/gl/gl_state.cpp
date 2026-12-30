@@ -130,6 +130,10 @@ namespace vkPost::gl
         gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
         gl.GetIntegerv(es ? GL_DRAW_BUFFER0 : GL_DRAW_BUFFER, &defaultDrawBuffer);
         gl.GetIntegerv(GL_READ_BUFFER, &defaultReadBuffer);
+        // (a picture off the screen has one buffer, which Mesa calls the front buffer; OpenGL ES only knows the back buffer)
+        for (GLint* buffer : {&defaultDrawBuffer, &defaultReadBuffer})
+            if (es && *buffer != GL_NONE)
+                *buffer = GL_BACK;
 
         gl.GetIntegerv(GL_VIEWPORT, viewport);
         gl.GetIntegerv(GL_SCISSOR_BOX, scissorBox);
