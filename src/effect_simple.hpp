@@ -59,7 +59,8 @@ namespace vkPost
                   VkExtent2D           imageExtent,
                   std::vector<VkImage> inputImages,
                   std::vector<VkImage> outputImages,
-                  Config*              pConfig);
+                  Config*              pConfig,
+                  VkFormat             inputFormat = VK_FORMAT_UNDEFINED); // if it isn't the output's format
     };
 
     // A built-in effect of one fragment shader over the image, with its specialization constants
@@ -73,7 +74,8 @@ namespace vkPost
                        std::vector<VkImage>         outputImages,
                        Config*                      pConfig,
                        const std::vector<uint32_t>& code,
-                       const struct SpecConstants&  constants);
+                       const struct SpecConstants&  constants,
+                       VkFormat                     inputFormat = VK_FORMAT_UNDEFINED);
     };
 } // namespace vkPost
 

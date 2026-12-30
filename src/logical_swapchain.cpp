@@ -35,6 +35,7 @@ namespace vkPost
     {
         subframePasses.clear();
         effects.clear();
+        downscale.reset();
         pausedCopies.clear();
         effectNames.clear();
 
@@ -79,6 +80,7 @@ namespace vkPost
             overlay.reset();
             destroyEffectChain();
             defaultTransfer.reset();
+            defaultDownscale.reset();
 
             if (depthCommandBuffers.size())
             {
@@ -100,6 +102,12 @@ namespace vkPost
                 pLogicalDevice->vkd.DestroyImage(pLogicalDevice->device, fakeImages[i], nullptr);
             }
             fakeImages.clear();
+            for (VkImage image : gameImages)
+                pLogicalDevice->vkd.DestroyImage(pLogicalDevice->device, image, nullptr);
+            gameImages.clear();
+            if (gameImageMemory != VK_NULL_HANDLE)
+                pLogicalDevice->vkd.FreeMemory(pLogicalDevice->device, gameImageMemory, nullptr);
+            gameImageMemory = VK_NULL_HANDLE;
             for (auto& slot : extraSlots)
             {
                 if (slot.fence != VK_NULL_HANDLE)

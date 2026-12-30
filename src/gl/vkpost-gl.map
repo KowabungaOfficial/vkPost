@@ -19,6 +19,8 @@
         wl_display_disconnect;
         dlsym;
         exit;
+        qsort;
+        vkPostAddsModes;
         vkPostGlZinkUsesVulkanLayer;
         glBindFramebuffer;
         glBindFramebufferEXT;

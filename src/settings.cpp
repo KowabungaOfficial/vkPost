@@ -11,6 +11,7 @@
 #include "config.hpp"
 #include "effect_params.hpp"
 #include "translations.hpp"
+#include "supersampling.hpp"
 
 namespace vkPost
 {
@@ -108,6 +109,8 @@ namespace vkPost
                 {generalSettingsGroup, "upscale", T::Choice, 0, 0, 6, 1, {"off", "fsr", "nis", "temporal", "sharp", "integer", "bilinear"}},
                 {generalSettingsGroup, "renderScale", T::Float, 0.75, 0.25, 1.0, 0.05, {}},
                 {generalSettingsGroup, "upscaleSharpness", T::Float, 0.8, 0.0, 1.0, 0.05, {}},
+                {generalSettingsGroup, "supersampling", T::Choice, 0, 0, 7, 1, {"off", "1.25", "1.5", "1.75", "2", "2.5", "3", "4"}},
+                {generalSettingsGroup, "supersamplingSharpness", T::Float, 0.7, 0.0, 1.0, 0.05, {}},
                 {generalSettingsGroup, "frameGeneration", T::Choice, 0, 0, 4, 1, {"off", "on", "3", "4", "adaptive"}},
                 {generalSettingsGroup, "bfi", T::Bool, 0, 0, 1, 1, {}},
                 {generalSettingsGroup, "crtBeam", T::Bool, 0, 0, 1, 1, {}},
@@ -352,7 +355,10 @@ namespace vkPost
             else if (key == "autoHdrPaperWhite")
                 setting.defaults = {double(screenPaperWhite(config))};
             setting.values       = setting.defaults;
-            if (config->hasOption(option.key) && !setting.parse(config->getOption<std::string>(option.key)))
+            std::string text = config->getOption<std::string>(option.key);
+            if (key == "supersampling") // also takes other numbers and a resolution
+                text = supersamplingChoice(text);
+            if (config->hasOption(option.key) && !setting.parse(text))
             {
                 setting.values = setting.defaults; // an invalid value: the effect uses its default too
             }
@@ -368,7 +374,8 @@ namespace vkPost
             Setting setting = settingOf(config, generalSettingsGroup, option);
             // nothing is rebuilt, but for these: the effects are built again (depthCapture: with or without the depth
             // buffer), the others need a new swapchain, which the game is asked for
-            static const std::vector<std::string> rebuilt = {"depthCapture", "upscale", "renderScale", "upscaleSharpness", "frameGeneration", "bfi", "crtBeam"};
+            static const std::vector<std::string> rebuilt = {"depthCapture", "upscale", "renderScale", "upscaleSharpness", "supersampling",
+                                                             "supersamplingSharpness", "frameGeneration", "bfi", "crtBeam"};
             setting.live = std::find(rebuilt.begin(), rebuilt.end(), option.key) == rebuilt.end();
             settings.push_back(std::move(setting));
         }

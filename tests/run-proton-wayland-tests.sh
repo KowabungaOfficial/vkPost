@@ -6,6 +6,8 @@
 # And crashes in vkPost (src/crash_guard.hpp): the game goes on, while another thread of it has Windows exceptions all the
 # time, which Wine makes from the same signals.
 # And the settings menu's keys and the mouse, which the game doesn't get while the menu is open (src/wayland_hold.hpp).
+# And supersampling, whose larger resolution is in the program's list of resolutions, here and with Wine's X11 driver (that
+# part needs Xvfb and ImageMagick's import).
 #
 #   PROTON_DIR=<unpacked GE-Proton release> tests/run-proton-wayland-tests.sh <build folder> [<32-bit build folder>]
 #
@@ -26,6 +28,7 @@ WORK="$(mktemp -d /tmp/vkpost-proton-wayland-tests-XXXXXX)"
 SWAY_PID=""
 KEYS_PID=""
 INPUT_PID=""
+XVFB_PID=""
 PASSED=0
 FAILED=0
 cleanup() {
@@ -33,6 +36,7 @@ cleanup() {
     [ -n "$KEYS_PID" ] && kill "$KEYS_PID" 2>/dev/null
     [ -n "$INPUT_PID" ] && kill "$INPUT_PID" 2>/dev/null
     [ -n "$SWAY_PID" ] && kill "$SWAY_PID" 2>/dev/null
+    [ -n "$XVFB_PID" ] && kill "$XVFB_PID" 2>/dev/null
     # wineserver may still be writing the prefix
     wait 2>/dev/null
     if [ "$FAILED" = 0 ]; then rm -rf "$WORK" 2>/dev/null; else echo "logs and screenshots are in $WORK (kept)"; fi
@@ -147,6 +151,38 @@ colors() {
     has_color "$WORK/$1.png" "$3" || problems+="no $3 on the screen; "
 }
 
+# supersampled <X11 or Wayland> <bits> <api>
+supersampled() {
+    local where="$1" bits="$2" api="$3"
+    name="supersampling-$where-$api-$bits"
+    problems=""
+    if SIZE=2560x1440 FULLSCREEN=1 start "$name" "$bits" "$api" 250 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info LD_PRELOAD="$GL_LIBRARIES" \
+        VKPOST_CONFIG="$GRAY;supersampling=2"; then
+        if [ "$where" = wayland ]; then
+            colors "$name" "$GRAY_TOP" "$GRAY_BOTTOM"
+        else
+            import -window root "$WORK/$name.png"
+        fi
+        fills_screen "$WORK/$name.png" || problems+="the picture doesn't fill the screen; "
+    else
+        problems+="no frames drawn; "
+    fi
+    finished "$name"
+    grep -qa '^display mode: changed' "$WORK/$name.log" || problems+="the game couldn't choose 2560x1440; "
+    grep -qa "supersampling: 2560x1440 is in the game's list of resolutions" "$WORK/$name.log" || problems+="vkPost didn't add the resolution; "
+    finish
+}
+# whether a picture is the program's in gray, up to all four corners but for the edge between its halves
+fills_screen() {
+    python3 -I -c 'import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+near = lambda p, want: all(abs(a - b) <= 3 for a, b in zip(image.getpixel(p), want))
+w, h = image.size
+sys.exit(not (all(near((x, y), (84, 84, 84)) for x in (3, w - 4) for y in (3, h // 2 - 8)) and all(near((x, y), (62, 62, 62)) for x in (3, w - 4) for y in (h // 2 + 8, h - 4))))' "$1"
+}
+GL_LIBRARIES="$BUILD_DIR/src/libvkpost-gl.so${BUILD32_DIR:+ $BUILD32_DIR/src/libvkpost-gl.so}"
+
 for bits in 64 32; do
     if [ "$bits" = 64 ]; then
         layer="$BUILD_DIR/src/libvkpost.so" cc=x86_64-w64-mingw32-gcc arch=x86_64-windows
@@ -196,14 +232,7 @@ for bits in 64 32; do
         if SIZE=960x540 FULLSCREEN=1 start "$name" "$bits" "$api" 250 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info \
             VKPOST_CONFIG="$GRAY;upscale=fsr;renderResolution=960x540"; then
             colors "$name" "$GRAY_TOP" "$GRAY_BOTTOM"
-            # all of the screen but the edge between the halves
-            python3 -I -c 'import sys
-from PIL import Image
-image = Image.open(sys.argv[1]).convert("RGB")
-near = lambda p, want: all(abs(a - b) <= 3 for a, b in zip(image.getpixel(p), want))
-w, h = image.size
-sys.exit(not (all(near((x, y), (84, 84, 84)) for x in (3, w - 4) for y in (3, h // 2 - 8)) and all(near((x, y), (62, 62, 62)) for x in (3, w - 4) for y in (h // 2 + 8, h - 4))))' "$WORK/$name.png" ||
-                problems+="the picture doesn't fill the screen; "
+            fills_screen "$WORK/$name.png" || problems+="the picture doesn't fill the screen; "
         else
             problems+="no frames drawn; "
         fi
@@ -211,6 +240,10 @@ sys.exit(not (all(near((x, y), (84, 84, 84)) for x in (3, w - 4) for y in (3, h 
         grep -qa 'upscale: the game renders at 960x540, upscaled to 1280x720' "$WORK/$name.log" || problems+="not upscaled ($(grep -am1 'upscale:' "$WORK/$name.log")); "
         finish
     done
+
+    # supersampling: with the library of the vkpost command, Windows' list of resolutions has one that's larger than the
+    # screen, and a game in fullscreen at that resolution is on the screen as a whole
+    for api in d3d9 d3d11 d3d12; do supersampled "wayland" "$bits" "$api"; done
 
     name="clipboard-$bits"
     problems=""
@@ -309,6 +342,33 @@ sys.exit(not (all(near((x, y), (84, 84, 84)) for x in (3, w - 4) for y in (3, h 
     CRASHES=""
     export WINDOWS_FAULTS=0 WINEDEBUG=-all,warn+seh
 done
+
+# the same with Wine's X11 driver, as Proton runs games by default
+if command -v Xvfb >/dev/null && command -v import >/dev/null; then
+    "$PROTON/bin/wineserver" -k 2>/dev/null
+    for display in $(seq 90 120); do
+        [ -e "/tmp/.X11-unix/X$display" ] && continue
+        Xvfb ":$display" -screen 0 1280x720x24 >/dev/null 2>&1 &
+        XVFB_PID=$!
+        export DISPLAY=":$display"
+        break
+    done
+    sleep 2
+    export WINE_GRAPHICS_DRIVER=x11 WINEDLLOVERRIDES="d3d8,d3d9,d3d10core,d3d11,dxgi,d3d12,d3d12core=n;mscoree,mshtml="
+    unset WAYLAND_DISPLAY WINE_USE_EGL WINE_DISABLE_FULLSCREEN_HACK
+    for bits in 64 ${BUILD32_DIR:+32}; do
+        for api in d3d9 d3d11 d3d12; do supersampled "x11" "$bits" "$api"; done
+        # the list as it is, without the option
+        name="supersampling-off-x11-$bits"
+        problems=""
+        SIZE=2560x1440 FULLSCREEN=1 start "$name" "$bits" d3d11 60 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info LD_PRELOAD="$GL_LIBRARIES" VKPOST_CONFIG="$GRAY" || true
+        wait "$APP_PID"
+        grep -qa '^display mode: not changed' "$WORK/$name.log" || problems+="the game could choose 2560x1440 on a 1280x720 screen; "
+        finish
+    done
+else
+    echo "SKIP  supersampling on X11 (Xvfb or ImageMagick missing)"
+fi
 
 echo "$PASSED passed, $FAILED failed"
 [ "$FAILED" = 0 ]

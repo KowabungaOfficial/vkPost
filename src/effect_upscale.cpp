@@ -16,6 +16,7 @@
 #include "logger.hpp"
 #include "shader_sources.hpp"
 #include "spec_info.hpp"
+#include "supersampling.hpp"
 #include "util.hpp"
 
 namespace vkPost
@@ -45,7 +46,12 @@ namespace vkPost
 
     VkExtent2D upscaleRenderSize(Config* config, UpscaleMode mode, VkExtent2D window)
     {
-        VkExtent2D        size       = window;
+        VkExtent2D size = window;
+        if (mode == UpscaleMode::Supersample)
+        {
+            parseSupersampling(config->getOption<std::string>("supersampling", "off")).scale(size.width, size.height);
+            return size;
+        }
         const std::string resolution = config->getOption<std::string>("renderResolution", "");
         unsigned          width = 0, height = 0;
         char              rest = 0;
@@ -283,5 +289,68 @@ namespace vkPost
         for (auto& pass : passes)
             if (pass->needsSetup())
                 pass->recordSetup(imageIndex, commandBuffer);
+    }
+
+    SupersampleEffect::SupersampleEffect(LogicalDevice*                  pLogicalDevice,
+                                         VkFormat                        format,
+                                         VkExtent2D                      gameExtent,
+                                         VkExtent2D                      windowExtent,
+                                         std::vector<VkImage>            gameImages,
+                                         std::vector<VkImage>            outputImages,
+                                         const VkSwapchainCreateInfoKHR& swapchainCreateInfo,
+                                         Config*                         pConfig,
+                                         int                             encoding) : pLogicalDevice(pLogicalDevice)
+    {
+        constexpr VkFormat       lightFormat = VK_FORMAT_R16G16B16A16_SFLOAT; // (every graphics card can draw into it)
+        const VkExtent2D         across      = {windowExtent.width, gameExtent.height};
+        VkSwapchainCreateInfoKHR info        = swapchainCreateInfo;
+        info.imageFormat                     = lightFormat;
+        info.imageExtent                     = across;
+        info.imageUsage                      = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        acrossImages                         = createFakeSwapchainImages(pLogicalDevice, info, uint32_t(gameImages.size()), acrossMemory);
+
+        const float sharpness = std::clamp(pConfig->getOption<float>("supersamplingSharpness", 0.7f), 0.0f, 1.0f);
+        auto        constants = [&](bool down) {
+            SpecConstants result;
+            result.addBool(down);
+            result.addFloat(float(down ? gameExtent.height : gameExtent.width));
+            result.addFloat(float(down ? windowExtent.height : windowExtent.width));
+            result.addFloat(sharpness);
+            result.addInt(encoding);
+            return result;
+        };
+        try
+        {
+            passes.push_back(std::make_shared<FragmentEffect>(
+                pLogicalDevice, lightFormat, across, gameImages, acrossImages, pConfig, supersample_frag, constants(false), format));
+            passes.push_back(std::make_shared<FragmentEffect>(
+                pLogicalDevice, format, windowExtent, acrossImages, outputImages, pConfig, supersample_frag, constants(true), lightFormat));
+        }
+        catch (...)
+        {
+            destroy();
+            throw;
+        }
+    }
+
+    SupersampleEffect::~SupersampleEffect()
+    {
+        destroy();
+    }
+
+    void SupersampleEffect::destroy()
+    {
+        passes.clear();
+        for (VkImage image : acrossImages)
+            pLogicalDevice->vkd.DestroyImage(pLogicalDevice->device, image, nullptr);
+        acrossImages.clear();
+        if (acrossMemory != VK_NULL_HANDLE)
+            pLogicalDevice->vkd.FreeMemory(pLogicalDevice->device, acrossMemory, nullptr);
+    }
+
+    void SupersampleEffect::applyEffect(uint32_t imageIndex, VkCommandBuffer commandBuffer)
+    {
+        for (auto& pass : passes)
+            pass->applyEffect(imageIndex, commandBuffer);
     }
 } // namespace vkPost

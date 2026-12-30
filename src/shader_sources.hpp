@@ -37,6 +37,10 @@ namespace vkPost
 #include "upscale.frag.h"
     };
 
+    const std::vector<uint32_t> supersample_frag = {
+#include "supersample.frag.h"
+    };
+
     const std::vector<uint32_t> hdrtonemap_frag = {
 #include "hdrtonemap.frag.h"
     };

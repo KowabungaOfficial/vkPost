@@ -1,0 +1,39 @@
+#ifndef SUPERSAMPLING_HPP_INCLUDED
+#define SUPERSAMPLING_HPP_INCLUDED
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+namespace vkPost
+{
+    class Config;
+
+    // supersampling = off | 1 to 4 (times the window's width and height) | WIDTHxHEIGHT: the game renders at more pixels than
+    // the window has, and the picture is scaled down to it
+    struct Supersampling
+    {
+        double   factor = 1.0;
+        uint32_t width = 0, height = 0; // instead of the factor
+
+        bool on() const
+        {
+            return factor > 1.0 || width;
+        }
+        // The size for a window (or a screen) of this size: at least its own, at most what graphics cards can do (16384)
+        void scale(uint32_t& w, uint32_t& h) const;
+    };
+    // off if the text isn't one of these (error: what was wrong)
+    Supersampling parseSupersampling(const std::string& text, std::string* error = nullptr);
+    // the entry of the settings menu's list for it (off, 1.25, ... 4), the nearest one
+    std::string supersamplingChoice(const std::string& text);
+
+    // Windows games choose the resolution they render at from the list of the screen's modes. In Proton (10 and later) any
+    // mode of that list works: the mode isn't changed, Proton scales the game's picture to the real screen. But the list
+    // ends at the screen's size. This changes one odd size of it (12:5, 3:2, ..., not the screen's) into the larger one.
+    // modes: count of Windows' DEVMODEW of size bytes. False, and nothing is changed, if it isn't such a list, or there's
+    // nothing to change; width and height are the new size.
+    bool addSupersampledMode(void* modes, size_t count, size_t size, const Supersampling& supersampling, uint32_t& width, uint32_t& height);
+} // namespace vkPost
+
+#endif // SUPERSAMPLING_HPP_INCLUDED

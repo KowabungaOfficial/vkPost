@@ -136,7 +136,7 @@ namespace vkPost
                && modified.tv_sec == other.modified.tv_sec && modified.tv_nsec == other.modified.tv_nsec;
     }
 
-    Config::Config()
+    Config::Config(bool quiet) : quiet(quiet)
     {
         appName = currentAppName();
         load();
@@ -247,7 +247,9 @@ namespace vkPost
             if (!configFile.good())
                 continue;
 
-            if (cFile.find("vkBasalt") != std::string::npos)
+            if (quiet)
+                Logger::debug(std::string(kind) + ": " + cFile);
+            else if (cFile.find("vkBasalt") != std::string::npos)
                 Logger::info(std::string(kind) + ": " + cFile + " (vkBasalt config)");
             else
                 Logger::info(std::string(kind) + ": " + cFile);
@@ -277,7 +279,7 @@ namespace vkPost
         }
         envKeys.clear();
 
-        if (!readFirstExisting(getConfigSearchPaths(), configFilePath, configFileSignature, "config file"))
+        if (!readFirstExisting(getConfigSearchPaths(), configFilePath, configFileSignature, "config file") && !quiet)
         {
             Logger::warn("no config file found, using defaults; see https://github.com/KowabungaOfficial/vkPost#configure");
         }
@@ -297,7 +299,8 @@ namespace vkPost
         }
         if (!customConfigString.empty())
         {
-            Logger::info("config string: " + customConfigString);
+            if (!quiet)
+                Logger::info("config string: " + customConfigString);
             currentSection.clear();
             readConfigFromEnv(customConfigString);
             currentSection.clear();

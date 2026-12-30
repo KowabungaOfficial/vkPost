@@ -433,6 +433,32 @@ EOF
     STRESS_EXPECTED_ERRORS='upscale: unknown upscaler|some effects could not be loaded|config reloaded: ' \
         VKPOST_STRESS_CHAINS=$'cas\nupscale = fsr\nrenderScale = 0.5|smaa\nupscale = off|none\nupscale = integer\nrenderScale = 0.5|cas\nupscale = sharp\nrenderScale = 0.6|cas\nupscale = nonsense' \
         run_upscale "upscale-reload" "" "" reload
+
+    # supersampling: the program takes a larger size than the window's, vkPost scales its picture down before the effects
+    run_upscale "supersampling" "effects=cas;supersampling=2;screenshotAtFrame=50" 640x480 frames 60
+    run_upscale "supersampling-none" "effects=none;supersampling=1.5;screenshotAtFrame=50" 640x480 frames 60
+    run_upscale "supersampling-resolution" "effects=smaa:cas;supersampling=1920x1200;supersamplingSharpness=1;screenshotAtFrame=50" 640x480 frames 60
+    run_upscale "supersampling-overlay" "effects=color;supersampling=1.25;screenshotAtFrame=50;screenshotOriginal=on;splitViewOnLaunch=on;osdOnLaunch=on" 640x480 frames 60
+    run_upscale "supersampling-not-upscale" "effects=cas;supersampling=2;upscale=fsr;renderScale=0.5;screenshotAtFrame=50" 640x480 frames 60
+    run_upscale "supersampling-multi" "effects=cas;supersampling=2" "" multi
+    run_upscale "supersampling-resize" "effects=smaa:cas;supersampling=1.5" "" resize
+    run_upscale "supersampling-threads" "effects=cas;supersampling=1.75" "" threads
+    run_upscale "supersampling-formats" "effects=color;supersampling=2" "" formats
+    run_upscale "supersampling-hud-framegen" "effects=cas:hud;frameGeneration=on;supersampling=1.5" "" frames 40
+    run_upscale "supersampling-crt" "effects=cas;crtBeam=on;crtBeamFrames=3;supersampling=1.5" "" frames 40
+    if selected "supersampling"; then
+        if grep -q 'supersampling: the game renders at 1280x960, scaled down to 640x480' "$WORK/supersampling.log"; then
+            echo "PASS  supersampling-size"
+            PASSED=$((PASSED + 1))
+        else
+            echo "FAIL  supersampling-size: $(grep -m1 supersampling: "$WORK/supersampling.log")"
+            FAILED=$((FAILED + 1))
+            FAILED_NAMES+=("supersampling-size")
+        fi
+    fi
+    STRESS_EXPECTED_ERRORS="supersampling: .*isn't 1 to 4|some effects could not be loaded|config reloaded: " \
+        VKPOST_STRESS_CHAINS=$'cas\nsupersampling = 2|smaa\nsupersampling = off|cas\nsupersampling = 1.5\nupscale = nis|none\nupscale = fsr\nrenderScale = 0.5|cas\nsupersampling = 2\nsupersamplingSharpness = 0|cas\nsupersampling = 2\nsupersamplingSharpness = 1|cas\nsupersampling = nonsense' \
+        run_upscale "supersampling-reload" "" "" reload
 else
     echo "SKIP  upscaling (the test layer or python3-pil missing)"
 fi
@@ -474,6 +500,9 @@ VKPOST_LOG_LEVEL=info run "upscale-own-window" "effects=cas;upscale=fsr;renderSc
 VKPOST_LOG_LEVEL=info run "upscale-own-window-resize" "effects=smaa;upscale=nis;renderScale=0.67" resize
 run "upscale-own-window-multi" "effects=color;upscale=bilinear" multi
 run "upscale-own-window-threads" "effects=cas;upscale=temporal;renderScale=0.5" threads
+run "supersampling-own-window" "effects=cas;supersampling=2" frames 60
+run "supersampling-own-window-resize" "effects=smaa;supersampling=1.5" resize
+run "supersampling-own-window-multi" "effects=color;supersampling=1.25" multi
 # (the validation layer is right that the size isn't the one the surface has)
 VK_INSTANCE_LAYERS="" VKPOST_STRESS_OWN_SIZE=1 VKPOST_LOG_LEVEL=info \
     STRESS_EXPECTED_ERRORS="the game renders at the size of its window whatever it is told" \

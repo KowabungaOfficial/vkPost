@@ -32,6 +32,7 @@
 #include "run_record.hpp"
 #include "runtime_control.hpp"
 #include "screenshot.hpp"
+#include "supersampling.hpp"
 #if VKPOST_WAYLAND
 #include "keyboard_input_wayland.hpp"
 #endif
@@ -154,6 +155,13 @@ void main()
                 setUpCrashGuard(config.get());
                 bypassed = isBypassed(config.get());
                 Logger::info("OpenGL application: " + config->getAppName());
+                std::string         error;
+                const Supersampling supersampling = parseSupersampling(config->getOption<std::string>("supersampling", "off"), &error);
+                if (supersampling.on() && !inWine())
+                    Logger::warn("supersampling: not for OpenGL games made for Linux. gamescope can do it, e.g. gamescope -w 3840 -h 2160 "
+                                 "-W 1920 -H 1080 -f -- vkpost %command%");
+                else if (!error.empty() && !inWine()) // (in Wine it was said when the game read its list of resolutions)
+                    Logger::err(error);
                 if (bypassed)
                 {
                     Logger::info("vkPost is bypassed for " + config->getAppName() + " (bypass/bypassApps in the config)");
@@ -360,8 +368,9 @@ void main()
                     }
                 }
             }
-            // upscaling and the frames presented in between are for Vulkan games only
-            static const std::vector<std::string> vulkanOnly = {"upscale", "renderScale", "upscaleSharpness", "frameGeneration", "bfi", "crtBeam", "hdrCalibration"};
+            // upscaling, supersampling and the frames presented in between are for Vulkan games only
+            static const std::vector<std::string> vulkanOnly = {"upscale", "renderScale", "upscaleSharpness", "supersampling", "supersamplingSharpness",
+                                                                "frameGeneration", "bfi", "crtBeam", "hdrCalibration"};
             for (auto& setting : generalSettings(config.get()))
             {
                 if (std::find(vulkanOnly.begin(), vulkanOnly.end(), setting.key) == vulkanOnly.end())

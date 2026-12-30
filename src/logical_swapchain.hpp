@@ -25,11 +25,19 @@ namespace vkPost
         LogicalDevice*           pLogicalDevice;
         VkSwapchainCreateInfoKHR swapchainCreateInfo; // pNext is cleared, pQueueFamilyIndices points into queueFamilyIndices
         std::vector<uint32_t>    queueFamilyIndices;
-        VkExtent2D               imageExtent;  // the game's images, and the effects'
+        VkExtent2D               gameExtent;   // the game's images: other than imageExtent with supersampling
+        VkExtent2D               imageExtent;  // the effects' (and the game's images')
         VkExtent2D               outputExtent; // the swapchain's (the window's): larger than imageExtent with upscaling
         // upscaling: the game renders at imageExtent, the last pass upscales into the swapchain (see effect_upscale.hpp)
         bool        upscaled = false;
-        std::string upscaleError; // why upscaling wasn't possible for this swapchain
+        std::string upscaleError; // why upscaling or supersampling wasn't possible for this swapchain
+        // Supersampling: the game renders at gameExtent into gameImages, larger than the window, and the first pass scales
+        // them down into fakeImages, from where everything is as without it. swapchainCreateInfo has the window's size
+        bool                    supersampled = false;
+        std::vector<VkImage>    gameImages;
+        VkDeviceMemory          gameImageMemory = VK_NULL_HANDLE;
+        std::shared_ptr<Effect> downscale;        // with the effects (built again with them, for its settings)
+        std::shared_ptr<Effect> defaultDownscale; // without them
         // Frames vkPost presents between the game's (presentation.hpp): black frame insertion, the CRT beam simulator
         // and frame generation, fixed for a swapchain (they change its image count and present mode)
         PresentationMode presentation;
@@ -87,7 +95,8 @@ namespace vkPost
         bool                     mutableFormat = false; // the swapchain images themselves can be rendered to by the last effect
         uint32_t                 imageCount    = 0;
         std::vector<VkImage>     images;     // the real swapchain images
-        std::vector<VkImage>     fakeImages; // the images the application renders to, one per swapchain image
+        // the images the application renders to, one per swapchain image (with supersampling the ones they are scaled into)
+        std::vector<VkImage>     fakeImages;
         VkDeviceMemory           fakeImageMemory = VK_NULL_HANDLE;
 
         // images between effects, recreated whenever the effect chain changes

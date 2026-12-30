@@ -25,7 +25,7 @@ namespace vkPost
     class Config
     {
     public:
-        Config();
+        explicit Config(bool quiet = false); // quiet: nothing in the log about the files (it's read once more, for one option)
         Config(const Config& other);
 
         template<typename T>
@@ -163,6 +163,7 @@ namespace vkPost
 
     private:
         std::vector<std::string>                       envKeys; // the options VKPOST_CONFIG sets
+        bool                                           quiet = false;
 
         void load();
 
