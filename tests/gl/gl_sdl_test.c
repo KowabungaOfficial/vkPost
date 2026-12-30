@@ -130,7 +130,19 @@ static int run(int argc, char** argv)
         clearColor(1.0f, 1.0f, 1.0f, 1.0f);
         clear(GL_COLOR_BUFFER_BIT);
         if (frame == 0 && exitAfter)
+        {
+            // Games have compiled shaders long before. The driver registers what it does at exit() at the beginning of the first
+            // time, and vkPost can only be told before that once the first time is over
+            unsigned (*createShader)(unsigned) = (unsigned (*)(unsigned)) SDL_GL_GetProcAddress("glCreateShader");
+            void (*shaderSource)(unsigned, int, const char* const*, const int*) =
+                (void (*)(unsigned, int, const char* const*, const int*)) SDL_GL_GetProcAddress("glShaderSource");
+            void (*compileShader)(unsigned) = (void (*)(unsigned)) SDL_GL_GetProcAddress("glCompileShader");
+            const char*    source = "#version 150\nvoid main() { gl_Position = vec4(sin(float(gl_VertexID))); }\n";
+            const unsigned shader = createShader(0x8B31 /* GL_VERTEX_SHADER */);
+            shaderSource(shader, 1, &source, NULL);
+            compileShader(shader);
             SDL_DetachThread(SDL_CreateThread(exitThread, "exit", (void*) (size_t) exitAfter));
+        }
         SDL_GL_SwapWindow(window);
         if (frame == 9)
         {

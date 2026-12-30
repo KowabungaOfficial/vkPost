@@ -420,6 +420,7 @@ void main()
                 try
                 {
                     state.effects.push_back({name, createEffect(state.device, config.get(), name, width, height, format)});
+                    watchForEnd(true);
                     Logger::debug("created effect " + name);
                 }
                 catch (const std::exception& e)

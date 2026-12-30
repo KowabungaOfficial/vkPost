@@ -867,7 +867,7 @@ for order in "overlay vkpost" "vkpost overlay"; do
                 name="overlay-${order%% *}-first-$api-$load-$calls"
                 log="$WORK/$name.log"
                 if [ "$order" = "overlay vkpost" ]; then
-                    OVERLAY_CALLS="$calls" LD_PRELOAD="$OVERLAY" VKPOST_GL_LIBRARY="$PRELOAD" VKPOST_CONFIG="$GRAY" timeout 120 \
+                    OVERLAY_CALLS="$calls" LD_PRELOAD="${SANITIZER_PRELOAD:+$SANITIZER_PRELOAD:}$OVERLAY" VKPOST_GL_LIBRARY="$PRELOAD" VKPOST_CONFIG="$GRAY" timeout 120 \
                         sh "$LAUNCHER" "$APP" --api "$api" --load "$load" --frames 6 >"$log" 2>&1
                 else
                     # shellcheck disable=SC2016 # the launcher's LD_PRELOAD
@@ -992,7 +992,7 @@ if [ -f "$SDL_APP" ]; then
     # finishes first (src/program_end.cpp). One in 15 may be the driver's own, which some are without vkPost, too
     bad=0
     for n in $(seq 15); do
-        MESA_SHADER_CACHE_DISABLE=1 VKPOST_CONFIG="effects=cas:smaa:taa:bloom:deband:crt" LD_PRELOAD="$PRELOAD" SDL_VIDEODRIVER=x11 timeout 60 "$SDL_APP" --frames 100000 --wait-ms 1 \
+        MESA_SHADER_CACHE_DISABLE=1 VKPOST_CONFIG="effects=cas:smaa:taa:deband:grain" LD_PRELOAD="$PRELOAD" SDL_VIDEODRIVER=x11 timeout 60 "$SDL_APP" --frames 100000 --wait-ms 1 \
             --exit $((n * 20)) >"$WORK/sdl-exit-$n.log" 2>&1 || bad=$((bad + 1))
     done
     if [ "$bad" -le 1 ]; then pass sdl-exit; else fail sdl-exit "$bad of 15 crashed (sdl-exit-*.log)"; fi

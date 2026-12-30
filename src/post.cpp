@@ -759,6 +759,7 @@ namespace vkPost
         try
         {
             std::shared_ptr<Effect> effect = createEffect(name, pLogicalSwapchain, inputImages, outputImages);
+            watchForEnd(true);
             Logger::debug("created effect " + name);
             return effect;
         }

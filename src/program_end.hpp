@@ -14,8 +14,8 @@ namespace vkPost
     void finishAtEnd(std::chrono::milliseconds longest);
 
     // exit() calls finishAtEnd() before the graphics driver takes itself apart: the driver would crash in vkPost's calls then
-    // (a frame of the effects, shaders that are being compiled). Called with every frame, and with a reason for it (the
-    // driver has just been loaded, or did something for the first time)
+    // (a frame of the effects, shaders that are being compiled). Called with every frame, and with a reason for it: the
+    // driver has just been loaded, or did something that it may have done for the first time
     void watchForEnd(bool reason = false);
 
     // vkPost's library isn't unloaded before the program ends

@@ -63,19 +63,12 @@ namespace vkPost
     void watchForEnd(bool reason)
     {
         // What was registered last is called first. The driver registers some of its own only when it needs something for the
-        // first time (the compiler in it), so this is done again now and then: with the 1st, 2nd, 4th, 8th, ... frame
+        // first time (the compiler in it), so this is done again: with the 1st, 2nd, 4th, 8th, ... frame, and each of the
+        // first times that vkPost had it do something
         static std::atomic<uint64_t> frames{0}, reasons{0};
-        if (reason)
-        {
-            if (reasons.fetch_add(1, std::memory_order_relaxed) >= 64)
-                return;
-        }
-        else
-        {
-            const uint64_t frame = frames.fetch_add(1, std::memory_order_relaxed) + 1;
-            if (frame & (frame - 1))
-                return;
-        }
+        const uint64_t               count = (reason ? reasons : frames).fetch_add(1, std::memory_order_relaxed) + 1;
+        if ((count & (count - 1)) && !(reason && count <= 100))
+            return;
         stayLoaded();
         watched = getpid();
         // the C library's, not the one above; without a library, so that nothing but exit() calls it
