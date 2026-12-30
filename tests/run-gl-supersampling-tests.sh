@@ -41,7 +41,7 @@ trap cleanup EXIT
 # a screen of its own: its size is what the tests are about
 for n in $(seq 100 120); do
     [ -e "/tmp/.X11-unix/X$n" ] && continue
-    Xvfb ":$n" -screen 0 1280x720x24 >"$WORK/xvfb.log" 2>&1 &
+    Xvfb ":$n" -noreset -screen 0 1280x720x24 >"$WORK/xvfb.log" 2>&1 &
     PIDS+=($!)
     export DISPLAY=":$n"
     break
@@ -69,6 +69,9 @@ finish_test() { if [ -z "$2" ]; then pass "$1"; else fail "$1" "$2"; fi; }
 
 pixel() { convert "$1" -crop "1x1+$2+$3" +repage -depth 8 -format '%[fx:round(255*u.r)],%[fx:round(255*u.g)],%[fx:round(255*u.b)]' info: 2>/dev/null; }
 near() { awk -v a="$1" -v b="$2" -v by="${3:-4}" 'BEGIN { if (split(a, x, ",") != 3 || split(b, y, ",") != 3) exit 1; for (i = 1; i <= 3; i++) { d = x[i] - y[i]; if (d < -by || d > by) exit 1 } exit 0 }'; }
+
+# shot <window> <file>: "import" waits for a click on a window if it's told none, so not without one, and not for ever
+shot() { [ -n "$1" ] && timeout 30 import -window "$1" "$2" 2>/dev/null; }
 
 # start <name> <VKPOST_CONFIG> [options of the game]: until it has drawn its frames and waits; sets GAME_PID and LOG
 start() {
@@ -112,7 +115,7 @@ expect() { [ "$(said "$1")" = "$2" ] || echo "$1 is $(said "$1"), not $2; "; }
 # the picture in fullscreen: <columns' color> [how far off it may be]
 picture() {
     local file="$WORK/$(basename "$LOG" .log).png" problems=""
-    import -window root "$file" 2>/dev/null
+    shot root "$file"
     near "$(pixel "$file" 200 300)" "$1" "${2:-4}" && near "$(pixel "$file" 201 300)" "$1" "${2:-4}" || problems+="columns $(pixel "$file" 200 300) $(pixel "$file" 201 300), not $1; "
     near "$(pixel "$file" 1240 40)" 255,0,0 || problems+="upper right $(pixel "$file" 1240 40); "
     near "$(pixel "$file" 1240 700)" 0,255,0 || problems+="lower right $(pixel "$file" 1240 700); "
@@ -127,7 +130,7 @@ full() {
     start "$name" "$config" "$@"
     problems+="$(expect desktop "$size")$(expect modes "$size")$(expect window "$size")$(expect drawable "$size")$(expect viewport "0,0 $size")$(expect 'first viewport' "0,0 $size")"
     if [ "${BARE:-0}" = 1 ]; then
-        import -window root "$WORK/$name.png" 2>/dev/null
+        shot root "$WORK/$name.png"
         near "$(pixel "$WORK/$name.png" 200 300)" 255,255,255 && near "$(pixel "$WORK/$name.png" 201 300)" 0,0,0 || problems+="columns $(pixel "$WORK/$name.png" 200 300) $(pixel "$WORK/$name.png" 201 300); "
     else
         problems+="$(picture "$columns" "${OFF:-4}")"
@@ -184,7 +187,7 @@ id="$(xdotool search --name 'larger screen test' | tail -n1)"
 xdotool windowsize "$id" 700 500
 sleep 1
 grep -q '^size: 1400x1000' "$LOG" || problems+="the new size didn't reach the game; "
-import -window "$id" "$WORK/window.png" 2>/dev/null
+shot "$id" "$WORK/window.png"
 near "$(pixel "$WORK/window.png" 100 100)" "$GREY" && near "$(pixel "$WORK/window.png" 690 10)" 255,0,0 && near "$(pixel "$WORK/window.png" 690 490)" 0,255,0 || problems+="the picture after it; "
 NO_CLICK=1 stop
 problems+="$STOPPED"
@@ -197,11 +200,17 @@ if [ "$MANAGER" = 1 ]; then
     grep -q '^size: 2560x1440' "$log" || problems+="no fullscreen; "
     finish_test fullscreen-and-back "$problems"
 fi
-start message-box "effects=;supersampling=2" --message-box &
-sleep 3
-id="$(xdotool search --name 'A message' 2>/dev/null | tail -n1)"
+# (in the C locale: SDL finds no fonts for UTF-8 ones on a screen without any, with and without vkPost)
+LC_ALL=C start message-box "effects=;supersampling=2" --message-box &
+id=""
+for _ in $(seq 100); do
+    id="$(xdotool search --name 'A message' 2>/dev/null | tail -n1)"
+    [ -n "$id" ] && break
+    sleep 0.1
+done
+sleep 1
 size="$(xdotool getwindowgeometry "$id" 2>/dev/null | sed -n 's/ *Geometry: //p')"
-import -window "$id" "$WORK/message-box.png" 2>/dev/null
+shot "$id" "$WORK/message-box.png"
 problems=""
 # as large as without vkPost, and not cut off: the button is in the middle of the lower half
 [ "${size%x*}" -gt 200 ] 2>/dev/null || problems+="its window is $size; "
@@ -212,7 +221,7 @@ pkill -f "$GAME --hold --message-box" 2>/dev/null
 finish_test message-box "$problems"
 SDL_FRAMEBUFFER_ACCELERATION=0 start software "effects=;supersampling=2" --software --window 800x600 --frames 40
 id="$(xdotool search --name 'larger screen test' | tail -n1)"
-import -window "$id" "$WORK/software.png" 2>/dev/null
+shot "$id" "$WORK/software.png"
 problems="$(expect window 800x600)"
 near "$(pixel "$WORK/software.png" 790 590)" 0,255,0 || problems+="its lower right corner is $(pixel "$WORK/software.png" 790 590); "
 finish_test without-opengl "$problems"

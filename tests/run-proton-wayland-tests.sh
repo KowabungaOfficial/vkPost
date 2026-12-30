@@ -348,7 +348,7 @@ if command -v Xvfb >/dev/null && command -v import >/dev/null; then
     "$PROTON/bin/wineserver" -k 2>/dev/null
     for display in $(seq 90 120); do
         [ -e "/tmp/.X11-unix/X$display" ] && continue
-        Xvfb ":$display" -screen 0 1280x720x24 >/dev/null 2>&1 &
+        Xvfb ":$display" -noreset -screen 0 1280x720x24 >/dev/null 2>&1 &
         XVFB_PID=$!
         export DISPLAY=":$display"
         break

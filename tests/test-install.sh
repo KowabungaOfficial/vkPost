@@ -121,7 +121,7 @@ echo "== the launcher loads the OpenGL library"
 if [ -z "${DISPLAY:-}" ] && command -v Xvfb >/dev/null; then
     for n in $(seq 80 89); do
         if [ ! -e "/tmp/.X11-unix/X$n" ]; then
-            Xvfb ":$n" -screen 0 640x480x24 >/dev/null 2>&1 &
+            Xvfb ":$n" -noreset -screen 0 640x480x24 >/dev/null 2>&1 &
             XVFB_PID=$!
             export DISPLAY=":$n"
             sleep 2

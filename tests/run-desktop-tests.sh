@@ -159,7 +159,7 @@ echo "== X11 with picom (the screen itself)"
 if command -v picom >/dev/null && command -v Xvfb >/dev/null && command -v vkcube >/dev/null && command -v xwd >/dev/null; then
     for n in $(seq 80 89); do
         if [ ! -e "/tmp/.X11-unix/X$n" ]; then
-            Xvfb ":$n" -screen 0 400x300x24 >/dev/null 2>&1 &
+            Xvfb ":$n" -noreset -screen 0 400x300x24 >/dev/null 2>&1 &
             XVFB_PID=$!
             export DISPLAY=":$n"
             sleep 2
