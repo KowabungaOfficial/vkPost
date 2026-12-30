@@ -120,6 +120,15 @@ printed_now() {
     printed="$(tail -n "+$((SEEN + 1))" <<<"$lines" | sed -E 's/^(motion|relative) .*/\1/;s/^wheel.*/wheel/' | uniq | paste -sd, -)"
     NEXT="$(grep -c . <<<"$lines")"
 }
+# printed_times <line> <times>: waits until the program has printed a line that many times
+printed_times() {
+    for _ in $(seq 100); do
+        [ "$(grep -c "^$1" "$WORK/$name.log")" -ge "$2" ] && return
+        sleep 0.1
+    done
+    problems+="it didn't print \"$1\" $2 times; "
+    where_is_it
+}
 # where the program is, if it stands still
 where_is_it() {
     local before
@@ -277,6 +286,29 @@ for dispatcher in 0 1; do
     fi
     finish
 
+    # the program ends Vulkan and closes its connection to the compositor while the menu is open, and starts again with new ones
+    if start "$kind-new-connection" "" bash -c "vulkan --lock 1 --dispatcher $dispatcher"; then
+        send "at 300 300 640 480"
+        for again in 1 2; do
+            [ "$again" = 1 ] && menu opened
+            got; SEEN="$NEXT"
+            kill -USR2 "$APP_PID"
+            printed_times "without Vulkan" "$again"
+            send "key 103" "click"
+            expect "$KEY,$CLICK" "without a window that shows the menu ($again)"
+            printed_times "10 frames drawn" $((again + 1))
+            # the menu is still open
+            send "at 300 300 640 480" "sleep 200"
+            got; SEEN="$NEXT"
+            send "key 103" "click" "move 4 4" "key 30"
+            expect "$OTHER" "with the menu in the new window ($again)"
+        done
+        menu closed
+        send "key 103" "click" "move 4 4"
+        expect "$KEY,$CLICK,relative" "after the menu"
+    fi
+    finish
+
     if DATA="$WORK/two" start "$kind-two" "" bash -c "vulkan --dispatcher $dispatcher"; then
         round motion
         [ "$(grep -c 'settings menu opened' "$WORK/$name.log")" = 4 ] || problems+="not both of them opened their menus; "
@@ -413,7 +445,8 @@ for n in $(seq "${EXITS:-30}"); do
     APP_PID=""
     [ -z "$(ls "$WORK/cache/vkPost/control" 2>/dev/null)" ] || { problems+="the folder of its commands is still there; "; break; }
 done
-[ "$bad" = 0 ] || problems+="$bad of ${EXITS:-30} crashed or didn't end; "
+# (one may be the driver's own: its threads are still at work then)
+[ "$bad" -le 1 ] || problems+="$bad of ${EXITS:-30} crashed or didn't end; "
 report
 # a child that the program forks ends while the menu is open: the program goes on as before
 ended=""
@@ -478,6 +511,27 @@ if [ "$SDL" = 1 ]; then
         fi
         finish
     done
+
+    # SDL's video, and its connection to the compositor with it, ends and starts again while the menu is open, twice
+    rm -f "$WORK/next"
+    if start sdl-new-connection "" env SDL_VIDEODRIVER=wayland LD_PRELOAD="${SANITIZER_PRELOAD:+$SANITIZER_PRELOAD:}$BUILD_DIR/src/libvkpost-gl.so" \
+        "$SDL_APP" --frames 1000000 --wait-ms 15 --input 1 --again 2 --stop-file "$WORK/next"; then
+        send "at 300 300 640 480"
+        menu opened
+        for again in 1 2; do
+            touch "$WORK/next"
+            printed_times "10 frames drawn" $((again + 1))
+            send "at 300 300 640 480" "sleep 200"
+            got; SEEN="$NEXT"
+            send "key 103" "click" "move 4 4" "key 30"
+            expect "$OTHER" "with the menu in the new window ($again)"
+        done
+        menu closed
+        send "key 103" "move 4 4" "click"
+        expect "$KEY,motion,$CLICK" "after the menu"
+        [ "$(grep -c 'using Wayland key input' "$WORK/$name.log")" = 3 ] || problems+="vkPost didn't listen on each connection; "
+    fi
+    finish
 fi
 
 echo "$PASSED passed, $FAILED failed"

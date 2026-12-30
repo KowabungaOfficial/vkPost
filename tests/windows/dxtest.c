@@ -5,6 +5,7 @@
 //   x86_64-w64-mingw32-gcc -O2 -o dxtest.exe dxtest.c -ld3d9 -ld3d11 -ld3d12 -ldxgi
 //   dxtest.exe --api d3d9|d3d11|d3d12 [--frames N] [--faults 1] [--input 1|2] [--depth 1]
 //             [--size WxH] [--fullscreen 1] (the display mode changes to that size)
+//             [--exit MILLISECONDS] (another thread ends the program then, while this one draws)
 //
 // --faults 1: another thread makes invalid memory accesses all the time and handles them, as games and their copy
 // protection do (Wine makes them Windows exceptions with the signals that vkPost's crash guard uses too); prints "faults
@@ -467,9 +468,21 @@ static DWORD WINAPI faultThread(void* unused)
     return 0;
 }
 
+// ends the program while the main thread draws, as games do that are quit in a menu: Windows and Wine end the other threads
+// where they are
+static DWORD WINAPI exitThread(void* milliseconds)
+{
+    Sleep((DWORD) (ULONG_PTR) milliseconds);
+    printf("exit\n");
+    fflush(stdout);
+    ExitProcess(0);
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     const char* api    = "d3d11";
+    int         exitAfter = 0;
     int         frames = 300;
     int         faults = 0;
     int         fullscreen = 0;
@@ -487,6 +500,8 @@ int main(int argc, char** argv)
             drawDepth = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--size"))
             sscanf(argv[i + 1], "%dx%d", &WIDTH, &HEIGHT);
+        else if (!strcmp(argv[i], "--exit"))
+            exitAfter = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--fullscreen"))
             fullscreen = atoi(argv[i + 1]);
     }
@@ -511,6 +526,8 @@ int main(int argc, char** argv)
     gameWindow = window;
     printf("api: %s\n", api);
     fflush(stdout);
+    if (exitAfter)
+        CloseHandle(CreateThread(NULL, 0, exitThread, (void*) (ULONG_PTR) exitAfter, 0, NULL));
     HANDLE thread = faults ? CreateThread(NULL, 0, faultThread, NULL, 0, NULL) : NULL;
 
     if (!strcmp(api, "d3d9"))

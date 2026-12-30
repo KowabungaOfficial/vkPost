@@ -4,7 +4,7 @@
 
 namespace vkPost
 {
-    void LogicalSwapchain::waitForSubmissions()
+    void LogicalSwapchain::waitForSubmissions(uint64_t longestNs)
     {
         std::vector<VkFence> pending;
         for (uint32_t i = 0; i < fences.size(); i++)
@@ -23,10 +23,10 @@ namespace vkPost
         if (!pending.empty())
         {
             // a crash may have been in the submission: its fence is never signaled then
-            const uint64_t timeout = crashHappened() ? 1000000000ull : UINT64_MAX;
+            const uint64_t timeout = crashHappened() ? 1000000000ull : longestNs;
             VkResult       result  = pLogicalDevice->vkd.WaitForFences(pLogicalDevice->device, pending.size(), pending.data(), VK_TRUE, timeout);
             // also on the way to destroying everything: a lost device has nothing to wait for
-            if (result != VK_SUCCESS)
+            if (result != VK_SUCCESS && !(result == VK_TIMEOUT && longestNs != UINT64_MAX))
                 Logger::err("waiting for the last frames failed with VkResult " + std::to_string(result));
         }
     }

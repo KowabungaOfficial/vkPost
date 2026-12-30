@@ -856,6 +856,34 @@ problems="$(check_run launcher $? "$log")"
 color_near "$(awk '/^pixel top/ { print $3 }' "$log")" "$GRAY_TOP" || problems+="no effects; "
 if [ -z "$problems" ]; then pass launcher; else fail launcher "$problems"; fi
 
+# another library that is preloaded and has the functions that show a frame (MangoHud, Steam's overlay; tests/gl/overlay.c):
+# before and after vkpost in the launch options, for programs that link OpenGL and that look it up, and the ways such a
+# library gets to the real function. It sees every frame once, with the effects
+OVERLAY="$BUILD_DIR/tests/libvkpost-gl-overlay.so"
+for order in "overlay vkpost" "vkpost overlay"; do
+    for api in glx egl; do
+        for load in linked dlsym; do
+            for calls in next opengl first; do
+                name="overlay-${order%% *}-first-$api-$load-$calls"
+                log="$WORK/$name.log"
+                if [ "$order" = "overlay vkpost" ]; then
+                    OVERLAY_CALLS="$calls" LD_PRELOAD="${SANITIZER_PRELOAD:+$SANITIZER_PRELOAD:}$OVERLAY" VKPOST_GL_LIBRARY="$PRELOAD" VKPOST_CONFIG="$GRAY" timeout 120 \
+                        sh "$LAUNCHER" "$APP" --api "$api" --load "$load" --frames 6 >"$log" 2>&1
+                else
+                    # shellcheck disable=SC2016 # the launcher's LD_PRELOAD
+                    OVERLAY_CALLS="$calls" OVERLAY="$OVERLAY" VKPOST_GL_LIBRARY="$PRELOAD" VKPOST_CONFIG="$GRAY" timeout 120 \
+                        sh "$LAUNCHER" sh -c 'LD_PRELOAD="$LD_PRELOAD:$OVERLAY" exec "$@"' sh "$APP" --api "$api" --load "$load" --frames 6 >"$log" 2>&1
+                fi
+                problems="$(check_run "$name" $? "$log")"
+                color_near "$(awk '/^pixel top/ { print $3 }' "$log")" "$GRAY_TOP" || problems+="no effects; "
+                seen="$(sed -n 's/^overlay: 6 frames, 1 deep, the last one //p' "$log")"
+                color_near "${seen:-none}" "$GRAY_BOTTOM" || problems+="the other library: $(grep '^overlay:' "$log" || echo "no frames"); "
+                if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
+            done
+        done
+    done
+done
+
 # the Vulkan side of the launcher: the layer, registered for the tests only (not with a sanitizer build: the layer
 # would be loaded into programs without the sanitizer runtime)
 VULKAN_LAYER=0
@@ -960,6 +988,17 @@ if [ -f "$SDL_APP" ]; then
     color_near "$(png_pixel "$WORK/sdl-x11.png" 160 60)" "$GRAY_TOP" || problems+="top is $(png_pixel "$WORK/sdl-x11.png" 160 60); "
     if [ -z "$problems" ]; then pass sdl-x11; else fail sdl-x11 "$problems"; fi
 
+    # exit() in one thread while another one draws: vkPost finishes first (src/program_end.cpp). From the first frame on, whose
+    # shaders the driver compiles, and later with the C library's own exit(), as when a program returns from main()
+    for way in exit exit-later; do
+        bad=0
+        for n in $(seq 15); do
+            MESA_SHADER_CACHE_DISABLE=1 VKPOST_CONFIG="effects=cas:smaa:taa:deband:grain" LD_PRELOAD="$PRELOAD" SDL_VIDEODRIVER=x11 timeout 60 "$SDL_APP" --frames 100000 \
+                --wait-ms 1 "--$way" $((n * 20)) >"$WORK/sdl-$way-$n.log" 2>&1 || bad=$((bad + 1))
+        done
+        if [ "$bad" -eq 0 ] && grep -q '^exit$' "$WORK/sdl-$way-1.log"; then pass "sdl-$way"; else fail "sdl-$way" "$bad of 15 crashed (sdl-$way-*.log)"; fi
+    done
+
     if command -v sway >/dev/null && command -v grim >/dev/null; then
         WL_RUNTIME="$WORK/wayland"
         mkdir -p "$WL_RUNTIME"
@@ -1012,9 +1051,18 @@ if [ -f "$SDL_APP" ]; then
                 XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" swaymsg -t get_tree >"$WORK/sway-tree.json" 2>&1
             fi
         fi
+        if [ -z "$problems" ]; then pass sdl-wayland; else fail sdl-wayland "$problems"; fi
+
+        # SDL ends and starts again, and gets OpenGL at another place in memory (tests/gl/reload_test.c)
+        log="$WORK/sdl-reload.log"
+        problems=""
+        env -u DISPLAY XDG_RUNTIME_DIR="$WL_RUNTIME" WAYLAND_DISPLAY="$WL_SOCKET" SDL_VIDEODRIVER=wayland VKPOST_CONFIG="$GRAY" \
+            LD_PRELOAD="$PRELOAD" timeout 120 "$BUILD_DIR/tests/vkpost-gl-reload-test" >"$log" 2>&1 || problems+="exit code $?; "
+        grep -q '^round 4' "$log" || problems+="it didn't start four times; "
+        grep -q 'vkPost err' "$log" && problems+="$(grep -m1 'vkPost err' "$log"); "
         kill "$SWAY_PID" 2>/dev/null
         wait "$SWAY_PID" 2>/dev/null
-        if [ -z "$problems" ]; then pass sdl-wayland; else fail sdl-wayland "$problems"; fi
+        if [ -z "$problems" ]; then pass sdl-reload; else fail sdl-reload "$problems"; fi
     else
         echo "== skipping SDL on Wayland (needs sway and grim)"
     fi

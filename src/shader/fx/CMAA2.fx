@@ -52,11 +52,12 @@ uniform uint FrameCount < source = "framecount"; >;
 #define CMAA2_DEFERRED_APPLY_NUM_THREADS     32
 #define CMAA2_BLEND_ITEM_SLM_SIZE            768
 
-// the "buffers": textures of the image's width, as many rows as needed. Candidates and blended quads are at most an eighth
-// of the pixels (the original has room for a fourth; real images have far fewer), blend items half of the pixels.
+// the "buffers": textures of the image's width, as many rows as needed, with the original's sizes: candidates and blended
+// quads are at most a fourth of the pixels, blend items half of them. What has no room isn't smoothed, and which edges that
+// are is another matter in every frame: with an eighth it was seen in pictures full of detail (leaves, noise, sharpened)
 #define LIST_W        BUFFER_WIDTH
-#define CANDIDATES_H  ((BUFFER_HEIGHT + 7) / 8)
-#define LOCATIONS_H   ((BUFFER_HEIGHT + 7) / 8)
+#define CANDIDATES_H  ((BUFFER_HEIGHT + 3) / 4)
+#define LOCATIONS_H   ((BUFFER_HEIGHT + 3) / 4)
 #define ITEMS_H       ((BUFFER_HEIGHT + 1) / 2)
 #define CANDIDATE_CAPACITY (LIST_W * CANDIDATES_H)
 #define LOCATION_CAPACITY  (LIST_W * LOCATIONS_H)

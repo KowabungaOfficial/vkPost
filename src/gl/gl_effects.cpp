@@ -18,6 +18,7 @@
 #include "effect_params.hpp"
 #include "icc_profile.hpp"
 #include "logger.hpp"
+#include "program_end.hpp"
 
 #include "AreaTex.h"
 #include "SearchTex.h"
@@ -63,6 +64,7 @@ namespace vkPost::gl
             gl.TextureView(image.srgbView, target, image.texture, GL_SRGB8_ALPHA8, 0, image.levels, 0, 1);
         }
         gl.BindTexture(target, previous);
+        watchForEnd(true);
         return image;
     }
 
@@ -181,7 +183,10 @@ namespace vkPost::gl
 
             GLuint shader = gl.CreateShader(type);
             gl.ShaderSource(shader, 4, sources, nullptr);
+            // (before it, too: it takes a while, and the last thing may have been the first texture)
+            watchForEnd(true);
             gl.CompileShader(shader);
+            watchForEnd(true);
             GLint status = 0;
             gl.GetShaderiv(shader, GL_COMPILE_STATUS, &status);
             if (!status)
@@ -299,6 +304,7 @@ namespace vkPost::gl
         gl.AttachShader(program, vertexShader);
         gl.AttachShader(program, fragmentShader);
         gl.LinkProgram(program);
+        watchForEnd(true);
         gl.DetachShader(program, vertexShader);
         gl.DetachShader(program, fragmentShader);
         gl.DeleteShader(vertexShader);
@@ -339,6 +345,7 @@ namespace vkPost::gl
             gl.ProgramParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
         gl.AttachShader(program, shader);
         gl.LinkProgram(program);
+        watchForEnd(true);
         gl.DetachShader(program, shader);
         gl.DeleteShader(shader);
         GLint status = 0;
@@ -414,6 +421,7 @@ namespace vkPost::gl
         {
             device->BindVertexArray(device.emptyVao);
             device->DrawArrays(GL_TRIANGLES, 0, 3);
+            watchForEnd(true);
         }
 
         // a single pass over the image: cas, rcas, dls, fxaa, deband, color, vignette, lut and grain

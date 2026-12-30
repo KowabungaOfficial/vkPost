@@ -132,7 +132,7 @@ namespace vkPost
         bool                              canReadBack = false; // the swapchain images can be copied from (screenshots)
 
         // waits until the GPU doesn't use any of our command buffers of this swapchain anymore
-        void waitForSubmissions();
+        void waitForSubmissions(uint64_t longestNs = UINT64_MAX);
         void destroyEffectChain();
         void destroy();
     };

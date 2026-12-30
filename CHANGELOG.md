@@ -18,7 +18,10 @@
 
 ### Fixed
 - Adding the first effect in the settings menu without a config took `cas` away, which is on by default
-- Games could crash when they are quit: when one thread ends the program while another one still draws, and when the game destroys its Vulkan objects at the very end. vkPost stays usable until the process is gone now, and still finishes its last screenshot
+- Games could crash when they are quit: when one thread ends the program while another one still draws, and when the game destroys its Vulkan objects at the very end. vkPost finishes the frame it is at before the graphics driver takes itself apart, and its last screenshot, and only passes the game's picture on afterwards. It takes at most 2 seconds for that, in Wine and Proton at most a fifth of a second
+- OpenGL games crashed when they closed their window system and started it again in a native Wayland window (a launcher window before the game, some changes of the video settings), or went on without effects
+- `mangohud vkpost %command%` showed no effects in OpenGL games, and `vkpost mangohud %command%` no MangoHud in those that look OpenGL up themselves (SDL). Both work now, in any order, and MangoHud and other overlays are drawn over the effects
+- `cmaa2` left edges out in pictures full of detail (leaves, grass, sharpened textures), and other ones in every frame, which flickered: its lists of edges had half the room of the original's
 - vkPost could loop forever when the connection to a Wayland compositor breaks while input is waiting
 - What a game writes to the terminal could end up in the middle of one of vkPost's log lines: each line is written in one piece now
 - A quick tap of a menu key could get lost in native Wayland windows while the menu was open, and the keyboard's layout was read again (a few milliseconds) each time the compositor sent it, also when it hadn't changed
@@ -41,7 +44,9 @@
 - `hud` on moving scenes with a HUD, with one that disappears and on still pictures, in SDR, HDR10 and scRGB, alone and before frame generation and temporal upscaling
 - What a program gets with the settings menu open: native Vulkan and OpenGL programs, a Direct3D 11 program in Wine, and after a crash in vkPost
 - `tests/run-wayland-menu-tests.sh`, in CI: the same in native Wayland windows, with programs of both kinds of listeners, a locked mouse, late reading, new input objects, two vkPosts in one process, scaled screens, a crash in vkPost, SDL with OpenGL, and in `tests/run-proton-wayland-tests.sh` a Direct3D 11 program in GE-Proton, 64 and 32-bit, also with raw input
-- Programs that are quit while they draw, and that destroy their Vulkan objects after `main()`
+- Programs that are quit while they draw, that destroy their Vulkan objects after `main()`, that fork a child, that start their window system again with OpenGL at another place in memory, and Direct3D programs in Wine that are quit while they draw, with a busy processor
+- `cmaa2` smooths every edge of a picture full of them
+- Another overlay next to vkPost in OpenGL programs, before and after it, in 24 combinations
 - Upscaling in a native Wayland window with resizes, with programs that keep to their own size, and in GE-Proton's Wayland mode
 - The performance mode with a simulated game (vsync, a slow processor, loading screens) and in Vulkan and OpenGL programs
 - Programs that clear their depth in the middle of a frame, in eleven ways in Vulkan, in Direct3D 9, 11 and 12, and in OpenGL and OpenGL ES

@@ -13,6 +13,7 @@
 
 #include "config.hpp"
 #include "logger.hpp"
+#include "program_end.hpp"
 #include "reshade_common.hpp"
 #include "reshade_uniforms.hpp"
 
@@ -428,6 +429,7 @@ namespace vkPost::gl
                         // what earlier passes rendered or stored is read here, and what this one stores is read later
                         gl.MemoryBarrier(GL_ALL_BARRIER_BITS);
                         gl.DispatchCompute(pass.viewport_width, pass.viewport_height, std::max<uint32_t>(pass.viewport_dispatch_z, 1));
+                        watchForEnd(true);
                         gl.MemoryBarrier(GL_ALL_BARRIER_BITS);
                         for (const auto& binding : pass.storage_bindings)
                         {
@@ -521,6 +523,7 @@ namespace vkPost::gl
 
                     gl.BindVertexArray(device.emptyVao);
                     gl.DrawArrays(convertTopology(pass.topology), 0, pass.num_vertices);
+                    watchForEnd(true);
 
                     // back to the state the runtime gave us
                     for (GLuint i = 0; i < targets.size(); i++)

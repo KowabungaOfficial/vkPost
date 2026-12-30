@@ -16,6 +16,8 @@ namespace vkPost
 
     // stops using the display, before the game disconnects it
     void releaseWaylandDisplay(wl_display* display);
+    // whether it is that one; without a lock
+    bool usesWaylandDisplay(wl_display* display);
 
     // whether a native Wayland game's display is known (it made a Wayland surface)
     bool hasWaylandDisplay();

@@ -1269,6 +1269,28 @@ int main(int argc, char** argv)
         auto        ultra   = configWith("cmaa2Quality=ultra;cmaa2ExtraSharpness=on");
         const Image smooths = gpu.run(effectNamed("cmaa2").factory, sdr, edge({0.1f, 0.1f, 0.1f}, {0.9f, 0.9f, 0.9f}), ultra.get());
         check(maxDifference(edge({0.1f, 0.1f, 0.1f}, {0.9f, 0.9f, 0.9f}), smooths, false) > 0.1f, "cmaa2 SDR ultra with extra sharpness still smooths an edge");
+
+        // a picture full of slanted lines: every one is smoothed, down to the last row and column. (The lists of the edges
+        // once had half the room they need, and which edges were left out was another matter in every frame.)
+        Image stripes(size * size);
+        for (uint32_t y = 0; y < size; y++)
+            for (uint32_t x = 0; x < size; x++)
+            {
+                const float v         = ((x + y / 2) % 8 < 4) ? 0.9f : 0.1f;
+                stripes[y * size + x] = {v, v, v};
+            }
+        const Image smooth = gpu.run(effectNamed("cmaa2").factory, sdr, stripes, config.get());
+        float       apart  = 0.0f; // the largest difference between two places with the same lines around them
+        float       done   = 0.0f;
+        for (uint32_t y = 16; y < size - 16; y++)
+            for (uint32_t x = 16; x < size - 16; x++)
+            {
+                const uint32_t at = y * size + x;
+                done              = std::max(done, std::abs(smooth[at].r - stripes[at].r));
+                apart             = std::max({apart, std::abs(smooth[at].r - smooth[(16 + y % 16) * size + 16 + x % 8].r)});
+            }
+        check(done > 0.1f && apart < 0.02f, "cmaa2 SDR smooths every edge of a picture full of them",
+              "changes up to " + std::to_string(done) + ", places with the same lines differ by up to " + std::to_string(apart));
     }
 
     // ---- lutStrength mixes the LUT's result with the image; colorTint moves white between green and magenta
