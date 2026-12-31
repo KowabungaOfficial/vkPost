@@ -108,7 +108,9 @@ printf '%s\n' 'void VS(uint id : SV_VertexID, out float4 position : SV_Position)
 echo "== a program without windows"
 # (vkPost adds an extension to the instance for Auto HDR, which only goes with windows)
 if cc -o "$WORK/vulkan-instance-test" "$SRC_DIR/tests/vulkan-instance-test.c" -ldl 2>/dev/null; then
-    VKPOST_LOG_LEVEL=info VKPOST_CONFIG="effects=cas" timeout 60 "$WORK/vulkan-instance-test" >"$WORK/no-windows.log" 2>&1
+    # (a layer built with sanitizers needs their runtimes to be there first)
+    SANITIZERS="$(ldd "$BUILD_DIR/src/libvkpost.so" | awk '/lib(a|ub|t)san/ { print $3 }' | tr '\n' ':')"
+    VKPOST_LOG_LEVEL=info VKPOST_CONFIG="effects=cas" timeout 60 env LD_PRELOAD="$SANITIZERS" "$WORK/vulkan-instance-test" >"$WORK/no-windows.log" 2>&1
     code=$?
     grep -q 'vkPost info:  application: vulkan-instance-test' "$WORK/no-windows.log" || code=99
     check_log no-windows "$code" "$WORK/no-windows.log"
