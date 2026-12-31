@@ -289,6 +289,21 @@ if [ -f "$WAYS" ]; then
         finish_test "way-$1" "$problems"
     }
     way plain 2560x1440 "$GREY" 1
+    # a mouse that the game steers with turns as far as without supersampling (the first few movements may be twice as far)
+    LOG="$WORK/steer.log"
+    VKPOST_CONFIG="effects=;supersampling=2" LD_PRELOAD="$PRELOAD" timeout 100 "$WAYS" steer >"$LOG" 2>&1 &
+    GAME_PID=$!
+    for _ in $(seq 600); do grep -q '^ready' "$LOG" && break; sleep 0.1; done
+    move() { for _ in $(seq "$1"); do xdotool mousemove_relative -- "$2" 0; sleep 0.15; done; }
+    move 5 10
+    sleep 0.5
+    BEFORE="$(said turned)"
+    move 10 10
+    sleep 0.5
+    TURNED=$(($(said turned) - BEFORE))
+    if [ "$TURNED" = 100 ]; then pass steer; else fail steer "100 pixels turned the player by $TURNED"; fi
+    kill "$GAME_PID" 2>/dev/null
+    wait "$GAME_PID" 2>/dev/null
     way two-connections 2560x1440 "$GREY" 1
     way screen 2560x1440 "$GREY" 1
     if command -v xrandr >/dev/null; then way xrandr 2560x1440 "$GREY" 1; else echo "== skipping xrandr (not installed)"; fi

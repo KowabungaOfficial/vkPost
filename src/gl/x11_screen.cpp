@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -372,6 +373,11 @@ namespace
         }
     }
 
+    double secondsNow()
+    {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
     // the mouse in a window and on the screen
     void mouseToLarger(Connection& c, Window window, double& x, double& y)
     {
@@ -381,7 +387,7 @@ namespace
         const bool root = c.roots.count(window);
         c.pointer.position(c.screen, root ? 0 : window, x, y, root ? c.rootWidth : info ? info->realWidth : 0, root ? c.rootHeight : info ? info->realHeight : 0,
                            root ? c.screen.largerWidth(c.rootWidth) : info ? info->toldWidth : 0,
-                           root ? c.screen.largerHeight(c.rootHeight) : info ? info->toldHeight : 0, x, y);
+                           root ? c.screen.largerHeight(c.rootHeight) : info ? info->toldHeight : 0, x, y, secondsNow());
     }
     template<typename T>
     void mouseToLarger(Connection& c, Window window, T& x, T& y)
@@ -1333,7 +1339,7 @@ VKPOST_EXPORT int XWarpPointer(Display* display, Window from, Window to, int fro
         }
         else if (isLarger(*c, to))
         {
-            c->pointer.warp(s, c->roots.count(to) ? 0 : to, x, y, x, y);
+            c->pointer.warp(s, c->roots.count(to) ? 0 : to, x, y, x, y, secondsNow());
         }
     }
     return VKPOST_CALL(XWarpPointer)(display, from, to, fromX, fromY, fromWidth, fromHeight, x, y);
@@ -2010,7 +2016,7 @@ VKPOST_EXPORT Bool XIWarpPointer(Display* display, int device, Window from, Wind
         else if (isLarger(*c, to))
         {
             int realX = 0, realY = 0;
-            c->pointer.warp(s, c->roots.count(to) ? 0 : to, int(std::lround(x)), int(std::lround(y)), realX, realY);
+            c->pointer.warp(s, c->roots.count(to) ? 0 : to, int(std::lround(x)), int(std::lround(y)), realX, realY, secondsNow());
             x = realX;
             y = realY;
         }

@@ -8,6 +8,7 @@
 //   xrandr           asks the program xrandr for the size of the screen (LWJGL 2: Minecraft up to 1.12), with a shell
 //   xcb              gets the XCB connection of its connection, to talk to the X server itself (Rust's winit)
 //   foreign          draws into a window that a connection of XCB's made, which libX11 knows nothing about
+//   steer            puts the mouse back to the middle in every frame, and adds up how far it was from it: "turned N"
 // Says what it sees ("screen WxH", "window WxH"), draws until it is ended (SIGTERM), "ready" after the first frames.
 
 #define _GNU_SOURCE
@@ -126,6 +127,8 @@ int main(int argc, char** argv)
     GLXContext context = glXCreateContext(drawing, visual, NULL, True);
     if (!context || !glXMakeCurrent(drawing, window, context))
         return 4;
+    const int steer = !strcmp(way, "steer");
+    int       turned = 0;
     for (int frame = 0;; frame++)
     {
         while (XPending(display))
@@ -134,6 +137,18 @@ int main(int argc, char** argv)
             XNextEvent(display, &event);
             if (event.type == ConfigureNotify && event.xconfigure.window == window)
                 printf("resized: %dx%d\n", event.xconfigure.width, event.xconfigure.height);
+        }
+        if (steer)
+        {
+            Window       root, child;
+            int          rootX, rootY, x = width / 2, y = height / 2;
+            unsigned int mask;
+            if (frame)
+                XQueryPointer(display, window, &root, &child, &rootX, &rootY, &x, &y, &mask);
+            if (x != width / 2 || y != height / 2)
+                printf("turned: %d\n", turned += x - width / 2);
+            if (!frame || x != width / 2 || y != height / 2)
+                XWarpPointer(display, None, window, 0, 0, 0, 0, width / 2, height / 2);
         }
         draw(width, height);
         glXSwapBuffers(drawing, window);

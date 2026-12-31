@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace vkPost
 {
@@ -75,8 +76,15 @@ namespace vkPost
         height            = unsigned(std::lround(height * (turned ? timesX : timesY)));
     }
 
-    void LargerPointer::warp(const LargerScreen& screen, uint64_t window, int largerX, int largerY, int& realX, int& realY)
+    void LargerPointer::warp(const LargerScreen& screen, uint64_t window, int largerX, int largerY, int& realX, int& realY, double now)
     {
+        const bool samePlace = window == warpedWindow && std::abs(largerX - warpedX) <= 2 && std::abs(largerY - warpedY) <= 2;
+        if (!samePlace || far || (away && now - awaySince > soon))
+            putBack = 0;
+        else if (away)
+            putBack = std::min(putBack + 1, steersAfter);
+        away = far = false;
+
         // (down: the last pixel of the larger window is in the last one of the real window, not next to it)
         realX        = int(std::floor(screen.realX(double(largerX)) + 1e-6));
         realY        = int(std::floor(screen.realY(double(largerY)) + 1e-6));
@@ -88,8 +96,26 @@ namespace vkPost
     }
 
     void LargerPointer::position(const LargerScreen& screen, uint64_t window, double realX, double realY, int realWidth, int realHeight, int largerWidth,
-                                 int largerHeight, double& x, double& y) const
+                                 int largerHeight, double& x, double& y, double now)
     {
+        if (window == warpedWindow && (realX != warpedRealX || realY != warpedRealY))
+        {
+            const double byX = realX - warpedRealX, byY = realY - warpedRealY;
+            if (!away)
+                awaySince = now;
+            away = true;
+            // (games that only put it back when it comes near to the window's edge need to see it there)
+            if (putBack < steersAfter && (std::abs(byX) > realWidth / 6.0 || std::abs(byY) > realHeight / 6.0))
+                far = true;
+            if (now - awaySince > soon)
+                putBack = 0; // a cursor now
+            if (putBack >= steersAfter)
+            {
+                x = warpedX + byX;
+                y = warpedY + byY;
+                return;
+            }
+        }
         x = screen.largerX(realX);
         y = screen.largerY(realY);
         // each direction by itself: a mouse that only moved sideways hasn't left the height it was put at

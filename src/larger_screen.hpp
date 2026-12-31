@@ -57,17 +57,26 @@ namespace vkPost
 
     // The mouse in a window. A game's cursor must reach the last pixel (strategy games scroll there), and a game that puts the
     // mouse somewhere must find it exactly there: many do that with every movement and take the distance to it as the movement.
+    // That one is how far the player turns, and counts as it is: with twice as many pixels nobody wants to turn twice as fast.
+    // (now: seconds, from any start)
     class LargerPointer
     {
     public:
         // The game puts the mouse at a larger position in the window: the real one. (0: positions on the screen)
-        void warp(const LargerScreen& screen, uint64_t window, int largerX, int largerY, int& realX, int& realY);
+        void warp(const LargerScreen& screen, uint64_t window, int largerX, int largerY, int& realX, int& realY, double now = 0.0);
         // Where the mouse is, for the game: the window's real and larger sizes (0: not known)
         void position(const LargerScreen& screen, uint64_t window, double realX, double realY, int realWidth, int realHeight, int largerWidth,
-                      int largerHeight, double& x, double& y) const;
+                      int largerHeight, double& x, double& y, double now = 0.0);
 
     private:
         uint64_t warpedWindow = ~uint64_t(0);
         int      warpedX = 0, warpedY = 0, warpedRealX = 0, warpedRealY = 0;
+        // a game that steers with the mouse: it puts it back to the same place soon after every movement, before it's far away
+        static constexpr int    steersAfter = 3;
+        static constexpr double soon        = 0.5;
+        int                     putBack     = 0;     // how often in a row
+        bool                    away        = false; // the mouse isn't there anymore
+        bool                    far         = false; // and a good part of the window from it
+        double                  awaySince   = 0.0;
     };
 } // namespace vkPost
