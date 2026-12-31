@@ -12,7 +12,7 @@
         "aarch64-linux"
       ];
       forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-      # the version of meson.build: "    version: '1.4.0',"
+      # the version of meson.build: "    version: '1.5.0',"
       versionLine = lib.findFirst (line: lib.hasPrefix "version:" (lib.trim line)) "version: '0'" (
         lib.splitString "\n" (builtins.readFile ./meson.build)
       );

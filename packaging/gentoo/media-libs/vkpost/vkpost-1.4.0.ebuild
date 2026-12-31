@@ -4,7 +4,7 @@
 EAPI=8
 
 PYTHON_COMPAT=( python3_{11..14} )
-inherit meson-multilib optfeature python-any-r1
+inherit meson-multilib optfeature python-any-r1 xdg
 
 DESCRIPTION="Vulkan and OpenGL post-processing layer for games, the continuation of vkBasalt"
 HOMEPAGE="https://github.com/KowabungaOfficial/vkPost"
@@ -47,6 +47,7 @@ multilib_src_configure() {
 	local emesonargs=(
 		$(meson_feature wayland)
 		$(meson_use opengl)
+		$(meson_native_use_feature opengl settings_app)
 		-Dsystem_stb=disabled
 	)
 	meson_src_configure
@@ -73,7 +74,10 @@ multilib_src_install_all() {
 }
 
 pkg_postinst() {
+	xdg_pkg_postinst
 	optfeature "HDR screenshots as AVIF" media-libs/libavif
+	optfeature "the settings app, vkpost-settings" \
+		"dev-python/pygobject gui-libs/gtk:4[introspection] gui-libs/libadwaita[introspection]"
 	optfeature "downloading shaders with vkpost shaders install" net-misc/curl
 	elog "Start a game with the vkpost launcher (in Steam: vkpost %command%), or with ENABLE_VKPOST=1 for"
 	elog "Vulkan and DirectX games. The default config is /etc/vkPost.conf, your own goes into"

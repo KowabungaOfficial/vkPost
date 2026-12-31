@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0
 
 ### New
 - Supersampling ([#80](https://github.com/KowabungaOfficial/vkPost/issues/80), like NVIDIA's DSR and AMD's VSR): `supersampling = 2` makes a game render at 3840x2160 for a 1920x1080 screen, and the picture is scaled down to it, for smooth edges and fine detail in older games with bad anti-aliasing. 1.25 to 4 times the width and height, or a resolution
@@ -14,6 +14,9 @@
 - A game with `upscale` or Auto HDR ended when they couldn't be set up at the start (not enough graphics memory, for example). It goes on without them now, and vkPost says why
 - Upscaling, Auto HDR and frame generation never came on in programs that only make a new swapchain when they get no image of the old one, for example when a native Wayland window went to fullscreen, or after a change in the menu (mpv, and everything else that uses libplacebo). At a low frame rate they also took longer than needed: it's a few seconds at most now
 - Programs that look at the graphics cards without opening a window got an extension from vkPost that only goes with windows, which Vulkan's validation layers complain about
+
+### Packages
+- The Gentoo overlay has the ebuild of 1.4.0, with the settings app
 
 ### Tests
 - Supersampling: the option and the list of resolutions in the unit tests, the filter in the effect tests, its swapchains in the stress tests, switched while a program runs and in resized Wayland windows, with Auto HDR and the depth buffer, and Direct3D 9, 11 and 12 programs in GE-Proton
