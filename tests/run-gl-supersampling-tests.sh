@@ -22,6 +22,7 @@ APP="$BUILD_DIR/tests/vkpost-gl-test-app"
 STRESS="$BUILD_DIR/tests/vkpost-gl-stress-test"
 BETWEEN_LIB="$BUILD_DIR/tests/libvkpost-gl-between.so"
 VULKAN_GAME="$BUILD_DIR/tests/vkpost-vulkan-window-test"
+WAYS="$BUILD_DIR/tests/vkpost-gl-x11-ways-test"
 
 for file in "$LIB" "$GAME" "$APP"; do
     if [ ! -f "$file" ]; then
@@ -257,6 +258,58 @@ if [ -f "$STRESS" ]; then
         [ "$(grep -c 'the game sees' "$log")" = 1 ] || problems+="not supersampled; "
         finish_test "$name" "$problems"
     done
+fi
+
+if [ -f "$WAYS" ]; then
+    echo "== other ways to use X11"
+    # way <name> <the size of its window> <columns> <supersampled: 1, 0> [the size of the screen that it sees]
+    way() {
+        LOG="$WORK/way-$1.log"
+        VKPOST_CONFIG="effects=;supersampling=2" LD_PRELOAD="$PRELOAD" timeout 100 "$WAYS" "$1" >"$LOG" 2>&1 &
+        GAME_PID=$!
+        for _ in $(seq 600); do
+            grep -q '^ready' "$LOG" && break
+            kill -0 "$GAME_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+        sleep 0.3
+        local problems
+        problems="$(expect screen "${5:-$2}")$(expect window "$2")$(expect 'gl error' 0x0)"
+        if [ "$4" = 1 ]; then
+            problems+="$(picture "$3")"
+        else
+            shot root "$WORK/way-$1.png"
+            near "$(pixel "$WORK/way-$1.png" 200 300)" 255,255,255 && near "$(pixel "$WORK/way-$1.png" 201 300)" 0,0,0 || problems+="columns $(pixel "$WORK/way-$1.png" 200 300) $(pixel "$WORK/way-$1.png" 201 300); "
+            near "$(pixel "$WORK/way-$1.png" 1240 40)" 255,0,0 && near "$(pixel "$WORK/way-$1.png" 1240 700)" 0,255,0 || problems+="its right corners aren't where they belong; "
+        fi
+        [ "$(grep -c 'supersampling: the game renders at' "$LOG")" = "$4" ] || problems+="$(grep -m1 'supersampling: ' "$LOG" || echo 'not supersampled'); "
+        grep -qE 'ERROR: AddressSanitizer|runtime error:|X Error' "$LOG" && problems+="$(grep -m1 -E 'ERROR: AddressSanitizer|runtime error:|X Error' "$LOG"); "
+        kill "$GAME_PID" 2>/dev/null
+        wait "$GAME_PID" 2>/dev/null
+        finish_test "way-$1" "$problems"
+    }
+    way plain 2560x1440 "$GREY" 1
+    # a mouse that the game steers with turns as far as without supersampling (the first few movements may be twice as far)
+    LOG="$WORK/steer.log"
+    VKPOST_CONFIG="effects=;supersampling=2" LD_PRELOAD="$PRELOAD" timeout 100 "$WAYS" steer >"$LOG" 2>&1 &
+    GAME_PID=$!
+    for _ in $(seq 600); do grep -q '^ready' "$LOG" && break; sleep 0.1; done
+    move() { for _ in $(seq "$1"); do xdotool mousemove_relative -- "$2" 0; sleep 0.15; done; }
+    move 5 10
+    sleep 0.5
+    BEFORE="$(said turned)"
+    move 10 10
+    sleep 0.5
+    TURNED=$(($(said turned) - BEFORE))
+    if [ "$TURNED" = 100 ]; then pass steer; else fail steer "100 pixels turned the player by $TURNED"; fi
+    kill "$GAME_PID" 2>/dev/null
+    wait "$GAME_PID" 2>/dev/null
+    way two-connections 2560x1440 "$GREY" 1
+    way screen 2560x1440 "$GREY" 1
+    if command -v xrandr >/dev/null; then way xrandr 2560x1440 "$GREY" 1; else echo "== skipping xrandr (not installed)"; fi
+    # these know the screen's real size, so nothing is larger for them, and they get what they expect
+    way xcb 1280x720 "" 0
+    way foreign 1280x720 "" 0 2560x1440
 fi
 
 echo "== when something is in the way"

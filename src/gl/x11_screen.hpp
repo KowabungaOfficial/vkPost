@@ -10,8 +10,9 @@ namespace vkPost::gl
     // itself and gets the real ones. What the game draws is as large as it thinks its window is, see offscreen.hpp.
     //
     // It's decided when a program connects to the X server: with `supersampling` on, in a program that knows OpenGL and that
-    // didn't draw with Vulkan the last time. Connections of toolkits (GTK, Qt) stay as they are. Games that would open a
-    // Wayland window use X11 instead.
+    // didn't draw with Vulkan the last time. Connections of toolkits (GTK, Qt) stay as they are, and so do programs that talk
+    // to the X server themselves (XCB). Games that would open a Wayland window use X11 instead. The program xrandr shows the
+    // larger screen when such a game starts it to find out about its screen.
     namespace x11screen
     {
         // whether any connection of this program has a larger screen (cheap)
@@ -33,6 +34,10 @@ namespace vkPost::gl
         // Whether OpenGL is to draw larger into this X window (of a connection with a larger screen, or of an own one of
         // EGL's: display is nullptr then). told: the window's size as the game knows it; screen: the size of its screen
         bool larger(void* display, unsigned long window, Size& told, Size& screen);
+        // For a window that isn't one of these: the connection to ask the X server about it with, nullptr if there is nothing
+        // to ask. isWindow says what came out: a window that the game didn't get from libX11 is what it is for the game, too
+        void* askAbout(void* display, unsigned long drawable);
+        void  isWindow(void* connection, unsigned long drawable, bool window);
         // the game asked OpenGL for the window's size: the real one in, what it's told out
         void tellSize(unsigned long window, int& width, int& height);
         // OpenGL can't draw larger into it: the window is what it is from now on, and the game gets to know its real size

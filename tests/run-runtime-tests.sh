@@ -105,6 +105,19 @@ TECH_FX="$WORK/Tech.fx"
 printf '%s\n' 'void VS(uint id : SV_VertexID, out float4 position : SV_Position) { position = float4(id == 2 ? 3.0 : -1.0, id == 1 ? 3.0 : -1.0, 0.0, 1.0); }' \
     'float4 PS(float4 p : SV_Position) : SV_Target { return 1.0; }' 'technique Only { pass { VertexShader = VS; PixelShader = PS; } }' >"$TECH_FX"
 
+echo "== a program without windows"
+# (vkPost adds an extension to the instance for Auto HDR, which only goes with windows)
+if cc -o "$WORK/vulkan-instance-test" "$SRC_DIR/tests/vulkan-instance-test.c" -ldl 2>/dev/null; then
+    # (a layer built with sanitizers needs their runtimes to be there first)
+    SANITIZERS="$(ldd "$BUILD_DIR/src/libvkpost.so" | awk '/lib(a|ub|t)san/ { print $3 }' | tr '\n' ':')"
+    VKPOST_LOG_LEVEL=info VKPOST_CONFIG="effects=cas" timeout 60 env LD_PRELOAD="$SANITIZERS" "$WORK/vulkan-instance-test" >"$WORK/no-windows.log" 2>&1
+    code=$?
+    grep -q 'vkPost info:  application: vulkan-instance-test' "$WORK/no-windows.log" || code=99
+    check_log no-windows "$code" "$WORK/no-windows.log"
+else
+    echo "SKIP  no-windows (no C compiler)"
+fi
+
 echo "== effects"
 run_cube cas "effects=cas"
 run_cube cas-negative "effects=cas;casSharpness=-0.5"

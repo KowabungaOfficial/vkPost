@@ -77,6 +77,7 @@ namespace vkPost::gl
                 case XVIDMODE: f = findReal(name, {"libXxf86vm.so.1"}); break;
                 case XINPUT: f = findReal(name, {"libXi.so.6"}); break;
                 case XFIXES: f = findReal(name, {"libXfixes.so.3"}); break;
+                case X11XCB: f = findReal(name, {"libX11-xcb.so.1"}); break;
             }
             keepLoaded(f);
             __atomic_store_n(&function, f, __ATOMIC_RELAXED);

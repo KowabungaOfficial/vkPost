@@ -95,6 +95,7 @@
         XIQueryPointer;
         XIWarpPointer;
         XFixesCreatePointerBarrier;
+        XGetXCBConnection;
         glXMakeCurrent;
         glXMakeContextCurrent;
         glXMakeCurrentReadSGI;

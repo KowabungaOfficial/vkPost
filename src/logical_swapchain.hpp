@@ -6,6 +6,7 @@
 #include <iostream>
 #include <vector>
 #include <memory>
+#include <chrono>
 #include <deque>
 #include <string>
 
@@ -117,7 +118,9 @@ namespace vkPost
         std::shared_ptr<Effect>              defaultTransfer;
         bool                                 hudMask          = false;   // the effects' picture says in its alpha where the HUD is
         class AutoHdrEffect*                 autoHdrPass      = nullptr; // the last effect with Auto HDR, for the split view
-        uint32_t                             recreatePresents = 0;       // presents since recreateRequested was set
+        uint32_t                             recreateAsked    = 0;       // how often the game was asked since recreateRequested was set
+        uint32_t                             recreatePresents = 0;       // presents since it was asked the last time
+        std::chrono::steady_clock::time_point recreateAskedAt;            // when that was
         std::deque<uint32_t>                 latencyImages;              // the images of the last presents (maxFrameLatency)
         std::vector<VkImage>                 autoHdrInputs;              // the SDR images that pass reads, for screenshots
         std::vector<VkCommandBuffer>         commandBuffersEffect;

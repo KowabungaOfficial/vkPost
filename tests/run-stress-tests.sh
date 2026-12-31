@@ -459,6 +459,11 @@ EOF
     STRESS_EXPECTED_ERRORS="supersampling: .*isn't 1 to 4|some effects could not be loaded|config reloaded: " \
         VKPOST_STRESS_CHAINS=$'cas\nsupersampling = 2|smaa\nsupersampling = off|cas\nsupersampling = 1.5\nupscale = nis|none\nupscale = fsr\nrenderScale = 0.5|cas\nsupersampling = 2\nsupersamplingSharpness = 0|cas\nsupersampling = 2\nsupersamplingSharpness = 1|cas\nsupersampling = nonsense' \
         run_upscale "supersampling-reload" "" "" reload
+    # programs that only make a new swapchain when they get no image of the old one
+    for function in 1 2; do
+        VKPOST_STRESS_CHAINS=$'cas\nsupersampling = 2' run_upscale "supersampling-acquire-$function" "" "" acquire "$function"
+        VKPOST_STRESS_CHAINS=$'none\nupscale = fsr\nrenderScale = 0.5' run_upscale "upscale-acquire-$function" "" "" acquire "$function"
+    done
 else
     echo "SKIP  upscaling (the test layer or python3-pil missing)"
 fi

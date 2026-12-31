@@ -123,6 +123,13 @@ if get_option('opengl') and gl_dep.found() and egl_dep.found()
             dependencies : [x11_dep] + x11_extension_deps,
             install : false)
     endif
+    xcb_dep = dependency('xcb', required : false)
+    if xcb_dep.found()
+        executable('vkpost-gl-x11-ways-test',
+            'gl/x11_ways_test.c',
+            dependencies : [x11_dep, gl_dep, xcb_dep, dependency('dl')],
+            install : false)
+    endif
     sdl_dep = dependency('sdl2', required: false)
     if sdl_dep.found()
         executable('vkpost-gl-larger-screen-test',

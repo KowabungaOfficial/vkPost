@@ -34,6 +34,7 @@ namespace vkPost::gl
         XVIDMODE,
         XINPUT,
         XFIXES,
+        X11XCB,
     };
 
     // A real function behind a hook; set when the application looks it up, else found on first use

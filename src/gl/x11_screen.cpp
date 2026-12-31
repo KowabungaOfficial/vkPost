@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -20,6 +21,7 @@
 #include <link.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "app_info.hpp"
@@ -86,6 +88,7 @@ namespace
     VKPOST_REAL(XIQueryPointer, XINPUT)
     VKPOST_REAL(XIWarpPointer, XINPUT)
     VKPOST_REAL(XFixesCreatePointerBarrier, XFIXES)
+    VKPOST_REAL(XGetXCBConnection, X11XCB)
 
     // What a real function of the X libraries calls itself isn't the game: it may be another function that has a hook
     thread_local int inside = 0;
@@ -124,6 +127,7 @@ namespace
         std::mutex                                                  mutex;
         std::unordered_map<Window, WindowInfo>                      windows;
         std::set<Window>                                            roots;
+        std::set<XID>                                               noWindows; // that OpenGL drew into: pixmaps, pbuffers
         LargerPointer                                               pointer;
         std::unordered_map<XID, std::pair<unsigned, unsigned>>      modes; // real sizes
         std::map<void*, std::vector<ScreenSize>>                    sizes; // of RandR 1.0's lists
@@ -245,6 +249,72 @@ namespace
 
     std::atomic<const char*> reason{""};
 
+    // Java programs with LWJGL 2 (Minecraft up to 1.12) start xrandr and read what it says about the screen. A program with a
+    // larger screen has a file in memory with this name and its `supersampling`, which goes with it, and xrandr looks for it
+    // in the programs that it was started by.
+    constexpr char   markName[] = "vkPost-supersampling=";
+    std::atomic<int> mark{-1};
+
+    void setMark(const std::string& supersampling)
+    {
+#ifdef SYS_memfd_create
+        const int file = int(syscall(SYS_memfd_create, (markName + supersampling).c_str(), 1u /* MFD_CLOEXEC */));
+        int       none = -1;
+        if (file >= 0 && !mark.compare_exchange_strong(none, file))
+            close(file);
+#endif
+    }
+    void removeMark()
+    {
+        if (const int file = mark.exchange(-1); file >= 0)
+            close(file);
+    }
+
+    std::string nameOfProgram()
+    {
+        std::error_code error;
+        return std::filesystem::read_symlink("/proc/self/exe", error).filename().string();
+    }
+
+    // `supersampling` of the game that started this program, itself or with a shell, "" if there is none
+    std::string markOfGame()
+    {
+        pid_t pid = getppid();
+        for (int up = 0; up < 4 && pid > 1; up++)
+        {
+            const std::string process = "/proc/" + std::to_string(pid);
+            std::error_code   error;
+            for (std::filesystem::directory_iterator it(process + "/fd", error), end; !error && it != end; it.increment(error))
+            {
+                std::error_code   none;
+                const std::string target = std::filesystem::read_symlink(it->path(), none).string();
+                const size_t      start  = target.find(markName);
+                if (none || start == std::string::npos || !startsWith(target.c_str(), "/memfd:"))
+                    continue;
+                const std::string value = target.substr(start + sizeof(markName) - 1);
+                return value.substr(0, value.rfind(" (deleted)")); // (Linux writes that behind it)
+            }
+            // the parent's parent: the 4th entry, behind the name in brackets
+            std::ifstream file(process + "/stat");
+            std::string   line;
+            std::getline(file, line);
+            const size_t bracket = line.rfind(')');
+            char         state   = 0;
+            int          parent  = 0;
+            if (bracket == std::string::npos || std::sscanf(line.c_str() + bracket + 1, " %c %d", &state, &parent) != 2)
+                break;
+            pid = parent;
+        }
+        return "";
+    }
+
+    // `supersampling` as it's written in the config
+    std::string& configuredText()
+    {
+        static std::string* const text = new std::string();
+        return *text;
+    }
+
     // the config of this program, read once: supersampling, and nothing else that stands in its way
     const Supersampling& configured()
     {
@@ -254,7 +324,8 @@ namespace
                 return supersampling; // the game gets a larger resolution there, see supersampled_modes.hpp
             Config                config(true);
             std::string           error;
-            const Supersampling   wanted = parseSupersampling(config.getOption<std::string>("supersampling", "off"), &error);
+            configuredText()             = config.getOption<std::string>("supersampling", "off");
+            const Supersampling   wanted = parseSupersampling(configuredText(), &error);
             if (!error.empty())
                 Logger::err(error);
             if (wanted.on() && !isBypassed(&config))
@@ -302,6 +373,11 @@ namespace
         }
     }
 
+    double secondsNow()
+    {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
     // the mouse in a window and on the screen
     void mouseToLarger(Connection& c, Window window, double& x, double& y)
     {
@@ -311,7 +387,7 @@ namespace
         const bool root = c.roots.count(window);
         c.pointer.position(c.screen, root ? 0 : window, x, y, root ? c.rootWidth : info ? info->realWidth : 0, root ? c.rootHeight : info ? info->realHeight : 0,
                            root ? c.screen.largerWidth(c.rootWidth) : info ? info->toldWidth : 0,
-                           root ? c.screen.largerHeight(c.rootHeight) : info ? info->toldHeight : 0, x, y);
+                           root ? c.screen.largerHeight(c.rootHeight) : info ? info->toldHeight : 0, x, y, secondsNow());
     }
     template<typename T>
     void mouseToLarger(Connection& c, Window window, T& x, T& y)
@@ -548,7 +624,7 @@ namespace
         {
             XSizeHints hints    = {};
             long       supplied = 0;
-            if (VKPOST_CALL(XGetWMNormalHints)(display, change.window, &hints, &supplied))
+            if (change.width > 0 && VKPOST_CALL(XGetWMNormalHints)(display, change.window, &hints, &supplied))
             {
                 hintsToLarger(c.screen, hints);
                 VKPOST_CALL(XSetWMNormalHints)(display, change.window, &hints);
@@ -578,6 +654,7 @@ namespace
         if (!window)
         {
             c.off = true;
+            removeMark();
             for (int i = 0; i < ScreenCount(display); i++)
             {
                 Screen* screen = ScreenOfDisplay(display, i);
@@ -648,27 +725,39 @@ namespace
     // a program connects to the X server: with a larger screen?
     void connected(Display* display, const std::string& caller)
     {
-        if (!wantsLarger(caller))
-            return;
-        if (const std::string other = libraryInFront(); !other.empty())
+        static const std::string  game  = nameOfProgram() == "xrandr" ? markOfGame() : "";
+        static const Supersampling games = parseSupersampling(game);
+        if (!games.on())
         {
-            if (reason.exchange(nullptr)) // (once)
-                Logger::warn("supersampling: not possible with " + other + " loaded before vkPost's library (start the game with vkpost, which loads its own first)");
-            return;
+            if (!wantsLarger(caller))
+                return;
+            if (const std::string other = libraryInFront(); !other.empty())
+            {
+                if (reason.exchange(nullptr)) // (once)
+                    Logger::warn("supersampling: not possible with " + other + " loaded before vkPost's library (start the game with vkpost, which loads its own first)");
+                return;
+            }
+            if (const std::string file = sentToX11File(); !file.empty())
+                unlink(file.c_str());
         }
-        if (const std::string file = sentToX11File(); !file.empty())
-            unlink(file.c_str());
+        if (ScreenCount(display) < 1)
+            return;
         Inside   in;
         uint32_t width = 0, height = 0;
-        Screen*  screen = DefaultScreenOfDisplay(display);
+        // (OpenSceneGraph connects to screen -1 to count them, which X11 allows)
+        const int number = DefaultScreen(display);
+        Screen*   screen = ScreenOfDisplay(display, number >= 0 && number < ScreenCount(display) ? number : 0);
         if (!x11::monitorSize(width, height) || width > uint32_t(screen->width) || height > uint32_t(screen->height))
         {
             width  = uint32_t(screen->width);
             height = uint32_t(screen->height);
         }
-        const LargerScreen numbers(configured(), int(width), int(height));
+        const LargerScreen numbers(games.on() ? games : configured(), int(width), int(height));
         if (!numbers.on())
+        {
+            reason = "the screen has that many pixels itself";
             return;
+        }
         auto* added       = new Connection();
         added->screen     = numbers;
         added->rootWidth  = screen->width;
@@ -711,6 +800,9 @@ namespace
         largerCount++;
         static std::once_flag once;
         std::call_once(once, [&]() {
+            if (games.on()) // (the game reads what this program says)
+                return;
+            setMark(configuredText());
             Logger::info("supersampling: the game sees a " + std::to_string(numbers.width()) + "x" + std::to_string(numbers.height()) + " screen, it is "
                          + std::to_string(width) + "x" + std::to_string(height));
         });
@@ -897,23 +989,66 @@ namespace vkPost::gl::x11screen
     {
         if (!active())
             return false;
+        // (a game can have one connection for its windows and another one for OpenGL: Allegro 5 does)
+        for (const bool any : {false, true})
+        {
+            if (any && !display)
+                break;
+            for (auto& slot : connections)
+            {
+                Connection* c = slot.load(std::memory_order_acquire);
+                if (!c || !c->display.load() || c->off || (!any && display && c->display.load() != display))
+                    continue;
+                std::lock_guard<std::mutex> lock(c->mutex);
+                WindowInfo*                 info = infoOf(*c, window);
+                if (!info)
+                    continue;
+                if (info->real)
+                    return false;
+                info->drawn = true;
+                told        = {info->toldWidth, info->toldHeight};
+                screen      = {c->screen.width(), c->screen.height()};
+                return told.width > 0 && told.height > 0;
+            }
+        }
+        return false;
+    }
+
+    void* askAbout(void* display, unsigned long drawable)
+    {
+        if (!active() || !drawable)
+            return nullptr;
+        void* found = nullptr;
         for (auto& slot : connections)
         {
             Connection* c = slot.load(std::memory_order_acquire);
-            if (!c || !c->display.load() || c->off || (display && c->display.load() != display))
+            if (!c || !c->display.load() || c->off)
                 continue;
             std::lock_guard<std::mutex> lock(c->mutex);
-            WindowInfo*                 info = infoOf(*c, window);
-            if (!info)
-                continue;
-            if (info->real)
-                return false;
-            info->drawn = true;
-            told        = {info->toldWidth, info->toldHeight};
-            screen      = {c->screen.width(), c->screen.height()};
-            return told.width > 0 && told.height > 0;
+            if (infoOf(*c, drawable) || c->roots.count(drawable) || c->noWindows.count(drawable))
+                return nullptr;
+            if (!found && (!display || c->display.load() == display))
+                found = c->display.load();
         }
-        return false;
+        return found;
+    }
+
+    void isWindow(void* connection, unsigned long drawable, bool window)
+    {
+        Connection* c = connectionOf(static_cast<Display*>(connection));
+        if (!c)
+            return;
+        {
+            std::lock_guard<std::mutex> lock(c->mutex);
+            if (window)
+                c->windows[drawable] = WindowInfo();
+            else
+                c->noWindows.insert(drawable);
+        }
+        if (!window)
+            return;
+        reason = "it wasn't opened with X11 by the game itself, SDL or GLFW";
+        makeReal(*c, drawable);
     }
 
     void tellSize(unsigned long window, int& width, int& height)
@@ -1204,7 +1339,7 @@ VKPOST_EXPORT int XWarpPointer(Display* display, Window from, Window to, int fro
         }
         else if (isLarger(*c, to))
         {
-            c->pointer.warp(s, c->roots.count(to) ? 0 : to, x, y, x, y);
+            c->pointer.warp(s, c->roots.count(to) ? 0 : to, x, y, x, y, secondsNow());
         }
     }
     return VKPOST_CALL(XWarpPointer)(display, from, to, fromX, fromY, fromWidth, fromHeight, x, y);
@@ -1881,7 +2016,7 @@ VKPOST_EXPORT Bool XIWarpPointer(Display* display, int device, Window from, Wind
         else if (isLarger(*c, to))
         {
             int realX = 0, realY = 0;
-            c->pointer.warp(s, c->roots.count(to) ? 0 : to, int(std::lround(x)), int(std::lround(y)), realX, realY);
+            c->pointer.warp(s, c->roots.count(to) ? 0 : to, int(std::lround(x)), int(std::lround(y)), realX, realY, secondsNow());
             x = realX;
             y = realY;
         }
@@ -1902,6 +2037,21 @@ VKPOST_EXPORT XID XFixesCreatePointerBarrier(Display* display, Window window, in
     return real ? real(display, window, x1, y1, x2, y2, directions, count, devices) : 0;
 }
 
+// A program that wants to talk to the X server itself: the windows of Rust's winit, for one. It asks for sizes and makes its
+// windows without libX11, so its screen is what it is. (SDL and GLFW need this for Vulkan, where the screen is real, too.)
+VKPOST_EXPORT void* XGetXCBConnection(Display* display)
+{
+    auto         real   = as<void* (*) (Display*)>(real_XGetXCBConnection.get());
+    const void*  caller = __builtin_return_address(0);
+    Connection*  c      = connectionOf(display);
+    if (c && !fromDriver(caller) && !isToolkit(moduleOf(caller)))
+    {
+        reason = "the program talks to the X server without libX11 (XCB)";
+        makeReal(*c, 0);
+    }
+    return real ? real(display) : nullptr;
+}
+
 namespace vkPost::gl::x11screen
 {
     VKPOST_NO_SANITIZE void* hookFor(const char* name, void* real)
@@ -1916,7 +2066,7 @@ namespace vkPost::gl::x11screen
             VKPOST_X11_HOOK(XRRSetScreenConfigAndRate) VKPOST_X11_HOOK(XineramaQueryScreens) VKPOST_X11_HOOK(XF86VidModeGetModeLine)
             VKPOST_X11_HOOK(XF86VidModeGetAllModeLines) VKPOST_X11_HOOK(XF86VidModeSwitchToMode) VKPOST_X11_HOOK(XF86VidModeGetViewPort)
             VKPOST_X11_HOOK(XF86VidModeSetViewPort) VKPOST_X11_HOOK(XIQueryPointer) VKPOST_X11_HOOK(XIWarpPointer)
-            VKPOST_X11_HOOK(XFixesCreatePointerBarrier)
+            VKPOST_X11_HOOK(XFixesCreatePointerBarrier) VKPOST_X11_HOOK(XGetXCBConnection)
         };
         for (const Hook& hook : hooks)
             if (std::strcmp(name, hook.name) == 0)

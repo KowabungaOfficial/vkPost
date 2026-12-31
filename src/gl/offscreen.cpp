@@ -316,6 +316,22 @@ namespace
         x11screen::giveUp(target->window);
     }
 
+    // a window that vkPost doesn't know, although the game has a larger screen: the game gets to know what it is
+    void foreignWindow(void* display, unsigned long drawable)
+    {
+        auto* connection = static_cast<Display*>(x11screen::askAbout(display, drawable));
+        if (!connection)
+            return;
+        XWindowAttributes attributes = {};
+        bool              window     = false;
+        {
+            Errors errors(connection);
+            window = XGetWindowAttributes(connection, drawable, &attributes) != 0;
+            window = !errors.any() && window;
+        }
+        x11screen::isWindow(connection, drawable, window);
+    }
+
     // What to make current instead of this window, 0: the window itself
     unsigned long pictureFor(void* display, unsigned long game, void* context, bool egl)
     {
@@ -339,7 +355,10 @@ namespace
             }
             x11screen::Size told, screen;
             if (!x11screen::larger(display, window, told, screen))
+            {
+                foreignWindow(display, window);
                 return 0;
+            }
             target          = std::make_shared<Target>();
             target->display = display;
             target->game    = game;
@@ -475,8 +494,19 @@ namespace
     void surfaceCreated(EGLDisplay display, EGLConfig config, Window window, EGLSurface surface, EGLint colors)
     {
         x11screen::Size told, screen;
-        if (!surface || !window || !x11screen::larger(nullptr, window, told, screen))
+        if (!surface || !window)
             return;
+        if (!x11screen::larger(nullptr, window, told, screen))
+        {
+            bool x11 = false;
+            {
+                std::lock_guard<std::mutex> lock(known().mutex);
+                x11 = known().x11Displays.count(display) != 0; // (else it isn't an X window's number)
+            }
+            if (x11)
+                foreignWindow(nullptr, window);
+            return;
+        }
         auto target     = std::make_shared<Target>();
         target->display = display;
         target->egl     = true;

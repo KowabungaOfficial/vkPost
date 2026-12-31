@@ -1791,6 +1791,71 @@ namespace
         CHECK(!empty.frame(1) && !empty.frame(2000000000));
     }
 
+    // games that put the mouse back to the middle after every movement and turn by the distance to it
+    void testSteering()
+    {
+        const LargerScreen screen(parseSupersampling("2"), 1920, 1080);
+        constexpr int      w = 1920, h = 1080, middleX = w, middleY = h; // (larger: 3840x2160)
+        // how far the game turns for a movement of `by` pixels, every `every` seconds, and puts it back `late` seconds after it
+        const auto turned = [&](LargerPointer& pointer, int by, int times, double every, double late, double& now, int startsWith = 0) {
+            double sum = 0.0;
+            int    realX = 0, realY = 0;
+            for (int i = 0; i < times; i++)
+            {
+                pointer.warp(screen, 5, middleX, middleY, realX, realY, now);
+                double x = 0, y = 0;
+                pointer.position(screen, 5, realX, realY, w, h, 2 * w, 2 * h, x, y, now);
+                CHECK(x == middleX && y == middleY);
+                pointer.position(screen, 5, realX + by, realY - by, w, h, 2 * w, 2 * h, x, y, now);
+                pointer.position(screen, 5, realX + by, realY - by, w, h, 2 * w, 2 * h, x, y, now + late);
+                CHECK(x - middleX == middleY - y);
+                if (i >= startsWith)
+                    sum += x - middleX;
+                now += every;
+            }
+            return sum;
+        };
+        double now = 1000.0;
+        {
+            // as far as without supersampling, from the fourth time on
+            LargerPointer pointer;
+            CHECK(turned(pointer, 10, 20, 0.016, 0.01, now, 3) == 170);
+            // also after a rest
+            int realX = 0, realY = 0;
+            pointer.warp(screen, 5, middleX, middleY, realX, realY, now);
+            now += 60;
+            CHECK(turned(pointer, -7, 10, 0.016, 0.01, now) == -70);
+            // in a slow game, too
+            CHECK(turned(pointer, 40, 5, 0.3, 0.2, now) == 200);
+            // then a menu opens, and the cursor gets everywhere
+            double x = 0, y = 0;
+            pointer.position(screen, 5, w / 2 + 100, h / 2, w, h, 2 * w, 2 * h, x, y, now);
+            pointer.position(screen, 5, w - 1, 0, w, h, 2 * w, 2 * h, x, y, now + 0.6);
+            CHECK(x == 2 * w - 1 && y == 0);
+            pointer.position(screen, 5, w / 2 + 100, h / 2 + 50, w, h, 2 * w, 2 * h, x, y, now + 0.7);
+            CHECK(x == middleX + 200 && y == middleY + 100);
+        }
+        {
+            // a game that puts it back when it comes near to the window's edge has to see it get there, however fast it is
+            LargerPointer pointer;
+            CHECK(turned(pointer, 500, 10, 0.1, 0.05, now) == 10000);
+        }
+        {
+            // a cursor that is put somewhere now and then (the button of a menu) is one
+            LargerPointer pointer;
+            CHECK(turned(pointer, 20, 10, 2.0, 1.0, now) == 400);
+            int    realX = 0, realY = 0;
+            double x = 0, y = 0;
+            for (int i = 0; i < 10; i++)
+            {
+                pointer.warp(screen, 5, 100 + i * 50, 100, realX, realY, now);
+                pointer.position(screen, 5, realX + 10, realY, w, h, 2 * w, 2 * h, x, y, now + 0.01);
+                now += 0.1;
+            }
+            CHECK(x == 550 + 20);
+        }
+    }
+
     void testLargerScreen()
     {
         // off: nothing changes
@@ -1868,6 +1933,7 @@ namespace
                 CHECK(forward);
             }
         }
+        testSteering();
     }
 
     void testRunRecord()
