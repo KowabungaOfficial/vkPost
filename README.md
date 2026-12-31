@@ -54,7 +54,7 @@ vkPost is a continuation of where vkBasalt left off.
 | HDR games | | **`hdrtonemap`**: highlights rolled off to your screen's peak brightness, raised blacks made black, saturation and brightness |
 | Input lag | | **Low latency mode** (`maxFrameLatency`): the game waits for the GPU instead of queuing frames |
 | Upscaling | | **`upscale = fsr`** (FSR 1 with RCAS), `nis` (NVIDIA Image Scaling), `temporal` (a temporal upscaler from the frames before), `sharp` (sharp bilinear), `integer` and `bilinear`: the game renders at `renderScale` of the window and vkPost upscales it |
-| Supersampling | | **[`supersampling = 2`](#supersampling)**: the game renders at 4K for a 1080p screen, for smooth edges in older games (like DSR and VSR). Vulkan and OpenGL games made for Linux by themselves, Windows games by a new resolution in their settings |
+| Supersampling | | **[`supersampling = 2`](#supersampling)**: the game renders at 4K for a 1080p screen, for smooth edges in older games (like DSR and VSR). Games made for Linux with Vulkan and OpenGL, and Windows games with Proton |
 | Frame generation | | **`frameGeneration = on`**, `3`, `4` or `adaptive`: one to three frames between each two of the game's, from the motion vkPost estimates, for 2x to 4x the frames on screen; adaptive picks the number that fills the screen's refresh rate |
 | Motion clarity on high refresh rate screens | | **Black frame insertion** (`bfi = on`) and a **CRT beam simulator** (`crtBeam = on`): sharp motion like a CRT |
 | Controllers | | **Controller buttons** for every key action (`toggleButton = Back+RB`), and the settings menu with the D-pad |
@@ -546,13 +546,18 @@ On X11 and XWayland, DXVK and VKD3D-Proton games render at the resolution set in
 - The mouse turns you as far as without supersampling. Only in Java games with LWJGL 2 (Minecraft up to 1.12) it gets faster by the factor: make it slower in the game's settings.
 - OpenGL games written in Rust (with winit) stay as they are: they talk to the X server in a way of their own. In Vulkan they work like all others.
 
-**Windows games** (Direct3D, Vulkan or OpenGL) choose their resolution themselves, from a list. With Proton 10 or later that list has the larger one then:
+**Windows games** (Direct3D, Vulkan or OpenGL) with Proton 10 or later find a screen with that many pixels: Proton's Windows desktop has 3840x2160 on a 1920x1080 screen. In fullscreen and in borderless windows most games use the size of the desktop, so they render at it by themselves.
 
 1. Set `supersampling = 2` in the config, for all games or for this one.
 2. Start the game with [`vkpost %command%`](#-how-to-enable) in the launch options (`ENABLE_VKPOST=1` isn't enough for this). Flatpak apps need [the command's full path](#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps).
-3. Choose the new resolution in the game's settings, in fullscreen. Proton scales the picture to your screen, and vkPost's effects run on it.
+3. If the game keeps its old resolution, it has saved it: choose the larger one in its settings.
 
-A game that only has "borderless" or "windowed" uses the size of the desktop and stays as it is. In gamescope, which the Steam Deck's Gaming Mode uses, set the resolution of Windows games there instead: "Game Resolution" in the game's properties in Steam, or gamescope's own options, e.g. `gamescope -w 3840 -h 2160 -W 1920 -H 1080 -f -- vkpost %command%`.
+In Direct3D and Vulkan games vkPost scales the picture down, with the same filter as above and `supersamplingSharpness`, and the effects run on your screen's pixels. In OpenGL games Proton does it.
+
+- Windows that aren't fullscreen, like a game's launcher, are half as wide and high with `supersampling = 2`.
+- With several screens each one gets larger. In Proton's native Wayland mode the desktop environment then chooses the screen a game opens on.
+- Programs that keep running in the same prefix, like a launcher, keep the desktop's size: close them after you changed `supersampling`.
+- In gamescope, which the Steam Deck's Gaming Mode uses, set the resolution of Windows games there instead: "Game Resolution" in the game's properties in Steam, or gamescope's own options, e.g. `gamescope -w 3840 -h 2160 -W 1920 -H 1080 -f -- vkpost %command%`.
 
 The HUD and text of some games get small at high resolutions; try 1.5 there. `supersampling` and `upscale` don't go together, `supersampling` wins.
 
@@ -991,7 +996,7 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bo
 
 `tests/run-dx-tests.sh builddir` runs small Direct3D 9, 11 and 12 programs (`tests/windows/dxtest.c`, built with MinGW) under Wine with DXVK and VKD3D-Proton, the way Proton runs Windows games, and checks what their window shows without vkPost, with the layer, with the `vkpost` launcher, in a screenshot and with the toggle key, that the program doesn't get the settings menu's keys and clicks, and that it ends at once when it is quit while it draws (set `DXVK_DIR` and `VKD3D_DIR` to unpacked releases, `WINE` to the Wine binary).
 
-`tests/run-proton-wayland-tests.sh builddir [builddir32]` runs the same programs in GE-Proton's native Wayland mode (`PROTON_ENABLE_WAYLAND=1`) under a headless sway, 64 and 32-bit: what the screen shows without vkPost and with it, adaptive frame generation with the screen's refresh rate, a screenshot in the clipboard, upscaling of a game in fullscreen at a lower resolution, supersampling (also with Wine's X11 driver), what the game gets of the keys and the mouse while the settings menu is open (also one that has the mouse for itself), and crashes in vkPost while another thread of the program has Windows exceptions all the time (set `PROTON_DIR` to an unpacked GE-Proton release).
+`tests/run-proton-wayland-tests.sh builddir [builddir32]` runs the same programs in GE-Proton's native Wayland mode (`PROTON_ENABLE_WAYLAND=1`) under a headless sway, 64 and 32-bit: what the screen shows without vkPost and with it, adaptive frame generation with the screen's refresh rate, a screenshot in the clipboard, upscaling of a game in fullscreen at a lower resolution, supersampling, which makes the program's desktop larger and has to turn lines as fine as its pixels into an even gray (also with Wine's X11 driver), what the game gets of the keys and the mouse while the settings menu is open (also one that has the mouse for itself), and crashes in vkPost while another thread of the program has Windows exceptions all the time (set `PROTON_DIR` to an unpacked GE-Proton release).
 
 `tests/run-wayland-menu-tests.sh builddir` checks which keys, clicks and movements of the mouse reach a program in a native Wayland window while the settings menu is open, under a headless sway with a keyboard and a mouse of its own (build with `-Dtests=true`, with wayland-protocols; needs sway, grim and ImageMagick): Vulkan programs that listen to their input in the two ways there are, with the mouse locked, reading their events late, drawing slowly or making new input objects while the menu is open, two vkPosts in one process, the pointer over the menu, screens with a scale, a crash in vkPost while the menu is open, and SDL with OpenGL. It also quits programs while they draw.
 

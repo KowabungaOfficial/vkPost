@@ -68,6 +68,7 @@ vkPost_src = [
     'screenshot.cpp',
     'avif_writer.cpp',
     'settings.cpp',
+    'proton_scale.cpp',
     'supersampling.cpp',
     'translations.cpp',
     'shader.cpp',

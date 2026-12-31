@@ -25,7 +25,9 @@ namespace vkPost
     class Config
     {
     public:
-        explicit Config(bool quiet = false); // quiet: nothing in the log about the files (it's read once more, for one option)
+        // quiet: nothing in the log about the files (it's read once more, for one option). app: the program whose own config is
+        // read, this one if empty
+        explicit Config(bool quiet = false, const std::string& app = "");
         Config(const Config& other);
 
         template<typename T>

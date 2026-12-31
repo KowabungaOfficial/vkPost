@@ -371,7 +371,7 @@ void main()
             static const std::vector<std::string> vulkanOnly = {"upscale", "renderScale", "upscaleSharpness", "frameGeneration", "bfi", "crtBeam", "hdrCalibration"};
             for (auto& setting : generalSettings(config.get()))
             {
-                // (Windows games have a larger resolution in their own settings, which Wine scales)
+                // (Windows games find a larger desktop, see supersampled_modes.hpp)
                 if (inWine() && setting.key.compare(0, 13, "supersampling") == 0)
                     continue;
                 if (std::find(vulkanOnly.begin(), vulkanOnly.end(), setting.key) == vulkanOnly.end())

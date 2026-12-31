@@ -28,15 +28,22 @@ namespace vkPost::gl
             return content.find("EmulateModelist") != std::string::npos;
         }
 
-        // supersampling from the config for this program, and whether it can be done here
-        Supersampling configured(const char* library)
+        // Wine's own programs of the desktop
+        bool ofTheDesktop()
         {
-            // Wine's own programs of the desktop
             const std::string app = currentAppName();
             for (const char* own : {"explorer", "tabtip", "start", "wineboot", "rundll32", "services", "winedevice", "conhost"})
                 if (app == own)
-                    return {};
-            Config              config(true);
+                    return true;
+            return false;
+        }
+
+        // supersampling from the config for this program, and whether it can be done here
+        Supersampling configured(const char* library)
+        {
+            // (Wine's desktop starts before the game, whose name the vkpost command knows)
+            const char*         game = ofTheDesktop() ? std::getenv("VKPOST_WINDOWS_GAME") : nullptr;
+            Config              config(true, game ? game : "");
             std::string         error;
             const Supersampling supersampling = parseSupersampling(config.getOption<std::string>("supersampling", "off"), &error);
             if (!error.empty())
@@ -58,26 +65,104 @@ namespace vkPost::gl
         }
     } // namespace
 
+    namespace
+    {
+        // the library a function of ours was called from, if it's Wine's window library
+        const char* windowLibrary(const void* caller)
+        {
+            Dl_info from = {};
+            if (!inWine() || !dladdr(caller, &from) || !from.dli_fname)
+                return nullptr;
+            const char* name = std::strrchr(from.dli_fname, '/');
+            return std::strcmp(name ? name + 1 : from.dli_fname, "win32u.so") == 0 ? from.dli_fname : nullptr;
+        }
+
+        bool named(const char16_t* name, size_t bytes, const char* expected)
+        {
+            const size_t length = std::strlen(expected);
+            if (!name || bytes != length * sizeof(char16_t))
+                return false;
+            for (size_t i = 0; i < length; i++)
+                if (name[i] != static_cast<unsigned char>(expected[i]))
+                    return false;
+            return true;
+        }
+    } // namespace
+
+    bool largerDesktop(const void* key, const char16_t* name, size_t nameBytes, const void* data, size_t bytes, void* value, const void* caller) noexcept
+    {
+        // Wine finds a screen: "Physical" is what it really has. The first time "Registry" follows, the desktop's resolution
+        // (which it goes back to after a game), then "Current", what programs see now. Later "Registry" isn't written there,
+        // and "Current" is what a program has chosen
+        thread_local const void*    screen = nullptr;
+        thread_local ScreenSettings real;
+        thread_local bool           first = false;
+        try
+        {
+            ScreenSettings settings;
+            if (!settings.read(data, bytes))
+                return false;
+            const bool physical = named(name, nameBytes, "Physical"), current = named(name, nameBytes, "Current");
+            if (!physical && !current && !named(name, nameBytes, "Registry"))
+                return false;
+            const char* library = windowLibrary(caller);
+            if (!library)
+                return false;
+            if (physical)
+            {
+                screen = key;
+                real   = settings;
+                first  = false;
+                return false;
+            }
+            const bool found = screen && screen == key;
+            if (!current)
+                first = found;
+            else
+                screen = nullptr;
+            if (!found || !first || settings.width != real.width || settings.height != real.height)
+                return false;
+            static const Supersampling supersampling = configured(library);
+            if (!supersampling.on())
+                return false;
+            thread_local ScreenSettings primary, primaryLarger;
+            if (!settings.enlarge(supersampling, primary, primaryLarger))
+                return false;
+            if (real.x == 0 && real.y == 0)
+            {
+                primary       = real;
+                primaryLarger = settings;
+            }
+            std::memcpy(value, data, bytes);
+            settings.write(value);
+            if (current)
+                Logger::info("supersampling: the Windows desktop has " + std::to_string(settings.width) + "x" + std::to_string(settings.height)
+                             + " pixels, the screen " + std::to_string(real.width) + "x" + std::to_string(real.height));
+            return true;
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+
     void addSupersampledMode(void* modes, size_t count, size_t size, const void* caller) noexcept
     {
         try
         {
-            Dl_info from = {};
-            if (!inWine() || !dladdr(caller, &from) || !from.dli_fname)
-                return;
-            const char* name = std::strrchr(from.dli_fname, '/');
-            if (std::strcmp(name ? name + 1 : from.dli_fname, "win32u.so") != 0)
+            const char* library = windowLibrary(caller);
+            if (!library)
                 return;
             static std::mutex           mutex;
             std::lock_guard<std::mutex> lock(mutex);
-            static const Supersampling  supersampling = configured(from.dli_fname);
+            static const Supersampling  supersampling = ofTheDesktop() ? Supersampling{} : configured(library);
             uint32_t                    width = 0, height = 0;
             if (!vkPost::addSupersampledMode(modes, count, size, supersampling, width, height))
                 return;
             static uint32_t toldWidth = 0, toldHeight = 0;
             if (width != toldWidth || height != toldHeight)
                 Logger::info("supersampling: " + std::to_string(width) + "x" + std::to_string(height)
-                             + " is in the game's list of resolutions, choose it there (fullscreen)");
+                             + " is in the game's list of resolutions");
             toldWidth  = width;
             toldHeight = height;
         }

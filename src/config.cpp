@@ -136,9 +136,9 @@ namespace vkPost
                && modified.tv_sec == other.modified.tv_sec && modified.tv_nsec == other.modified.tv_nsec;
     }
 
-    Config::Config(bool quiet) : quiet(quiet)
+    Config::Config(bool quiet, const std::string& app) : quiet(quiet)
     {
-        appName = currentAppName();
+        appName = app.empty() ? currentAppName() : app;
         load();
     }
 

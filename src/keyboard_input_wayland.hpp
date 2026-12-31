@@ -28,6 +28,8 @@ namespace vkPost
 
     // the size in pixels of the largest screen, false if unknown (asked for like the refresh rate)
     bool waylandScreenSize(uint32_t& width, uint32_t& height);
+    // the sizes of all screens
+    std::vector<std::pair<uint32_t, uint32_t>> waylandScreenSizes();
 
     // reads pending Wayland events, returns false if no Wayland display is known
     bool pollWaylandKeyboard();

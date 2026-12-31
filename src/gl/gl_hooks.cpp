@@ -3,8 +3,9 @@
 // (SDL, Wine, ...) get these functions from glXGetProcAddress, eglGetProcAddress or dlsym, which are hooked too.
 // wl_display_disconnect is one of them because vkPost listens to the keyboard on the application's connection, and exit
 // because the driver takes itself apart in it. qsort is where Wine sorts the list of screen resolutions that a Windows game
-// can choose from: supersampling adds one there. For games made for Linux supersampling needs more functions: the ones that
-// say how large the screen and its windows are (x11_screen.cpp), and the ones that make a window current (offscreen.cpp).
+// can choose from: supersampling adds one there, and in NtSetValueKey, Wine's registry, it makes the Windows desktop larger.
+// For games made for Linux supersampling needs more functions: the ones that say how large the screen and its windows are
+// (x11_screen.cpp), and the ones that make a window current (offscreen.cpp).
 
 #include <atomic>
 #include <cerrno>
@@ -503,6 +504,42 @@ VKPOST_EXPORT VKPOST_NO_SANITIZE void qsort(void* base, size_t count, size_t siz
     if (size == vkPost::gl::screenModeSize)
         vkPost::gl::addSupersampledMode(base, count, size, __builtin_return_address(0));
     sort(base, count, size, compare);
+}
+
+// Windows' UNICODE_STRING
+struct WindowsString
+{
+    uint16_t        bytes;
+    uint16_t        capacity;
+    const char16_t* text;
+};
+
+// Wine's own libraries write into its registry with this function. In them, on the Linux side, it has the C calling convention
+VKPOST_EXPORT int32_t NtSetValueKey(void* key, const WindowsString* name, uint32_t index, uint32_t type, const void* data, uint32_t bytes)
+{
+    using Function               = int32_t (*)(void*, const WindowsString*, uint32_t, uint32_t, const void*, uint32_t);
+    static Function  function    = nullptr;
+    const void*      caller      = __builtin_return_address(0);
+    Function         real        = __atomic_load_n(&function, __ATOMIC_ACQUIRE);
+    constexpr int32_t notThere   = int32_t(0xC0000002); // STATUS_NOT_IMPLEMENTED
+    if (!real)
+    {
+        // Wine loads its libraries by itself, so this function's next one isn't where RTLD_NEXT looks: it's what the caller has
+        Dl_info from = {};
+        if (dladdr(caller, &from) && from.dli_fname)
+            if (void* library = dlopen(from.dli_fname, RTLD_LAZY | RTLD_NOLOAD))
+            {
+                real = as<Function>(realDlsym(library, "NtSetValueKey"));
+                dlclose(library);
+            }
+        if (!real)
+            return notThere;
+        __atomic_store_n(&function, real, __ATOMIC_RELEASE);
+    }
+    unsigned char value[256];
+    if (name && vkPost::gl::largerDesktop(key, name->text, name->bytes, data, bytes, value, caller))
+        data = value;
+    return real(key, name, index, type, data, bytes);
 }
 
 // how the Vulkan layer knows that this library is here

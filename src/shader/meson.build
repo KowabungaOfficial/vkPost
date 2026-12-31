@@ -12,6 +12,7 @@ shader_src = [
     'easu.frag.glsl',
     'upscale.frag.glsl',
     'supersample.frag.glsl',
+    'protonscale.comp.glsl',
     'nisscale.frag.glsl',
     'crtbeam.frag.glsl',
     'lut.frag.glsl',

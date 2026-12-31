@@ -107,7 +107,7 @@ start() {
     local name="$1" bits="$2" api="$3" frames="$4"
     shift 4
     (cd "$WORK/app$bits" && exec env XDG_DATA_HOME="$WORK/data$bits" "$@" timeout 120 "$PROTON/bin/wine" dxtest.exe --api "$api" --frames "$frames" --faults "${WINDOWS_FAULTS:-0}" \
-        --size "${SIZE:-320x240}" --fullscreen "${FULLSCREEN:-0}" --input "${INPUT:-0}") \
+        --size "${SIZE:-320x240}" --fullscreen "${FULLSCREEN:-0}" --input "${INPUT:-0}" --lines "${LINES_DRAWN:-0}") \
         >"$WORK/$name.log" 2>&1 &
     APP_PID=$!
     for _ in $(seq 1200); do
@@ -156,6 +156,7 @@ supersampled() {
     local where="$1" bits="$2" api="$3"
     name="supersampling-$where-$api-$bits"
     problems=""
+    new_desktop
     if SIZE=2560x1440 FULLSCREEN=1 start "$name" "$bits" "$api" 250 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info LD_PRELOAD="$GL_LIBRARIES" \
         VKPOST_CONFIG="$GRAY;supersampling=2"; then
         if [ "$where" = wayland ]; then
@@ -170,6 +171,44 @@ supersampled() {
     finished "$name"
     grep -qa '^display mode: changed' "$WORK/$name.log" || problems+="the game couldn't choose 2560x1440; "
     grep -qa "supersampling: 2560x1440 is in the game's list of resolutions" "$WORK/$name.log" || problems+="vkPost didn't add the resolution; "
+    finish
+    new_desktop
+}
+# Wine's desktop gets its size when the first program starts, and stays for a while after the last one
+new_desktop() { "$PROTON/bin/wineserver" -k 2>/dev/null; "$PROTON/bin/wineserver" -w 2>/dev/null; }
+
+# supersampled_desktop <X11 or Wayland> <bits>: a program that takes the desktop's size (borderless) renders at the larger one,
+# and lines as fine as its pixels are an even gray on the screen, as bright as half of them are: neither left out (what
+# Proton does on X11) nor darker (what a desktop does, it doesn't average light)
+supersampled_desktop() {
+    local where="$1" bits="$2"
+    name="supersampling-desktop-$where-$bits"
+    problems=""
+    new_desktop
+    if SIZE=desktop LINES_DRAWN=1 start "$name" "$bits" d3d9 100 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info LD_PRELOAD="$GL_LIBRARIES" \
+        VKPOST_CONFIG="effects=none;osd=off;supersampling=2"; then
+        if [ "$where" = wayland ]; then grim "$WORK/$name.png"; else import -window root "$WORK/$name.png"; fi
+        lines="$(python3 -I -c 'import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+w, h = image.size
+colors = image.crop((8, h // 2 + 8, w - 8, h * 3 // 4 - 8)).getcolors(64) or []
+good = colors and all(abs(c - 188) <= 2 for _, color in colors for c in color) and image.getpixel((3, 3)) == image.getpixel((w - 4, 3)) == (204, 51, 51)
+print("" if good else colors[:4])' "$WORK/$name.png")"
+        [ -z "$lines" ] || problems+="the lines aren't an even gray: $lines; "
+    else
+        problems+="no frames drawn; "
+    fi
+    finished "$name"
+    grep -qa '^size: 2560x1440' "$WORK/$name.log" || problems+="the desktop doesn't have 2560x1440 pixels: $(grep -am1 '^size' "$WORK/$name.log"); "
+    finish
+    # without the option it's as large as the screen again
+    name="supersampling-desktop-off-$where-$bits"
+    problems=""
+    new_desktop
+    SIZE=desktop start "$name" "$bits" d3d9 60 ENABLE_VKPOST=1 LD_PRELOAD="$GL_LIBRARIES" VKPOST_CONFIG="effects=none;osd=off" || problems+="no frames drawn; "
+    finished "$name"
+    grep -qa '^size: 1280x720' "$WORK/$name.log" || problems+="$(grep -am1 '^size' "$WORK/$name.log") instead of the screen's 1280x720; "
     finish
 }
 # whether a picture is the program's in gray, up to all four corners but for the edge between its halves
@@ -244,6 +283,8 @@ for bits in 64 32; do
     # supersampling: with the library of the vkpost command, Windows' list of resolutions has one that's larger than the
     # screen, and a game in fullscreen at that resolution is on the screen as a whole
     for api in d3d9 d3d11 d3d12; do supersampled "wayland" "$bits" "$api"; done
+    supersampled_desktop "wayland" "$bits"
+    new_desktop
 
     name="clipboard-$bits"
     problems=""
@@ -358,6 +399,8 @@ if command -v Xvfb >/dev/null && command -v import >/dev/null; then
     unset WAYLAND_DISPLAY WINE_USE_EGL WINE_DISABLE_FULLSCREEN_HACK
     for bits in 64 ${BUILD32_DIR:+32}; do
         for api in d3d9 d3d11 d3d12; do supersampled "x11" "$bits" "$api"; done
+        supersampled_desktop "x11" "$bits"
+        new_desktop
         # the list as it is, without the option
         name="supersampling-off-x11-$bits"
         problems=""
