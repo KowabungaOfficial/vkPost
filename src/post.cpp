@@ -96,6 +96,7 @@ namespace vkPost
     // handed out: with depthCapture = on at the start, or depthCaptureLive = on (the default) so that it can be turned on
     // later
     bool depthHooksEnabled = false;
+    bool protonFilterWanted = false; // a Windows game with supersampling, see proton_scale.hpp
     // depthCapture is on now (the config can change it while the game runs)
     bool depthCaptureOn = false;
     // whether draws are counted, to copy depth before the game clears it (depthBeforeClear): with depthCapture on when the
@@ -240,7 +241,9 @@ namespace vkPost
         }
 
         depthCaptureOn    = !bypassEnabled && pConfig->getOption<bool>("depthCapture", false);
-        depthHooksEnabled = !bypassEnabled && (depthCaptureOn || pConfig->getOption<bool>("depthCaptureLive", true));
+        // (turned on later it needs a new start of the game anyway)
+        protonFilterWanted = !bypassEnabled && inWine() && parseSupersampling(pConfig->getOption<std::string>("supersampling", "off")).on();
+        depthHooksEnabled  = !bypassEnabled && (depthCaptureOn || pConfig->getOption<bool>("depthCaptureLive", true));
         drawHooksEnabled  = depthCaptureOn && pConfig->getOption<bool>("depthBeforeClear", true);
     }
 
@@ -4048,7 +4051,7 @@ namespace vkPost
         return pLogicalDevice->vkd.QueueSubmit2KHR(queue, submitCount, pSubmits, fence);
     }
 
-    // Only in Wine and Proton: with supersampling, the shader that scales the game's picture down to its X11 window is replaced
+    // Only in Wine and Proton with supersampling (protonFilterWanted): the shader that scales the game's picture down to its X11 window is replaced
     VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateShaderModule(VkDevice                        device,
                                                              const VkShaderModuleCreateInfo* pCreateInfo,
                                                              const VkAllocationCallbacks*    pAllocator,
@@ -4405,7 +4408,7 @@ extern "C"
     }
 
 #define INTERCEPT_EFFECT_CALLS \
-    if (vkPost::inWine()) \
+    if (vkPost::protonFilterWanted) \
     { \
         GETPROCADDR(CreateShaderModule); \
     } \
