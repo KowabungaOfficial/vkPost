@@ -111,16 +111,20 @@ namespace vkPost
         std::vector<std::filesystem::path> downloadedShaderPaths(const char* kind)
         {
             std::vector<std::filesystem::path> paths;
-            const std::string                  data = userDataDirectory();
             std::error_code                    error;
-            if (data.empty() || !std::filesystem::is_directory(data + "/vkPost/shaders", error))
-                return paths;
             std::vector<std::filesystem::path> collections;
-            for (const auto& entry : std::filesystem::directory_iterator(data + "/vkPost/shaders", error))
+            std::set<std::string>              names; // (the same folder may be there twice in a Flatpak app)
+            for (const std::string& data : userDataDirectories())
             {
-                // folders starting with "." are downloads in progress and old versions being replaced
-                if (entry.is_directory(error) && entry.path().filename().string().front() != '.')
-                    collections.push_back(entry.path());
+                if (!std::filesystem::is_directory(data + "/vkPost/shaders", error))
+                    continue;
+                for (const auto& entry : std::filesystem::directory_iterator(data + "/vkPost/shaders", error))
+                {
+                    // folders starting with "." are downloads in progress and old versions being replaced
+                    const std::string name = entry.path().filename().string();
+                    if (entry.is_directory(error) && name.front() != '.' && names.insert(name).second)
+                        collections.push_back(entry.path());
+                }
             }
             std::sort(collections.begin(), collections.end()); // the same order every time
             for (const auto& collection : collections)

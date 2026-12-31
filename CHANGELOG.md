@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.5.3
+
+### New
+- One command installs vkPost for Flatpak apps (Steam, Faugus Launcher, Heroic, Lutris and others) and sets them up, so `vkpost` works in them like everywhere else, without its long path: `vkpost %command%` in Steam, `vkpost` in the others ([#80](https://github.com/KowabungaOfficial/vkPost/issues/80)). The same command updates it, and `--uninstall` removes all of it
+- Flatpak launchers use your normal `~/.config/vkPost`, with the settings for single games, also Steam and Heroic, which couldn't read it before. An app with a config of its own keeps it
+- Shaders from `vkpost shaders install` are found in Flatpak apps
+- `vkpost doctor` says whether the command is set up in your Flatpak launchers
+
+### Fixed
+- The install command for Flatpak ended with an error when the same version was installed already
+
+### Tests
+- `tests/test-install-flatpak.sh`, run in CI: the command, the config and the settings for one game in Flatpak apps, a second run, settings of the user's own, and removing it
+
 ## 1.5.2
 
 ### New

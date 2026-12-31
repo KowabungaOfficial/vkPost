@@ -106,6 +106,30 @@ else
     fail "the app's config wins over it" "not used"
 fi
 
+# the shaders that vkpost shaders has downloaded are found there, too
+mkdir -p "$WORK/outside-data/vkPost/shaders/test/Shaders"
+cat >"$WORK/outside-data/vkPost/shaders/test/Shaders/Gray.fx" <<'EOF'
+texture back : COLOR;
+sampler backSampler { Texture = back; };
+void vertex(in uint id : SV_VertexID, out float4 position : SV_Position, out float2 at : TEXCOORD)
+{
+    at       = float2(id == 2 ? 2.0 : 0.0, id == 1 ? 2.0 : 0.0);
+    position = float4(at * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+float4 gray(float4 position : SV_Position, float2 at : TEXCOORD) : SV_Target
+{
+    return float4(dot(tex2D(backSampler, at).rgb, 0.3333).xxx, 1.0);
+}
+technique Gray { pass { VertexShader = vertex; PixelShader = gray; } }
+EOF
+run_cube outside-shader "rm -rf \"\$XDG_CONFIG_HOME/vkPost\"; export HOST_XDG_DATA_HOME='$WORK/outside-data' VKPOST_CONFIG='effects=gray;gray=Gray.fx'"
+gray="$(saturation "$WORK/outside-shader.png")"
+if awk -v g="$gray" -v l="$(lightness "$WORK/outside-shader.png")" 'BEGIN { exit !(g != "none" && g < 0.01 && l > 0.005) }'; then
+    pass "a shader from the user's data folder outside of the app's (saturation $gray)"
+else
+    fail "a shader from the user's data folder outside of the app's" "saturation $gray, $(grep -m2 -i 'gray\|error' "$WORK/outside-shader.log")"
+fi
+
 # 5. the vkpost command: Vulkan and OpenGL programs, the OpenGL library is loaded into them
 gray_config='rm -rf "$XDG_CONFIG_HOME/vkPost"; export VKPOST_CONFIG="effects=color;colorSaturation=0"'
 run_program command-vulkan "$gray_config" "timeout 25 $EXT_DIR/bin/vkpost vkcube --width 200 --height 150"

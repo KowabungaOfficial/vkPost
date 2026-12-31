@@ -19,6 +19,8 @@ namespace vkPost
 {
     // $XDG_DATA_HOME, else ~/.local/share (empty if there is no home folder)
     std::string userDataDirectory();
+    // that folder, and in a Flatpak app, where it's the app's own, also the user's outside of it
+    std::vector<std::string> userDataDirectories();
     // $XDG_CACHE_HOME, else ~/.cache (empty if there is no home folder)
     std::string userCacheDirectory();
 

@@ -176,13 +176,9 @@ sudo apt install ./*.deb</code></pre>
           <p>The installer shows the launcher's full path, like <code>/home/deck/.local/bin/vkpost</code>.</p>
         </div>
         <div class="panel" role="tabpanel" id="panel-flatpak" aria-labelledby="tab-flatpak" hidden>
-          <p>For Flatpak Steam and other Flatpak apps:</p>
-          <pre><code>cd "$(mktemp -d)" &amp;&amp;
-curl -fLO $(curl -fsL https://api.github.com/repos/KowabungaOfficial/vkPost/releases | grep -om1 'https://[^"]*Flatpak\.flatpak') &amp;&amp;
-flatpak install --user --reinstall ./*.flatpak</code></pre>
-          <p>Flatpak apps need the command's full path. In Steam's launch options:</p>
-          <pre><code>/usr/lib/extensions/vulkan/vkPost/bin/vkpost %command%</code></pre>
-          <p>In Faugus Launcher it goes into <i>Launch Arguments</i>, in Heroic into <i>Wrapper</i>, without <code>%command%</code>.</p>
+          <p>For Steam, Faugus Launcher, Heroic, Lutris and other launchers installed as Flatpaks:</p>
+          <pre><code>curl -fsSL https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/install-flatpak.sh | bash</code></pre>
+          <p>Then start the launchers again. In Faugus Launcher, <code>vkpost</code> goes into <i>Launch Arguments</i>, in Heroic into <i>Wrapper</i>.</p>
         </div>
         <div class="panel" role="tabpanel" id="panel-nix" aria-labelledby="tab-nix" hidden>
           <p>The repository is a Nix flake, with the 64 and the 32-bit layer in one package. This installs the newest code:</p>

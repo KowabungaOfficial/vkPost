@@ -102,7 +102,7 @@ vkPost also fixes bugs inherited from vkBasalt: Vulkan synchronization (depth bu
 > vkPost's settings are in a config file, `vkPost.conf`. Where it comes from depends on how you install vkPost:
 > - **AUR, the prebuilt pacman packages and the Fedora, openSUSE, Debian and Ubuntu packages**: installed for you as `/etc/vkPost.conf`
 > - **Steam Deck installer**: installed for you as `~/.config/vkPost/vkPost.conf`
-> - **Flatpak**: works with default settings, or with your `~/.config/vkPost/vkPost.conf`, which some apps need [a permission](#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps) for
+> - **Flatpak**: works with default settings, or with your `~/.config/vkPost/vkPost.conf`
 > - **Building from source**: download the [default config](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) and save it as `~/.config/vkPost/vkPost.conf`, or in one of the other [locations](#-configure)
 >
 > Already using vkBasalt? Your `vkBasalt.conf` works too, see [Switching From vkBasalt](#switching-from-vkbasalt).
@@ -178,49 +178,33 @@ curl -fsSL https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/insta
 Without the network: `vkPost-<version>-SteamDeck-Linux.tar.gz` (on ARM64: `vkPost-<version>-Linux-ARM64.tar.gz`) from the [releases](https://github.com/KowabungaOfficial/vkPost/releases/latest) has the same `install.sh` with everything it installs.
 
 ### <img style="width: 45px; height: 45px;" src="misc/FlatpakLogo.svg">Flatpak (Flatpak Steam, Faugus Launcher and other Flatpak apps)
-Flatpak apps can't use a vkPost installed on the system, they need vkPost's Flatpak extension `org.freedesktop.Platform.VulkanLayer.vkPost`:
+For Steam, Faugus Launcher, Heroic, Lutris and other launchers that are installed as Flatpaks:
 <!-- install-command: flatpak -->
 ```sh
-cd "$(mktemp -d)" &&
-curl -fLO $(curl -fsL https://api.github.com/repos/KowabungaOfficial/vkPost/releases | grep -om1 'https://[^"]*Flatpak\.flatpak') &&
-flatpak install --user --reinstall ./*.flatpak
+curl -fsSL https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/install-flatpak.sh | bash
 ```
-It contains the 64 and the 32-bit layer and works with apps whose runtime is freedesktop 26.08 or based on it (like GNOME 51), such as Steam (`com.valvesoftware.Steam`) and Faugus Launcher (`io.github.Faugus.faugus-launcher`).
-
-Then start games with the extension's `vkpost` command. Flatpak apps only find it with its full path:
+Close the launchers completely and start them again. From then on it's the same as everywhere else, for 64 and 32-bit games:
 
 | App | Where | What |
 |---|---|---|
-| Steam | the game's `Properties` > `Launch Options` | `/usr/lib/extensions/vulkan/vkPost/bin/vkpost %command%` |
-| Faugus Launcher | the game's `Launch Arguments` | `/usr/lib/extensions/vulkan/vkPost/bin/vkpost` |
-| Heroic | the game's `Settings` > `ADVANCED` > `Wrapper` | `/usr/lib/extensions/vulkan/vkPost/bin/vkpost` |
-| Lutris | the game's `Configure` > `System options` > `Command prefix` | `/usr/lib/extensions/vulkan/vkPost/bin/vkpost` |
+| Steam | the game's `Properties` > `Launch Options` | `vkpost %command%` |
+| Faugus Launcher | the game's `Launch Arguments` | `vkpost` |
+| Heroic | the game's `Settings` > `ADVANCED` > `Wrapper` | `vkpost` |
+| Lutris | the game's `Configure` > `System options` > `Command prefix` | `vkpost` |
 
-`vkpost` alone gives `No such file or directory: 'vkpost'`, also when vkPost is installed on your system. The command is in the extension since version 1.5.1; run the install command above again to update an older one.
+Your config is `~/.config/vkPost/vkPost.conf` as usual, with your settings for single games in `~/.config/vkPost/apps`, and the shaders from `vkpost shaders install`. The same files work for all launchers, Flatpak or not. Without a config vkPost uses its default settings (CAS sharpening, like the [default config](config/vkPost.conf)).
 
-For the effects in Vulkan and DirectX games the environment variable is enough: `ENABLE_VKPOST=1 %command%` in Steam, or for every game an app starts (OpenGL games and [supersampling](#supersampling) in Windows games need the command):
+- Run the command again to update vkPost, and after you have installed another launcher. For an app that it doesn't know, add its ID: `curl -fsSL https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/install-flatpak.sh | bash -s -- org.example.App`
+- An app that already has a config of its own in `~/.var/app/<app id>/config/vkPost` keeps using that one. Move it away and run the command again to use your normal one.
+- The app's runtime has to be freedesktop 26.08 or based on it (like GNOME 51). The command says so if it isn't.
+- ReShade shaders, textures and LUTs in other folders: Faugus Launcher and Lutris can read your home folder, the others need a permission, e.g. `flatpak override --user --filesystem=~/reshade-shaders:ro com.valvesoftware.Steam`
+
+What it does: Flatpak apps can't use a vkPost installed on the system. They get vkPost's extension, `org.freedesktop.Platform.VulkanLayer.vkPost`, which has the `vkpost` command. Then the command's folder is added to the launchers' list of folders with commands (`PATH`), and those that can't read your home folder may read `~/.config/vkPost` and `~/.local/share/vkPost`. These are Flatpak's own settings for your user, Flatseal shows them. Without them the command only works with its full path, `/usr/lib/extensions/vulkan/vkPost/bin/vkpost`.
+
+To remove all of it (your config is kept):
 ```sh
-flatpak override --user --env=ENABLE_VKPOST=1 io.github.Faugus.faugus-launcher
+curl -fsSL https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/install-flatpak.sh | bash -s -- --uninstall
 ```
-
-**Config:** without a config of your own, vkPost uses its default settings (CAS sharpening, like the [default config](config/vkPost.conf)). Apps that can read your home folder, like Faugus Launcher and Lutris, use your normal config, `~/.config/vkPost/vkPost.conf`. Others, like Steam and Heroic, use it after this:
-```sh
-flatpak override --user --filesystem=xdg-config/vkPost:create com.valvesoftware.Steam
-```
-For settings only for one app, put a config into its own folder instead, `~/.var/app/<app id>/config/vkPost/vkPost.conf`. It comes before your normal one:
-```sh
-mkdir -p ~/.var/app/com.valvesoftware.Steam/config/vkPost
-curl -L https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf -o ~/.var/app/com.valvesoftware.Steam/config/vkPost/vkPost.conf
-```
-Changes apply while the game is running, like everywhere else.
-
-**ReShade shaders, textures and LUTs** must be in a folder the app can read. Flatpak Steam can read its own folder, so put them e.g. in `~/.var/app/com.valvesoftware.Steam/reshade-shaders` and use the full path in the config, or give Steam access to another folder:
-```sh
-flatpak override --user --filesystem=~/reshade-shaders:ro com.valvesoftware.Steam
-```
-Faugus Launcher can read your whole home folder.
-
-To remove it: `flatpak uninstall --user org.freedesktop.Platform.VulkanLayer.vkPost`.
 
 ### <img style="width: 30px; height: 30px;" src="misc/NixOSLogo.svg"> NixOS And Nix
 The repository is a Nix flake. Its `vkpost` package has the 64-bit and, on x86_64, the 32-bit layer, the OpenGL library and the launcher. With Nix on any distribution, from the newest code:
@@ -293,7 +277,7 @@ With Steam, edit your launch options (right click the game > Properties > Launch
 ```ini
 vkpost %command%
 ```
-That's the same for native and Proton games, Vulkan, DirectX and OpenGL. With the [portable install](#-steam-deck-and-other-distros) use the full path the installer shows, e.g. `/home/deck/.local/bin/vkpost %command%`. `ENABLE_VKPOST=1 %command%` works too, for Vulkan and DirectX games, but not for [supersampling](#supersampling) in Windows games. Flatpak Steam needs the [extension's command](#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps): `/usr/lib/extensions/vulkan/vkPost/bin/vkpost %command%`.
+That's the same for native and Proton games, Vulkan, DirectX and OpenGL. With the [portable install](#-steam-deck-and-other-distros) use the full path the installer shows, e.g. `/home/deck/.local/bin/vkpost %command%`. `ENABLE_VKPOST=1 %command%` works too, for Vulkan and DirectX games, but not for [supersampling](#supersampling) in Windows games. For Flatpak Steam, install vkPost [for Flatpak](#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps).
 
 Together with MangoHud (the order doesn't matter, MangoHud is drawn over the effects):
 ```ini
@@ -306,7 +290,7 @@ With Lutris, right click on a game, press `Configure` and go to the `System opti
 Or, for Vulkan and DirectX games, scroll down to `Environment variables`, press `Add`, and add `ENABLE_VKPOST` under `Key` and `1` under `Value`.
 
 ### <img style="width: 35px; height: 35px;" src="misc/HeroicGamesLauncherLogo.svg">Heroic Games Launcher
-With Heroic Games Launcher, add `vkpost` as a wrapper: for one game right click it > `Settings` > `ADVANCED` tab > `Wrapper`, for all games `Settings` > `Game Defaults` > `ADVANCED` tab > `Wrapper`. With the portable install use the full path, e.g. `/home/deck/.local/bin/vkpost`. The Flatpak version of Heroic needs vkPost's [Flatpak extension](#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps) and its command, `/usr/lib/extensions/vulkan/vkPost/bin/vkpost`.
+With Heroic Games Launcher, add `vkpost` as a wrapper: for one game right click it > `Settings` > `ADVANCED` tab > `Wrapper`, for all games `Settings` > `Game Defaults` > `ADVANCED` tab > `Wrapper`. With the portable install use the full path, e.g. `/home/deck/.local/bin/vkpost`. For the Flatpak version of Heroic, install vkPost [for Flatpak](#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps).
 
 Or, for Vulkan and DirectX games, set the environment variable:
 
@@ -549,7 +533,7 @@ On X11 and XWayland, DXVK and VKD3D-Proton games render at the resolution set in
 **Windows games** (Direct3D, Vulkan or OpenGL) with Proton 10 or later find a screen with that many pixels: Proton's Windows desktop has 3840x2160 on a 1920x1080 screen. In fullscreen and in borderless windows most games use the size of the desktop, so they render at it by themselves.
 
 1. Set `supersampling = 2` in the config, for all games or for this one.
-2. Start the game with [`vkpost %command%`](#-how-to-enable) in the launch options (`ENABLE_VKPOST=1` isn't enough for this). Flatpak apps need [the command's full path](#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps).
+2. Start the game with [`vkpost %command%`](#-how-to-enable) in the launch options (`ENABLE_VKPOST=1` isn't enough for this).
 3. If the game keeps its old resolution, it has saved it: choose the larger one in its settings.
 
 In Direct3D and Vulkan games vkPost scales the picture down, with the same filter as above and `supersamplingSharpness`, and the effects run on your screen's pixels. In OpenGL games Proton does it.
@@ -789,7 +773,7 @@ clarity = Clarity.fx
 vibrance = Vibrance.fx
 ```
 
-For Flatpak Steam, put them into its folder: `vkpost shaders install --dir ~/.var/app/com.valvesoftware.Steam/data/vkPost/shaders`. Each collection keeps its license file; they're the work of their authors.
+Each collection keeps its license file; they're the work of their authors.
 
 **Shader hot reload**: saving a shader, or a file it includes, rebuilds the effects while the game runs, like saving the config, also after a shader that didn't compile is fixed. RetroArch presets, their shaders and the presets they reference are watched too. `reloadOnShaderChange = off` turns it off (and `reloadOnConfigChange = off` both).
 
@@ -970,7 +954,7 @@ The Flatpak extension is built from the checkout with:
 ```sh
 flatpak-builder --user --install --install-deps-from=flathub --force-clean build-flatpak flatpak/org.freedesktop.Platform.VulkanLayer.vkPost.yml
 ```
-`flatpak/test-in-sandbox.sh` then tests it inside a Flatpak sandbox (needs a display). `flatpak/make-flathub-submission.sh <tag>` writes the files for Flathub for a release.
+`flatpak/test-in-sandbox.sh` then tests it inside a Flatpak sandbox (needs a display). `tests/test-install-flatpak.sh <bundle> <app id>` tests `install-flatpak.sh` with an installed app. `flatpak/make-flathub-submission.sh <tag>` writes the files for Flathub for a release.
 
 #### Fedora and Debian Packages
 The .rpm and .deb packages are built in containers of the distributions, for example with Docker:
@@ -1038,7 +1022,7 @@ Yes.
 #### Does it work on the Steam Deck?
 Yes, see [Steam Deck And Other Distros](#-steam-deck-and-other-distros).
 #### Does it work with Flatpak Steam or other Flatpak apps?
-Yes, with the Flatpak extension, see [Flatpak](#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps).
+Yes, with one command, see [Flatpak](#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps).
 #### Does it work with OpenGL games?
 Yes, start them with the `vkpost` launcher like any other game, see [OpenGL Games](#opengl-games).
 #### Why doesn't `ENABLE_VKPOST=1` work for OpenGL games?
