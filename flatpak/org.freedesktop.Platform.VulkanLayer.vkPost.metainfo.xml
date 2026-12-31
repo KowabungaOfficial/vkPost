@@ -6,9 +6,10 @@
   <summary>Vulkan post processing layer for games, the continuation of vkBasalt</summary>
   <description>
     <p>
-      vkPost enhances the visuals of Vulkan games and of DirectX games through DXVK and VKD3D-Proton: sharpening,
-      anti-aliasing, color correction, LUTs, debanding and ReShade FX shaders. Enable it for a game with
-      ENABLE_VKPOST=1.
+      vkPost enhances the visuals of Vulkan and OpenGL games and of DirectX games through DXVK and VKD3D-Proton: sharpening,
+      anti-aliasing, color correction, LUTs, debanding and ReShade FX shaders. Put
+      /usr/lib/extensions/vulkan/vkPost/bin/vkpost in front of a game's command, or enable it for Vulkan and DirectX games
+      with ENABLE_VKPOST=1.
     </p>
   </description>
   <developer id="io.github.kowabungaofficial">
@@ -19,6 +20,7 @@
   <project_license>Zlib</project_license>
   <metadata_license>CC0-1.0</metadata_license>
   <releases>
+    <release version="1.5.1" date="2026-12-31"/>
     <release version="1.5.0" date="2026-12-31"/>
     <release version="1.4.0" date="2026-12-29"/>
     <release version="1.3.1" date="2026-12-29"/>
