@@ -75,6 +75,9 @@ for name in $names; do
     fi
     # what it greps out of GitHub's list of releases, tried on this version's files
     pattern="$(printf '%s\n' "$command" | sed -n "s/.*grep -om\([0-9]\) '\([^']*\)'.*/\1 \2/p")"
+    # (Flatpak's is in its installer)
+    [ "$name" != flatpak ] || pattern="$(sed -n "s/.*grep -o '\([^']*\)' | head -n\([0-9]\).*/\2 \1/p" "$here/install-flatpak.sh")"
+    [ "$name" != flatpak ] || [ -n "$pattern" ] || wrong "$name: install-flatpak.sh doesn't look for a file any more"
     if [ -n "$pattern" ]; then
         found="$(printf '%s\n' "$release_files" | sed "s|.*|\"browser_download_url\": \"$repository/releases/download/v$version/&\"|" |
             grep -o -- "${pattern#* }" | sed 's|.*/||')"

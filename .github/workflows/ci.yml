@@ -546,6 +546,9 @@ jobs:
             xvfb-run -a -s "-screen 0 640x480x24" flatpak/test-in-sandbox.sh "$app"
           done
 
+      - name: Test the installer for Flatpak apps
+        run: xvfb-run -a -s "-screen 0 640x480x24" tests/test-install-flatpak.sh "$BUNDLE" org.vkpost.SandboxTest org.vkpost.SandboxTestGnome
+
       - uses: actions/upload-artifact@v7
         with:
           name: flatpak-bundle

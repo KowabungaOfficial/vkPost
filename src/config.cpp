@@ -156,13 +156,25 @@ namespace vkPost
 
     // In a Flatpak app XDG_CONFIG_HOME is the app's own folder (~/.var/app/<app>/config). The user's config folder outside of
     // it, which many game launchers can read; "" in other programs.
-    static std::string configDirectoryOutside()
+    static std::string directoryOutside(const char* outsideName, const char* name, const std::string& homeRelativeFallback)
     {
         if (access("/.flatpak-info", F_OK) != 0)
             return "";
-        // (set when the user has another one than ~/.config)
-        const std::string outside = getXdgDirectory("HOST_XDG_CONFIG_HOME", ".config");
-        return outside == getXdgDirectory("XDG_CONFIG_HOME", ".config") ? "" : outside;
+        // (set when the user has another one than the usual)
+        const std::string outside = getXdgDirectory(outsideName, homeRelativeFallback);
+        return outside == getXdgDirectory(name, homeRelativeFallback) ? "" : outside;
+    }
+
+    static std::string configDirectoryOutside()
+    {
+        return directoryOutside("HOST_XDG_CONFIG_HOME", "XDG_CONFIG_HOME", ".config");
+    }
+
+    std::vector<std::string> userDataDirectories()
+    {
+        std::vector<std::string> directories = {userDataDirectory(), directoryOutside("HOST_XDG_DATA_HOME", "XDG_DATA_HOME", ".local/share")};
+        directories.erase(std::remove(directories.begin(), directories.end(), std::string()), directories.end());
+        return directories;
     }
 
     std::vector<std::string> Config::getConfigSearchPaths() const

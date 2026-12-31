@@ -4,7 +4,7 @@
 # architectures of one package, like openSUSE's own -32bit packages.
 # packaging/build-rpm.sh builds both in a Fedora container and sets Version from meson.build.
 Name:           vkpost%{?name_suffix}
-Version:        1.5.2
+Version:        1.5.3
 Release:        1%{?dist}
 Summary:        Vulkan post processing layer for games, the continuation of vkBasalt%{?name_suffix: (32-bit)}
 License:        Zlib AND BSD-3-Clause AND (MIT OR Unlicense) AND LicenseRef-Fedora-Public-Domain AND MIT
@@ -83,6 +83,10 @@ install -Dpm644 -t %{buildroot}%{_datadir}/vkPost/presets presets/*.conf
 %config(noreplace) %{_sysconfdir}/vkPost.conf
 
 %changelog
+* Thu Dec 31 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 1.5.3-1
+- One command installs vkPost for Flatpak apps and sets them up, so vkpost works in Steam, Faugus Launcher, Heroic and Lutris
+  from Flathub like everywhere else, with the user's normal config; see CHANGELOG.md
+
 * Thu Dec 31 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 1.5.2-1
 - Supersampling in Windows games: the game finds a larger desktop from its start, so games that refused the larger resolution
   take it, and edges get smooth on X11, where Proton left out pixels; see CHANGELOG.md

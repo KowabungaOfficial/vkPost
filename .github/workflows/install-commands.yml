@@ -9,12 +9,14 @@ on:
     paths:
       - "README.md"
       - "install.sh"
+      - "install-flatpak.sh"
       - "tests/test-install-commands.sh"
       - ".github/workflows/install-commands.yml"
   pull_request:
     paths:
       - "README.md"
       - "install.sh"
+      - "install-flatpak.sh"
       - "tests/test-install-commands.sh"
       - ".github/workflows/install-commands.yml"
   schedule:

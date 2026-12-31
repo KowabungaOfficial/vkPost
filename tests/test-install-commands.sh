@@ -44,11 +44,6 @@ case "$NAME" in
         # shellcheck disable=SC2086 # a list of packages
         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $packages
         echo 'APT::Get::Assume-Yes "true";' >/etc/apt/apt.conf.d/90yes
-        if [ "$NAME" = flatpak ]; then
-            # shellcheck disable=SC2016 # the script's own variables
-            printf '#!/bin/sh\n[ "$1" = install ] || exec /usr/bin/flatpak "$@"\nshift\nexec /usr/bin/flatpak install -y "$@"\n' \
-                >/usr/local/bin/flatpak
-        fi
         ;;
     gentoo)
         # the Gentoo repository when there is none, and binary packages without their signatures (no keys in a container)
@@ -69,7 +64,7 @@ case "$NAME" in
         exit 1
         ;;
 esac
-chmod +x /usr/local/bin/pacman /usr/local/bin/zypper /usr/local/bin/flatpak /usr/local/bin/emerge 2>/dev/null || true
+chmod +x /usr/local/bin/pacman /usr/local/bin/zypper /usr/local/bin/emerge 2>/dev/null || true
 id player >/dev/null 2>&1 || useradd -m player
 mkdir -p /etc/sudoers.d
 {
@@ -82,7 +77,8 @@ mkdir -p /etc/sudoers.d
 if [ -n "${RELEASES_JSON:-}" ] || [ -n "${INSTALL_SH:-}" ]; then
     mkdir -p /opt/answers
     [ -z "${RELEASES_JSON:-}" ] || cp "$RELEASES_JSON" /opt/answers/releases.json
-    [ -z "${INSTALL_SH:-}" ] || cp "$INSTALL_SH" /opt/answers/install.sh
+    # (install.sh, and install-flatpak.sh next to it)
+    [ -z "${INSTALL_SH:-}" ] || cp "$INSTALL_SH" "$(dirname "$INSTALL_SH")/install-flatpak.sh" /opt/answers/
     chmod -R a+rX /opt/answers
     for tool in curl wget; do
         real="$(command -v "$tool")" || continue
@@ -92,6 +88,7 @@ for argument in "\$@"; do
     case "\$argument" in
         $API) [ ! -f /opt/answers/releases.json ] || exec cat /opt/answers/releases.json ;;
         $INSTALLER) [ ! -f /opt/answers/install.sh ] || exec cat /opt/answers/install.sh ;;
+        ${INSTALLER%.sh}-flatpak.sh) [ ! -f /opt/answers/install-flatpak.sh ] || exec cat /opt/answers/install-flatpak.sh ;;
     esac
 done
 exec $real "\$@"
