@@ -154,10 +154,22 @@ namespace vkPost
         return getXdgDirectory("XDG_CACHE_HOME", ".cache");
     }
 
+    // In a Flatpak app XDG_CONFIG_HOME is the app's own folder (~/.var/app/<app>/config). The user's config folder outside of
+    // it, which many game launchers can read; "" in other programs.
+    static std::string configDirectoryOutside()
+    {
+        if (access("/.flatpak-info", F_OK) != 0)
+            return "";
+        // (set when the user has another one than ~/.config)
+        const std::string outside = getXdgDirectory("HOST_XDG_CONFIG_HOME", ".config");
+        return outside == getXdgDirectory("XDG_CONFIG_HOME", ".config") ? "" : outside;
+    }
+
     std::vector<std::string> Config::getConfigSearchPaths() const
     {
         const std::string xdgConfig = getXdgDirectory("XDG_CONFIG_HOME", ".config");
         const std::string xdgData   = getXdgDirectory("XDG_DATA_HOME", ".local/share");
+        const std::string outside   = configDirectoryOutside();
 
         // The user's own configs come before system-wide ones, and for each, vkPost configs before vkBasalt configs.
         // So a vkBasalt.conf of the user (e.g. written by GOverlay) still wins over the /etc/vkPost.conf of a package,
@@ -170,6 +182,8 @@ namespace vkPost
             paths.push_back(xdgConfig + "/vkPost/vkPost.conf"); // user-global config
         if (!xdgData.empty())
             paths.push_back(xdgData + "/vkPost/vkPost.conf"); // legacy user config
+        if (!outside.empty())
+            paths.push_back(outside + "/vkPost/vkPost.conf"); // the user's for all programs, from a Flatpak app
 
         paths.push_back(getEnv("VKBASALT_CONFIG_FILE"));
         paths.push_back("vkBasalt.conf");
@@ -211,6 +225,11 @@ namespace vkPost
         {
             if (!xdgConfig.empty())
                 paths.push_back(xdgConfig + "/vkPost/apps/" + name + ".conf");
+        }
+        if (const std::string outside = configDirectoryOutside(); !outside.empty())
+        {
+            for (const auto& name : names)
+                paths.push_back(outside + "/vkPost/apps/" + name + ".conf");
         }
         for (const auto& name : names)
         {

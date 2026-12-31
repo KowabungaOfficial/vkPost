@@ -102,7 +102,7 @@ vkPost also fixes bugs inherited from vkBasalt: Vulkan synchronization (depth bu
 > vkPost's settings are in a config file, `vkPost.conf`. Where it comes from depends on how you install vkPost:
 > - **AUR, the prebuilt pacman packages and the Fedora, openSUSE, Debian and Ubuntu packages**: installed for you as `/etc/vkPost.conf`
 > - **Steam Deck installer**: installed for you as `~/.config/vkPost/vkPost.conf`
-> - **Flatpak**: works with default settings; your own config goes into the app's folder, e.g. `~/.var/app/com.valvesoftware.Steam/config/vkPost/vkPost.conf`
+> - **Flatpak**: works with default settings, or with your `~/.config/vkPost/vkPost.conf`, which some apps need [a permission](#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps) for
 > - **Building from source**: download the [default config](https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf) and save it as `~/.config/vkPost/vkPost.conf`, or in one of the other [locations](#-configure)
 >
 > Already using vkBasalt? Your `vkBasalt.conf` works too, see [Switching From vkBasalt](#switching-from-vkbasalt).
@@ -187,12 +187,27 @@ flatpak install --user --reinstall ./*.flatpak
 ```
 It contains the 64 and the 32-bit layer and works with apps whose runtime is freedesktop 26.08 or based on it (like GNOME 51), such as Steam (`com.valvesoftware.Steam`) and Faugus Launcher (`io.github.Faugus.faugus-launcher`).
 
-Enable it with the environment variable: for one game in Steam add `ENABLE_VKPOST=1 %command%` to the launch options, or enable it for every game an app starts (the `vkpost` launcher and OpenGL games aren't supported in Flatpak apps, the extension is the Vulkan layer):
+Then start games with the extension's `vkpost` command. Flatpak apps only find it with its full path:
+
+| App | Where | What |
+|---|---|---|
+| Steam | the game's `Properties` > `Launch Options` | `/usr/lib/extensions/vulkan/vkPost/bin/vkpost %command%` |
+| Faugus Launcher | the game's `Launch Arguments` | `/usr/lib/extensions/vulkan/vkPost/bin/vkpost` |
+| Heroic | the game's `Settings` > `ADVANCED` > `Wrapper` | `/usr/lib/extensions/vulkan/vkPost/bin/vkpost` |
+| Lutris | the game's `Configure` > `System options` > `Command prefix` | `/usr/lib/extensions/vulkan/vkPost/bin/vkpost` |
+
+`vkpost` alone gives `No such file or directory: 'vkpost'`, also when vkPost is installed on your system. The command is in the extension since version 1.5.1; run the install command above again to update an older one.
+
+For the effects in Vulkan and DirectX games the environment variable is enough: `ENABLE_VKPOST=1 %command%` in Steam, or for every game an app starts (OpenGL games and [supersampling](#supersampling) in Windows games need the command):
 ```sh
 flatpak override --user --env=ENABLE_VKPOST=1 io.github.Faugus.faugus-launcher
 ```
 
-**Config:** without a config of your own, vkPost uses its default settings (CAS sharpening, like the [default config](config/vkPost.conf)). Your own config goes into the app's config folder, `~/.var/app/<app id>/config/vkPost/vkPost.conf`:
+**Config:** without a config of your own, vkPost uses its default settings (CAS sharpening, like the [default config](config/vkPost.conf)). Apps that can read your home folder, like Faugus Launcher and Lutris, use your normal config, `~/.config/vkPost/vkPost.conf`. Others, like Steam and Heroic, use it after this:
+```sh
+flatpak override --user --filesystem=xdg-config/vkPost:create com.valvesoftware.Steam
+```
+For settings only for one app, put a config into its own folder instead, `~/.var/app/<app id>/config/vkPost/vkPost.conf`. It comes before your normal one:
 ```sh
 mkdir -p ~/.var/app/com.valvesoftware.Steam/config/vkPost
 curl -L https://raw.githubusercontent.com/KowabungaOfficial/vkPost/main/config/vkPost.conf -o ~/.var/app/com.valvesoftware.Steam/config/vkPost/vkPost.conf
@@ -278,7 +293,7 @@ With Steam, edit your launch options (right click the game > Properties > Launch
 ```ini
 vkpost %command%
 ```
-That's the same for native and Proton games, Vulkan, DirectX and OpenGL. With the [portable install](#-steam-deck-and-other-distros) use the full path the installer shows, e.g. `/home/deck/.local/bin/vkpost %command%`. `ENABLE_VKPOST=1 %command%` works too, for Vulkan and DirectX games, and is the way for Flatpak Steam.
+That's the same for native and Proton games, Vulkan, DirectX and OpenGL. With the [portable install](#-steam-deck-and-other-distros) use the full path the installer shows, e.g. `/home/deck/.local/bin/vkpost %command%`. `ENABLE_VKPOST=1 %command%` works too, for Vulkan and DirectX games, but not for [supersampling](#supersampling) in Windows games. Flatpak Steam needs the [extension's command](#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps): `/usr/lib/extensions/vulkan/vkPost/bin/vkpost %command%`.
 
 Together with MangoHud (the order doesn't matter, MangoHud is drawn over the effects):
 ```ini
@@ -291,9 +306,9 @@ With Lutris, right click on a game, press `Configure` and go to the `System opti
 Or, for Vulkan and DirectX games, scroll down to `Environment variables`, press `Add`, and add `ENABLE_VKPOST` under `Key` and `1` under `Value`.
 
 ### <img style="width: 35px; height: 35px;" src="misc/HeroicGamesLauncherLogo.svg">Heroic Games Launcher
-With Heroic Games Launcher, add `vkpost` as a wrapper: for one game right click it > `Settings` > `ADVANCED` tab > `Wrapper`, for all games `Settings` > `Game Defaults` > `ADVANCED` tab > `Wrapper`. With the portable install use the full path, e.g. `/home/deck/.local/bin/vkpost`.
+With Heroic Games Launcher, add `vkpost` as a wrapper: for one game right click it > `Settings` > `ADVANCED` tab > `Wrapper`, for all games `Settings` > `Game Defaults` > `ADVANCED` tab > `Wrapper`. With the portable install use the full path, e.g. `/home/deck/.local/bin/vkpost`. The Flatpak version of Heroic needs vkPost's [Flatpak extension](#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps) and its command, `/usr/lib/extensions/vulkan/vkPost/bin/vkpost`.
 
-Or, for Vulkan and DirectX games, set the environment variable (that's the way for the Flatpak version of Heroic, with vkPost's [Flatpak extension](#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps): Flatpak apps can't run the `vkpost` command):
+Or, for Vulkan and DirectX games, set the environment variable:
 
 For All Games:
 1. Go to `Settings` tab, then click `Game Defaults`
@@ -354,7 +369,7 @@ Settings like the CAS sharpening strength are set in the config file. Every opti
 The config file is searched for in the following locations, the first one found is used:
 * a file set with the environment variable `VKPOST_CONFIG_FILE=/path/to/vkPost.conf`
 * `vkPost.conf` in the working directory of the game (useful for per game configs)
-* `$XDG_CONFIG_HOME/vkPost/vkPost.conf` or `~/.config/vkPost/vkPost.conf` if `XDG_CONFIG_HOME` is not set (in a Flatpak app: `~/.var/app/<app id>/config/vkPost/vkPost.conf`)
+* `$XDG_CONFIG_HOME/vkPost/vkPost.conf` or `~/.config/vkPost/vkPost.conf` if `XDG_CONFIG_HOME` is not set (in a Flatpak app: `~/.var/app/<app id>/config/vkPost/vkPost.conf`, then `~/.config/vkPost/vkPost.conf` if the app can read it)
 * `$XDG_DATA_HOME/vkPost/vkPost.conf` or `~/.local/share/vkPost/vkPost.conf` if `XDG_DATA_HOME` is not set
 * your vkBasalt config, in the same places (`VKBASALT_CONFIG_FILE`, `vkBasalt.conf`, `~/.config/vkBasalt/vkBasalt.conf`, ...), e.g. one written by GOverlay
 * `/etc/vkPost.conf` (installed by the Arch packages)
@@ -534,7 +549,7 @@ On X11 and XWayland, DXVK and VKD3D-Proton games render at the resolution set in
 **Windows games** (Direct3D, Vulkan or OpenGL) choose their resolution themselves, from a list. With Proton 10 or later that list has the larger one then:
 
 1. Set `supersampling = 2` in the config, for all games or for this one.
-2. Start the game with [`vkpost %command%`](#-how-to-enable) in the launch options (`ENABLE_VKPOST=1` isn't enough for this).
+2. Start the game with [`vkpost %command%`](#-how-to-enable) in the launch options (`ENABLE_VKPOST=1` isn't enough for this). Flatpak apps need [the command's full path](#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps).
 3. Choose the new resolution in the game's settings, in fullscreen. Proton scales the picture to your screen, and vkPost's effects run on it.
 
 A game that only has "borderless" or "windowed" uses the size of the desktop and stays as it is. In gamescope, which the Steam Deck's Gaming Mode uses, set the resolution of Windows games there instead: "Game Resolution" in the game's properties in Steam, or gamescope's own options, e.g. `gamescope -w 3840 -h 2160 -W 1920 -H 1080 -f -- vkpost %command%`.

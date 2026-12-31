@@ -180,7 +180,9 @@ sudo apt install ./*.deb</code></pre>
           <pre><code>cd "$(mktemp -d)" &amp;&amp;
 curl -fLO $(curl -fsL https://api.github.com/repos/KowabungaOfficial/vkPost/releases | grep -om1 'https://[^"]*Flatpak\.flatpak') &amp;&amp;
 flatpak install --user --reinstall ./*.flatpak</code></pre>
-          <p>In Flatpak apps it's turned on with <code>ENABLE_VKPOST=1 %command%</code>.</p>
+          <p>Flatpak apps need the command's full path. In Steam's launch options:</p>
+          <pre><code>/usr/lib/extensions/vulkan/vkPost/bin/vkpost %command%</code></pre>
+          <p>In Faugus Launcher it goes into <i>Launch Arguments</i>, in Heroic into <i>Wrapper</i>, without <code>%command%</code>.</p>
         </div>
         <div class="panel" role="tabpanel" id="panel-nix" aria-labelledby="tab-nix" hidden>
           <p>The repository is a Nix flake, with the 64 and the 32-bit layer in one package. This installs the newest code:</p>

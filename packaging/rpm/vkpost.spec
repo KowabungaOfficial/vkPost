@@ -4,7 +4,7 @@
 # architectures of one package, like openSUSE's own -32bit packages.
 # packaging/build-rpm.sh builds both in a Fedora container and sets Version from meson.build.
 Name:           vkpost%{?name_suffix}
-Version:        1.5.0
+Version:        1.5.1
 Release:        1%{?dist}
 Summary:        Vulkan post processing layer for games, the continuation of vkBasalt%{?name_suffix: (32-bit)}
 License:        Zlib AND BSD-3-Clause AND (MIT OR Unlicense) AND LicenseRef-Fedora-Public-Domain AND MIT
@@ -83,6 +83,10 @@ install -Dpm644 -t %{buildroot}%{_datadir}/vkPost/presets presets/*.conf
 %config(noreplace) %{_sysconfdir}/vkPost.conf
 
 %changelog
+* Thu Dec 31 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 1.5.1-1
+- The Flatpak extension has the vkpost command and the OpenGL version, so supersampling in Windows games and OpenGL games
+  work in Flatpak apps, which also use ~/.config/vkPost when they can read it; see CHANGELOG.md
+
 * Wed Dec 30 2026 Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com> - 1.5.0-1
 - Supersampling: games render at more pixels than the screen has, for smooth edges in older games, in Vulkan and OpenGL
   games made for Linux and in Windows games with Proton 10 or later. Upscaling, Auto HDR and frame generation come on in
