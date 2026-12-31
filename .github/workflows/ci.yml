@@ -34,7 +34,7 @@ jobs:
             meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
             libwayland-dev wayland-protocols libxkbcommon-dev libstb-dev clang \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
-            xvfb xdotool x11-utils x11-apps imagemagick locales busybox openbox sway xwayland wtype grim python3-numpy python3-pil \
+            xvfb xdotool x11-utils x11-apps x11-xserver-utils imagemagick locales busybox openbox sway xwayland wtype grim python3-numpy python3-pil \
             xclip wl-clipboard libavif16 libxcb-randr0 libxcb-xinput0 \
             libgl-dev libegl-dev libsdl2-dev libxrandr-dev libxi-dev libxinerama-dev libxxf86vm-dev libgl1-mesa-dri libegl-mesa0 mesa-utils picom
           # the unit tests check that number parsing ignores a comma decimal separator locale
@@ -181,7 +181,7 @@ jobs:
             meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
             libwayland-dev wayland-protocols libxkbcommon-dev libstb-dev \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
-            xvfb xdotool x11-utils x11-apps imagemagick locales openbox sway xwayland wtype grim python3-numpy python3-pil \
+            xvfb xdotool x11-utils x11-apps x11-xserver-utils imagemagick locales openbox sway xwayland wtype grim python3-numpy python3-pil \
             xclip wl-clipboard libavif16 libxcb-randr0 libxcb-xinput0 \
             libgl-dev libegl-dev libsdl2-dev libxrandr-dev libxi-dev libxinerama-dev libxxf86vm-dev libgl1-mesa-dri libegl-mesa0 mesa-utils
           sudo locale-gen de_DE.UTF-8
@@ -277,7 +277,7 @@ jobs:
             meson ninja-build g++ pkg-config glslang-tools libvulkan-dev spirv-headers libx11-dev \
             libwayland-dev wayland-protocols libxkbcommon-dev clang libclang-rt-dev \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
-            xvfb xdotool x11-utils x11-apps imagemagick locales openbox sway xwayland wtype grim python3-numpy python3-pil \
+            xvfb xdotool x11-utils x11-apps x11-xserver-utils imagemagick locales openbox sway xwayland wtype grim python3-numpy python3-pil \
             xclip wl-clipboard libavif16 libxcb-randr0 libxcb-xinput0 \
             libgl-dev libegl-dev libsdl2-dev libxrandr-dev libxi-dev libxinerama-dev libxxf86vm-dev libgl1-mesa-dri libegl-mesa0 mesa-utils
           sudo locale-gen de_DE.UTF-8

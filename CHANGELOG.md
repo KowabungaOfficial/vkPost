@@ -5,17 +5,20 @@
 ### New
 - Supersampling ([#80](https://github.com/KowabungaOfficial/vkPost/issues/80), like NVIDIA's DSR and AMD's VSR): `supersampling = 2` makes a game render at 3840x2160 for a 1920x1080 screen, and the picture is scaled down to it, for smooth edges and fine detail in older games with bad anti-aliasing. 1.25 to 4 times the width and height, or a resolution
   - Vulkan games made for Linux, on X11, XWayland and in native Wayland windows: vkPost scales the picture down itself, in linear light with a filter that leaves no halos (`supersamplingSharpness`), in SDR, HDR10 and scRGB. The effects run after it on the window's pixels, so they cost the same as before. It can be changed while the game runs
-  - OpenGL games made for Linux, with `vkpost %command%`: the game sees a screen with more pixels and draws into a picture of that size, which vkPost scales down with the same filter. With GLX and EGL, OpenGL ES, old and multisampled contexts, on X11 and XWayland (games that would open a Wayland window use XWayland then), 64 and 32-bit, also on Zink. The mouse is where it belongs, message boxes keep their size, overlays like MangoHud see the window's size, and after a crash in vkPost the game goes on at the larger size
+  - OpenGL games made for Linux, with `vkpost %command%`: the game sees a screen with more pixels and draws into a picture of that size, which vkPost scales down with the same filter. With GLX and EGL, OpenGL ES, old and multisampled contexts, on X11 and XWayland (games that would open a Wayland window use XWayland then), 64 and 32-bit, also on Zink. With SDL, GLFW, LWJGL 2 and 3 (the libraries of old and new versions of Minecraft), Allegro, SFML, freeglut, Irrlicht, Panda3D and OpenSceneGraph. The mouse is where it belongs, message boxes keep their size, overlays like MangoHud see the window's size, and after a crash in vkPost the game goes on at the larger size
   - Windows games (Direct3D, Vulkan and OpenGL) with Proton 10 or later and `vkpost %command%`: the larger resolution is in the game's own list of resolutions, and Proton scales it to the screen. On X11, XWayland and in Proton's native Wayland mode, 64 and 32-bit
   - In the settings menu, the settings app and `vkpost set`
 
 ### Fixed
 - When vkPost turned itself off in a game with `upscale`, the game went on, but after the next resize its picture had the smaller size
 - A game with `upscale` or Auto HDR ended when they couldn't be set up at the start (not enough graphics memory, for example). It goes on without them now, and vkPost says why
+- Upscaling, Auto HDR and frame generation never came on in programs that only make a new swapchain when they get no image of the old one, for example when a native Wayland window went to fullscreen, or after a change in the menu (mpv, and everything else that uses libplacebo). At a low frame rate they also took longer than needed: it's a few seconds at most now
+- Programs that look at the graphics cards without opening a window got an extension from vkPost that only goes with windows, which Vulkan's validation layers complain about
 
 ### Tests
 - Supersampling: the option and the list of resolutions in the unit tests, the filter in the effect tests, its swapchains in the stress tests, switched while a program runs and in resized Wayland windows, with Auto HDR and the depth buffer, and Direct3D 9, 11 and 12 programs in GE-Proton
 - Supersampling in OpenGL games made for Linux: `tests/run-gl-supersampling-tests.sh`, with what the game sees, what the screen shows and where the mouse is, and the numbers for many screens and factors in the unit tests
+- Programs that only make a new swapchain when they get no image of the old one, OpenGL programs that use X11 in other ways than SDL and GLFW, and Vulkan without windows
 - Every Vulkan call of vkPost fails or crashes with `upscale` and supersampling, too, and what a resized window shows afterwards
 
 ## 1.4.0

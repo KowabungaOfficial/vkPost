@@ -9,6 +9,8 @@
 //   multi       two swapchains presented with one vkQueuePresentKHR call, and one at a time
 //   threads     two devices presenting from two threads at the same time
 //   reload      rewrite VKPOST_CONFIG_FILE while presenting, so the effect chain is rebuilt again and again
+//   acquire     the config changes once so that a new swapchain is needed, and the program doesn't look at what
+//               vkQueuePresentKHR says: acquire 1 with vkAcquireNextImageKHR, 2 with vkAcquireNextImage2KHR
 //   leak        destroy the device without destroying its swapchain first (seen in the wild)
 //   images      vkGetSwapchainImagesKHR with too small arrays (VK_INCOMPLETE) and repeated calls
 //   devices     create and destroy devices and swapchains in a loop
@@ -178,6 +180,9 @@ namespace
         VkExtent2D                   requested  = {};
         int                          formatUsed = 0;
         int                          recreated  = 0; // after VK_SUBOPTIMAL_KHR
+        // like programs that don't look at what vkQueuePresentKHR says, and make a new one when they can't get an image of
+        // this one: 1 with vkAcquireNextImageKHR, 2 with vkAcquireNextImage2KHR
+        int onAcquire = 0;
         // the image scenario: the picture (RGB) and the buffer of it in the swapchain's size and format
         const std::vector<uint8_t>* picture       = nullptr;
         uint32_t                    pictureWidth  = 0;
@@ -377,7 +382,24 @@ namespace
             CHECK(vkWaitForFences(device, 1, &fences[slot], VK_TRUE, UINT64_MAX));
 
             uint32_t index;
-            CHECK(vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, acquired[slot], VK_NULL_HANDLE, &index));
+            const auto acquire = [&]() {
+                VkAcquireNextImageInfoKHR info = {VK_STRUCTURE_TYPE_ACQUIRE_NEXT_IMAGE_INFO_KHR};
+                info.swapchain                 = swapchain;
+                info.timeout                   = UINT64_MAX;
+                info.semaphore                 = acquired[slot];
+                info.deviceMask                = 1;
+                return onAcquire == 2 ? vkAcquireNextImage2KHR(device, &info, &index)
+                                      : vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, acquired[slot], VK_NULL_HANDLE, &index);
+            };
+            VkResult result = acquire();
+            if (onAcquire && result == VK_ERROR_OUT_OF_DATE_KHR)
+            {
+                create(pDevice, surface, requested, true, formatUsed);
+                recreated++;
+                slot   = frame % 2;
+                result = acquire();
+            }
+            CHECK(result);
             CHECK(vkResetFences(device, 1, &fences[slot]));
 
             VkCommandBuffer cb = commandBuffers[slot];
@@ -446,7 +468,11 @@ namespace
             info.pSwapchains        = &swapchain;
             info.pImageIndices      = &lastImage;
             VkResult result         = vkQueuePresentKHR(pDevice->queue, &info);
+            if (onAcquire && result == VK_ERROR_OUT_OF_DATE_KHR)
+                return;
             CHECK(result);
+            if (onAcquire)
+                return;
             // like a game: vkPost asks for a new swapchain (Auto HDR or upscaling turned on or off)
             if (result == VK_SUBOPTIMAL_KHR)
             {
@@ -708,6 +734,40 @@ namespace
         return 0;
     }
 
+    // the config changes once, and the program only finds out when it asks for an image
+    int acquire(int function)
+    {
+        const char* path   = std::getenv("VKPOST_CONFIG_FILE");
+        const char* config = std::getenv("VKPOST_STRESS_CHAINS");
+        if (!path || !config)
+        {
+            std::fprintf(stderr, "acquire needs VKPOST_CONFIG_FILE and VKPOST_STRESS_CHAINS\n");
+            return 2;
+        }
+        Context   c = init();
+        Device    d;
+        Swapchain s;
+        d.create(c.physical, false);
+        VkSurfaceKHR surface = createSurface(c.instance);
+        s.onAcquire          = function;
+        s.create(&d, surface, {320, 200}, false);
+        for (int i = 0; i < 20; i++)
+            s.present();
+        std::ofstream(path) << "effects = " << config << "\n";
+        int after = 0;
+        for (int i = 0; i < 5000 && after < 300; i++)
+        {
+            s.present();
+            after += s.recreated > 0;
+        }
+        std::printf("made the swapchain again %d times\n", s.recreated);
+        s.destroy();
+        d.destroy();
+        vkDestroySurfaceKHR(c.instance, surface, nullptr);
+        vkDestroyInstance(c.instance, nullptr);
+        return s.recreated == 1 ? 0 : 3;
+    }
+
     int leak()
     {
         Context   c = init();
@@ -816,6 +876,8 @@ int main(int argc, char** argv)
         result = threads(argc > 2 ? std::atoi(argv[2]) : 100);
     else if (scenario == "reload")
         result = reload();
+    else if (scenario == "acquire")
+        result = acquire(argc > 2 ? std::atoi(argv[2]) : 1);
     else if (scenario == "image" && argc > 2)
         result = image(argv[2], argc > 3 ? std::atoi(argv[3]) : 10);
     else if (scenario == "leak")

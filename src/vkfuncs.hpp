@@ -46,6 +46,7 @@
     FORVKFUNC(AllocateCommandBuffers) \
     FORVKFUNC(AllocateDescriptorSets) \
     FORVKFUNC(AcquireNextImageKHR) \
+    FORVKFUNC(AcquireNextImage2KHR) \
     FORVKFUNC(AllocateMemory) \
     FORVKFUNC(BeginCommandBuffer) \
     FORVKFUNC(BindBufferMemory) \

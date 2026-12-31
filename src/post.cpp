@@ -294,6 +294,17 @@ namespace vkPost
         return it == hookDevices.end() ? nullptr : it->second;
     }
 
+    // The swapchain that vkQueuePresentKHR called out of date, to have the game make a new one. A graphics driver doesn't take
+    // that back: it doesn't give an image of it either, and that's where many programs notice (all that use libplacebo, for
+    // one). So vkPost doesn't, once. More often would stop a game that goes on with it.
+    std::atomic<uint64_t> outOfDate{0};
+
+    bool isOutOfDate(VkSwapchainKHR swapchain)
+    {
+        uint64_t number = (uint64_t) swapchain;
+        return number && outOfDate.load(std::memory_order_relaxed) == number && outOfDate.compare_exchange_strong(number, 0);
+    }
+
     LogicalDevice* findDevice(void* key)
     {
         auto it = deviceMap.find(key);
@@ -964,6 +975,7 @@ namespace vkPost
         {
             pLogicalSwapchain->recreateRequested = newSwapchain;
             pLogicalSwapchain->recreatePresents  = 0;
+            pLogicalSwapchain->recreateAsked     = 0;
         }
         // a native Wayland game is told the size for that swapchain (the window's own to stop upscaling), only then
         auto waylandUpscale = waylandUpscales.find(pLogicalSwapchain->swapchainCreateInfo.surface);
@@ -1344,13 +1356,15 @@ namespace vkPost
         modifiedCreateInfo.pApplicationInfo = &appInfo;
 
         // Auto HDR needs the HDR color spaces of swapchains (VK_EXT_swapchain_colorspace). If the driver doesn't have the
-        // extension the instance is created as the application asked for it.
+        // extension the instance is created as the application asked for it, and also if it's one without windows (programs
+        // that look for the graphics cards): the extension needs VK_KHR_surface.
         std::vector<const char*> extensions(pCreateInfo->ppEnabledExtensionNames,
                                             pCreateInfo->ppEnabledExtensionNames + pCreateInfo->enabledExtensionCount);
-        const bool hadColorspace = std::any_of(extensions.begin(), extensions.end(), [](const char* e) {
-            return std::strcmp(e, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME) == 0;
-        });
-        if (!hadColorspace)
+        const auto has = [&](const char* name) {
+            return std::any_of(extensions.begin(), extensions.end(), [&](const char* e) { return std::strcmp(e, name) == 0; });
+        };
+        const bool addColorspace = has(VK_KHR_SURFACE_EXTENSION_NAME) && !has(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+        if (addColorspace)
         {
             extensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
             modifiedCreateInfo.enabledExtensionCount   = static_cast<uint32_t>(extensions.size());
@@ -1359,7 +1373,7 @@ namespace vkPost
         // the layers below advance the link info: it is set back for a second try
         VkLayerInstanceLink* nextLink = layerCreateInfo->u.pLayerInfo;
         VkResult             ret      = createFunc(&modifiedCreateInfo, pAllocator, pInstance);
-        if (ret == VK_ERROR_EXTENSION_NOT_PRESENT && !hadColorspace)
+        if (ret == VK_ERROR_EXTENSION_NOT_PRESENT && addColorspace)
         {
             Logger::debug("VK_EXT_swapchain_colorspace isn't there, the instance is created without it (no Auto HDR)");
             layerCreateInfo->u.pLayerInfo              = nextLink;
@@ -3097,14 +3111,22 @@ namespace vkPost
                 if (pLogicalSwapchain && pLogicalSwapchain->recreateRequested)
                 {
                     // the first time with a message; games that only make a new swapchain later (some only on
-                    // VK_ERROR_OUT_OF_DATE_KHR, or after a while) are asked again every two seconds or so, and from the
-                    // third time with VK_ERROR_OUT_OF_DATE_KHR (games like vkcube only make a new one for
+                    // VK_ERROR_OUT_OF_DATE_KHR, or after a while) are asked again after 120 frames or two seconds, and from
+                    // the third time with VK_ERROR_OUT_OF_DATE_KHR (games like vkcube only make a new one for
                     // VK_SUBOPTIMAL_KHR when the window's size changed; the frame was shown all the same)
-                    if (pLogicalSwapchain->recreatePresents == 0 && !pLogicalSwapchain->recreateMessage.empty())
-                        notify(pLogicalSwapchain->recreateMessage);
-                    if (pLogicalSwapchain->recreatePresents % 120 == 0)
-                        presented = pLogicalSwapchain->recreatePresents >= 240 ? VK_ERROR_OUT_OF_DATE_KHR : VK_SUBOPTIMAL_KHR;
-                    pLogicalSwapchain->recreatePresents++;
+                    LogicalSwapchain& chain = *pLogicalSwapchain;
+                    const auto        now   = std::chrono::steady_clock::now();
+                    if (chain.recreateAsked == 0 && !chain.recreateMessage.empty())
+                        notify(chain.recreateMessage);
+                    if (chain.recreateAsked == 0 || ++chain.recreatePresents >= 120 || now - chain.recreateAskedAt >= std::chrono::seconds(2))
+                    {
+                        presented              = chain.recreateAsked >= 2 ? VK_ERROR_OUT_OF_DATE_KHR : VK_SUBOPTIMAL_KHR;
+                        chain.recreatePresents = 0;
+                        chain.recreateAskedAt  = now;
+                        chain.recreateAsked++;
+                        if (presented == VK_ERROR_OUT_OF_DATE_KHR)
+                            outOfDate = (uint64_t) pPresentInfo->pSwapchains[i];
+                    }
                 }
             }
         }
@@ -3195,10 +3217,27 @@ namespace vkPost
         return result;
     }
 
+    // (without the lock: the game may wait here for an image)
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_AcquireNextImageKHR(
+        VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout, VkSemaphore semaphore, VkFence fence, uint32_t* pImageIndex)
+    {
+        if (isOutOfDate(swapchain))
+            return VK_ERROR_OUT_OF_DATE_KHR;
+        return findHookDevice(GetKey(device))->vkd.AcquireNextImageKHR(device, swapchain, timeout, semaphore, fence, pImageIndex);
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_AcquireNextImage2KHR(VkDevice device, const VkAcquireNextImageInfoKHR* pAcquireInfo, uint32_t* pImageIndex)
+    {
+        if (isOutOfDate(pAcquireInfo->swapchain))
+            return VK_ERROR_OUT_OF_DATE_KHR;
+        return findHookDevice(GetKey(device))->vkd.AcquireNextImage2KHR(device, pAcquireInfo, pImageIndex);
+    }
+
     VKAPI_ATTR void VKAPI_CALL vkPost_DestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, const VkAllocationCallbacks* pAllocator)
     {
         if (!swapchain)
             return;
+        isOutOfDate(swapchain); // (another one can get its number)
 
         scoped_lock l(globalLock);
         // we need to delete the infos of the oldswapchain
@@ -4298,6 +4337,7 @@ extern "C"
     GETPROCADDR(GetPhysicalDeviceSurfaceCapabilitiesKHR); \
     GETPROCADDR(GetPhysicalDeviceSurfaceCapabilities2KHR); \
     GETPROCADDR(GetSwapchainImagesKHR); \
+    GETPROCADDR(AcquireNextImageKHR); \
     GETPROCADDR(QueuePresentKHR); \
     GETPROCADDR(DestroySwapchainKHR); \
 \
@@ -4351,6 +4391,10 @@ extern "C"
             vkPost::LogicalDevice* pLogicalDevice = vkPost::findDevice(vkPost::GetKey(device));
             if (!pLogicalDevice)
                 return nullptr;
+            if (!vkPost::bypassEnabled)
+            {
+                GETPROCADDR_IF_SUPPORTED(AcquireNextImage2KHR);
+            }
             if (vkPost::depthHooksEnabled)
             {
                 GETPROCADDR_IF_SUPPORTED(CreateRenderPass2);
