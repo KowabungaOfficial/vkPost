@@ -528,7 +528,7 @@ On X11 and XWayland, DXVK and VKD3D-Proton games render at the resolution set in
 - Play in fullscreen. In a window the game renders as many pixels as before, so with `supersampling = 2` its window is half as wide and high; make it larger.
 - On Wayland the game uses XWayland while supersampling is on. Without XWayland it runs as before, and the log says so.
 - It works in games that open their window with SDL, GLFW or X11, which is nearly every one: tested with SuperTuxKart, OpenArena, SuperTux, Teeworlds, Extreme Tux Racer and programs made with SDL 1.2 to 3, GLFW, Godot, LWJGL 2 and 3 (Minecraft's libraries), Allegro, SFML, freeglut, Irrlicht, Panda3D and OpenSceneGraph. The mouse, the settings menu and overlays like MangoHud work as before.
-- You turn as fast as without supersampling in most games. In some older ones (made with SDL 1.2 or LWJGL 2, like Minecraft up to 1.12) the mouse gets faster by the factor: make it slower in their settings.
+- The mouse turns you as far as without supersampling. Only in Java games with LWJGL 2 (Minecraft up to 1.12) it gets faster by the factor: make it slower in the game's settings.
 - OpenGL games written in Rust (with winit) stay as they are: they talk to the X server in a way of their own. In Vulkan they work like all others.
 
 **Windows games** (Direct3D, Vulkan or OpenGL) choose their resolution themselves, from a list. With Proton 10 or later that list has the larger one then:
