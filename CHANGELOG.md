@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.5.2
+
+### New
+- Supersampling in Windows games makes Proton's Windows desktop larger, so the game finds a screen with more pixels from its start ([#80](https://github.com/KowabungaOfficial/vkPost/issues/80)). Most games render at the larger size by themselves then, also those that only have borderless windows, which couldn't be supersampled before. It works with several screens and with settings for a single game
+
+### Fixed
+- Games that don't allow a resolution larger than the desktop's went back to the old one after it was chosen: Life is Strange: True Colors and others made with Unreal Engine
+- In Windows games on X11 and XWayland, supersampling at 2 or 4 cost as much as it should, but edges were as rough as without it: Proton takes single pixels of the larger picture and leaves out all others. vkPost scales the picture down with its own filter now, like in games made for Linux
+- In Proton's native Wayland mode the desktop scaled the larger picture down. vkPost does it now, and the effects run on the screen's pixels
+- `supersamplingSharpness` did nothing in Windows games. It works in Direct3D and Vulkan games now, also when it's changed while the game runs
+
+### Tests
+- Direct3D programs in GE-Proton that take the desktop's size, and lines as fine as their pixels, which must be an even gray on the screen, on X11 and Wayland, 64 and 32-bit
+- What Wine writes about its desktop, with several screens, in the unit tests
+
+### Packages
+- The Gentoo overlay has the ebuild of 1.5.1
+
 ## 1.5.1
 
 ### Fixed

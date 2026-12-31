@@ -42,6 +42,9 @@ namespace vkPost
         VkDeviceMemory          gameImageMemory = VK_NULL_HANDLE;
         std::shared_ptr<Effect> downscale;        // with the effects (built again with them, for its settings)
         std::shared_ptr<Effect> defaultDownscale; // without them
+        // vkPost's filter in Proton (proton_scale.hpp), which scales the game's picture down to this swapchain: the sharpness it was
+        // made with, below 0 if there is none
+        float protonSharpness = -1.0f;
         // Frames vkPost presents between the game's (presentation.hpp): black frame insertion, the CRT beam simulator
         // and frame generation, fixed for a swapchain (they change its image count and present mode)
         PresentationMode presentation;

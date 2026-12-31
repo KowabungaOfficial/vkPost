@@ -3057,6 +3057,39 @@ namespace
         CHECK(!addSupersampledMode(list.data(), list.size() / 220, 220, parseSupersampling("2"), w, h) && list == other);
         list = modes({{800, 600}, {1920, 1080}});
         CHECK(!addSupersampledMode(list.data(), list.size() / 220, 220, parseSupersampling("2"), w, h) && sizes(list, 32) == "800x600 1920x1080 ");
+
+        // the desktop: what Wine writes about a screen, a DEVMODEW from its 72nd byte on
+        auto settings = [](int32_t x, int32_t y, uint32_t width, uint32_t height) {
+            std::vector<unsigned char> data(148, 7);
+            std::memcpy(&data[4], &x, 4);
+            std::memcpy(&data[8], &y, 4);
+            std::memcpy(&data[100], &width, 4);
+            std::memcpy(&data[104], &height, 4);
+            return data;
+        };
+        auto larger = [&](const char* option, std::vector<unsigned char> data, const ScreenSettings& first = {}, const ScreenSettings& firstLarger = {}) {
+            ScreenSettings screen;
+            if (!screen.read(data.data(), data.size()) || !screen.enlarge(parseSupersampling(option), first, firstLarger))
+                return std::vector<unsigned char>();
+            screen.write(data.data());
+            return data;
+        };
+        CHECK(larger("2", settings(0, 0, 1920, 1080)) == settings(0, 0, 3840, 2160));
+        CHECK(larger("1.25", settings(0, 0, 1366, 768)) == settings(0, 0, 1708, 960));
+        CHECK(larger("2", settings(0, 0, 1080, 1920)) == settings(0, 0, 2160, 3840));
+        CHECK(larger("off", settings(0, 0, 1920, 1080)).empty());
+        CHECK(larger("1280x720", settings(0, 0, 1920, 1080)).empty());
+        // more screens: beside the first, below it, on its left and above it, without gaps
+        ScreenSettings first, firstLarger;
+        first.width = 1920, first.height = 1080, firstLarger.width = 3840, firstLarger.height = 2160;
+        CHECK(larger("2", settings(1920, 0, 1280, 720), first, firstLarger) == settings(3840, 0, 2560, 1440));
+        CHECK(larger("2", settings(0, 1080, 1280, 720), first, firstLarger) == settings(0, 2160, 2560, 1440));
+        CHECK(larger("2", settings(-1280, 360, 1280, 720), first, firstLarger) == settings(-2560, 720, 2560, 1440));
+        CHECK(larger("3840x2160", settings(1920, 0, 2560, 1440), first, firstLarger) == settings(3840, 0, 3840, 2160));
+        CHECK(larger("3840x2160", settings(-2560, 0, 2560, 1440), first, firstLarger) == settings(-3840, 0, 3840, 2160));
+        CHECK(larger("2", settings(1920, 0, 1280, 720)) == settings(3840, 0, 2560, 1440)); // before the first one is known
+        ScreenSettings nothing;
+        CHECK(!nothing.read(settings(0, 0, 1920, 1080).data(), 147) && !nothing.read(settings(0, 0, 0, 1080).data(), 148) && !nothing.read(nullptr, 148));
     }
 
     void testHdrCalibration()

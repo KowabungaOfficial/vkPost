@@ -61,6 +61,7 @@
 #include "effect_grain.hpp"
 #include "effect_rcas.hpp"
 #include "effect_upscale.hpp"
+#include "proton_scale.hpp"
 #include "supersampling.hpp"
 #include "presentation.hpp"
 #include "program_end.hpp"
@@ -109,6 +110,7 @@ namespace vkPost
     std::unordered_map<void*, uint32_t>                                   instanceVersionMap;
     std::unordered_map<void*, std::shared_ptr<LogicalDevice>>             deviceMap;
     std::unordered_map<VkSwapchainKHR, std::shared_ptr<LogicalSwapchain>> swapchainMap;
+    VkSwapchainKHR                                                        newestSwapchain = VK_NULL_HANDLE;
     std::unordered_map<VkSurfaceKHR, wl_display*>                        waylandSurfaces; // for Wayland key input
     // Upscaling in a native Wayland window, whose size the game chooses: the size of the game's first swapchain is the
     // window's. It is asked to make a new one, and told a smaller size for that one, once: a size that stays would keep the
@@ -772,6 +774,31 @@ namespace vkPost
         return inWine() || isD3d(pLogicalDevice);
     }
 
+    // Supersampling with Wine's Wayland driver: the size of the screen for a game that renders at the size of the larger desktop
+    // that supersampling gave it (gl/supersampled_modes.hpp), {0, 0} if it doesn't. Wine would send the large picture to the
+    // compositor, which scales it down as it likes; this way vkPost does it, with its own filter, and the effects run on the
+    // screen's pixels.
+    VkExtent2D wineWaylandSupersampled(VkExtent2D asked)
+    {
+        const Supersampling supersampling = parseSupersampling(pConfig->getOption<std::string>("supersampling", "off"));
+        if (!supersampling.on() || (!failedScaling.empty() && failedScaling == scalingSettings()))
+            return {0, 0};
+#if VKPOST_WAYLAND
+        for (const auto& [width, height] : waylandScreenSizes())
+        {
+            VkExtent2D size = {width, height};
+            supersampling.scale(size.width, size.height);
+            size.width += size.width & 1;
+            size.height += size.height & 1;
+            if (width && height && sameExtent(size, asked) && !sameExtent(size, {width, height}))
+                return {width, height};
+        }
+#else
+        (void) asked;
+#endif
+        return {0, 0};
+    }
+
     // supersampling in a Windows game: how it's done there, said once, and on the screen when it was
     // turned on while the game runs
     void tellSupersampling(const LogicalSwapchain* pLogicalSwapchain)
@@ -793,9 +820,9 @@ namespace vkPost
         // the library of the vkpost command puts the resolution into the game's list, and says so
         if (!dlsym(RTLD_DEFAULT, "vkPostAddsModes"))
             Logger::warn("supersampling: a Windows game renders at the resolution set in it. Start it with vkpost %command% (and Proton 10 or "
-                         "later), then " + resolution + " is in its list of resolutions");
+                         "later), then the game finds a screen of " + resolution);
         if (!starting)
-            control.notify("supersampling: start the game again, then choose " + resolution + " in its settings");
+            control.notify("supersampling: start the game again, if needed choose " + resolution + " in its settings");
     }
 
     // the first pass with supersampling, into the images of the window's size that the effects read
@@ -945,6 +972,10 @@ namespace vkPost
         {
             pLogicalSwapchain->effectErrors.push_back(pLogicalSwapchain->upscaleError);
         }
+        else if (pLogicalSwapchain->supersampled && isWindowsGame(pLogicalDevice))
+        {
+            // it chose the size it renders at itself, and is scaled down as long as it does
+        }
         else if ((upscaleMode != UpscaleMode::Off || scaled) && !(upscaleMode == UpscaleMode::Supersample && pLogicalSwapchain->scaledBefore))
         {
             // (the size it has already: nothing to scale, nothing to ask for)
@@ -959,7 +990,11 @@ namespace vkPost
         const bool             newPresentation = configured != pLogicalSwapchain->presentation;
         const bool             newAutoHdr =
             (autoHdrListed && !pLogicalSwapchain->autoHdr && pLogicalSwapchain->hdrAvailable) || (!autoHdrListed && pLogicalSwapchain->autoHdr);
-        const bool newSwapchain = newAutoHdr || newUpscale || newPresentation;
+        // the filter in Proton (on X11) has its sharpness from when the swapchain was made
+        const bool newProtonFilter = pLogicalSwapchain->protonSharpness >= 0.0f
+                                     && std::abs(pLogicalSwapchain->protonSharpness - pConfig->getOption<float>("supersamplingSharpness", 0.7f)) > 0.001f
+                                     && parseSupersampling(pConfig->getOption<std::string>("supersampling", "off")).on();
+        const bool newSwapchain    = newAutoHdr || newUpscale || newPresentation || newProtonFilter;
         if (newAutoHdr)
             pLogicalSwapchain->recreateMessage = pLogicalSwapchain->autoHdr ? "autohdr off: the window goes back to SDR" : "autohdr: the window switches to HDR";
         else if (newPresentation)
@@ -971,6 +1006,8 @@ namespace vkPost
                                                  : upscaleMode != UpscaleMode::Off       ? "upscale: a new swapchain for the new size"
                                                  : pLogicalSwapchain->supersampled       ? "supersampling off"
                                                                                          : "upscale off";
+        else if (newProtonFilter)
+            pLogicalSwapchain->recreateMessage = "supersampling: a new swapchain for the new sharpness";
         if (newSwapchain != pLogicalSwapchain->recreateRequested)
         {
             pLogicalSwapchain->recreateRequested = newSwapchain;
@@ -1922,14 +1959,19 @@ namespace vkPost
         bool              supersampled = false; // the same with a larger size, and the first pass scales it down
         bool              scaledBefore = false;
         std::string       upscaleError;
-        const UpscaleMode upscaleMode = configuredUpscale(isWindowsGame(pLogicalDevice));
-        const bool        larger      = upscaleMode == UpscaleMode::Supersample;
-        const std::string option      = larger ? "supersampling" : "upscale";
         VkExtent2D        window      = capabilities.currentExtent;
         const bool        zink        = pLogicalDevice->instance != VK_NULL_HANDLE && zinkInstances.count(GetKey(pLogicalDevice->instance));
         bool              refused     = false;
         const bool        wine        = haveCapabilities && window.width == 0xFFFFFFFF && !zink && inWineWayland();
-        if (wine)
+        const VkExtent2D  wineScreen  = wine ? wineWaylandSupersampled(pCreateInfo->imageExtent) : VkExtent2D{0, 0};
+        const UpscaleMode upscaleMode = wineScreen.width ? UpscaleMode::Supersample : configuredUpscale(isWindowsGame(pLogicalDevice));
+        const bool        larger      = upscaleMode == UpscaleMode::Supersample;
+        const std::string option      = larger ? "supersampling" : "upscale";
+        if (wineScreen.width)
+        {
+            window = wineScreen;
+        }
+        else if (wine)
         {
             window = upscaleMode != UpscaleMode::Off ? wineWaylandOutput(pCreateInfo->imageExtent) : VkExtent2D{0, 0};
         }
@@ -2160,6 +2202,7 @@ namespace vkPost
         pLogicalSwapchain->x11Window                                 = x11Window != x11Windows.end() ? x11Window->second : 0;
 
         swapchainMap[*pSwapchain] = pLogicalSwapchain;
+        newestSwapchain           = *pSwapchain;
 
         // the record of this run
         RunRecord& record = runRecord();
@@ -4005,6 +4048,39 @@ namespace vkPost
         return pLogicalDevice->vkd.QueueSubmit2KHR(queue, submitCount, pSubmits, fence);
     }
 
+    // Only in Wine and Proton: with supersampling, the shader that scales the game's picture down to its X11 window is replaced
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateShaderModule(VkDevice                        device,
+                                                             const VkShaderModuleCreateInfo* pCreateInfo,
+                                                             const VkAllocationCallbacks*    pAllocator,
+                                                             VkShaderModule*                 pShaderModule)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(device));
+        if (!turnedOff && isProtonScaleShader(pCreateInfo->pCode, pCreateInfo->codeSize))
+        {
+            scoped_lock l(globalLock);
+            if (parseSupersampling(pConfig->getOption<std::string>("supersampling", "off")).on())
+            {
+                const float                 sharpness  = pConfig->getOption<float>("supersamplingSharpness", 0.7f);
+                const std::vector<uint32_t> code       = protonScaleShader(sharpness);
+                VkShaderModuleCreateInfo    createInfo = *pCreateInfo;
+                createInfo.codeSize                    = code.size() * sizeof(uint32_t);
+                createInfo.pCode                       = code.data();
+                if (pLogicalDevice->vkd.CreateShaderModule(device, &createInfo, pAllocator, pShaderModule) == VK_SUCCESS)
+                {
+                    static bool told = false;
+                    if (!told)
+                        Logger::info("supersampling: vkPost's filter scales the game's picture down, instead of Proton's");
+                    told = true;
+                    // Proton makes it right after the swapchain that it's for
+                    if (LogicalSwapchain* pLogicalSwapchain = findSwapchain(newestSwapchain))
+                        pLogicalSwapchain->protonSharpness = sharpness;
+                    return VK_SUCCESS;
+                }
+            }
+        }
+        return pLogicalDevice->vkd.CreateShaderModule(device, pCreateInfo, pAllocator, pShaderModule);
+    }
+
     // Upscaling: the game is told that the window is smaller (renderScale, renderResolution), so it renders at that size, or
     // larger for supersampling;
     // the swapchain gets the window's size (vkPost_CreateSwapchainKHR). On X11 and XWayland that size is known; on native
@@ -4329,6 +4405,10 @@ extern "C"
     }
 
 #define INTERCEPT_EFFECT_CALLS \
+    if (vkPost::inWine()) \
+    { \
+        GETPROCADDR(CreateShaderModule); \
+    } \
     GETPROCADDR(CreateWaylandSurfaceKHR); \
     GETPROCADDR(CreateXlibSurfaceKHR); \
     GETPROCADDR(CreateXcbSurfaceKHR); \

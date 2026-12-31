@@ -3,8 +3,8 @@
 // D3D11) or VKD3D-Proton (D3D12), it presents with Vulkan, so vkPost's layer applies its effects to it.
 //
 //   x86_64-w64-mingw32-gcc -O2 -o dxtest.exe dxtest.c -ld3d9 -ld3d11 -ld3d12 -ldxgi
-//   dxtest.exe --api d3d9|d3d11|d3d12 [--frames N] [--faults 1] [--input 1|2] [--depth 1]
-//             [--size WxH] [--fullscreen 1] (the display mode changes to that size)
+//   dxtest.exe --api d3d9|d3d11|d3d12 [--frames N] [--faults 1] [--input 1|2|3] [--depth 1] [--lines 1]
+//             [--size WxH|desktop] [--fullscreen 1] (the display mode changes to that size)
 //             [--exit MILLISECONDS] (another thread ends the program then, while this one draws)
 //
 // --faults 1: another thread makes invalid memory accesses all the time and handles them, as games and their copy
@@ -44,8 +44,9 @@ static const float BLUE[4] = {0.2f, 0.2f, 0.8f, 1.0f};
         }                                                                                                              \
     } while (0)
 
+// --lines 1 (Direct3D 9): lines as fine as the program's pixels in the lower half, to see how the picture is scaled
 // --input 1: prints the keys and clicks the program gets. 2: it also has the mouse for itself like a first-person game
-// (hidden, held in the window, its movements read as raw input), and prints the movements
+// (hidden, held in the window, its movements read as raw input), and prints the movements. 3: where the clicks are
 static int  printInput;
 static HWND gameWindow;
 
@@ -67,6 +68,7 @@ static void takeMouse(HWND window)
 // --depth 1: draws a scene (3000 vertices) with a depth of 0.25, clears the depth to 1.0 and draws a weapon (6 vertices),
 // like many games
 static int drawDepth;
+static int drawLines;
 #define SCENE_VERTICES  3000
 #define WEAPON_VERTICES 6
 
@@ -93,7 +95,12 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPA
         {
             case WM_KEYDOWN: printf("input: key %02x down\n", (unsigned) wParam); break;
             case WM_KEYUP: printf("input: key %02x up\n", (unsigned) wParam); break;
-            case WM_LBUTTONDOWN: printf("input: click\n"); break;
+            case WM_LBUTTONDOWN:
+                if (printInput == 3)
+                    printf("input: click at %d %d\n", (int) (short) LOWORD(lParam), (int) (short) HIWORD(lParam));
+                else
+                    printf("input: click\n");
+                break;
             case WM_MOUSEWHEEL: printf("input: wheel\n"); break;
             case WM_KILLFOCUS: printf("input: lost the focus\n"); break;
             case WM_INPUT:
@@ -179,6 +186,19 @@ static void runD3D9(HWND window, int frames)
     {
         CHECK(IDirect3DDevice9_Clear(device, 1, &top, D3DCLEAR_TARGET, D3DCOLOR_XRGB(204, 51, 51), 1.0f, 0));
         CHECK(IDirect3DDevice9_Clear(device, 1, &bottom, D3DCLEAR_TARGET, D3DCOLOR_XRGB(51, 51, 204), 1.0f, 0));
+        if (drawLines)
+        {
+            // in the lower half: white and black lines of one pixel, and below them single lines of three pixels
+            static D3DRECT lines[16384];
+            const D3DRECT  half  = {0, HEIGHT / 2, WIDTH, HEIGHT};
+            DWORD          count = 0;
+            for (int x = 0; x + 1 < WIDTH && count < 16000; x += 2)
+                lines[count++] = (D3DRECT) {x, HEIGHT / 2, x + 1, HEIGHT * 3 / 4};
+            for (int x = 16; x + 3 < WIDTH && count < 16384; x += 32)
+                lines[count++] = (D3DRECT) {x, HEIGHT * 3 / 4, x + 3, HEIGHT};
+            CHECK(IDirect3DDevice9_Clear(device, 1, &half, D3DCLEAR_TARGET, D3DCOLOR_XRGB(0, 0, 0), 1.0f, 0));
+            CHECK(IDirect3DDevice9_Clear(device, count, lines, D3DCLEAR_TARGET, D3DCOLOR_XRGB(255, 255, 255), 1.0f, 0));
+        }
         if (drawDepth)
         {
             // outside of the window
@@ -498,8 +518,18 @@ int main(int argc, char** argv)
             printInput = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--depth"))
             drawDepth = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--lines"))
+            drawLines = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--size"))
-            sscanf(argv[i + 1], "%dx%d", &WIDTH, &HEIGHT);
+        {
+            // the desktop's: like a game in borderless fullscreen
+            if (sscanf(argv[i + 1], "%dx%d", &WIDTH, &HEIGHT) != 2)
+            {
+                WIDTH  = GetSystemMetrics(SM_CXSCREEN);
+                HEIGHT = GetSystemMetrics(SM_CYSCREEN);
+            }
+            printf("size: %dx%d\n", WIDTH, HEIGHT);
+        }
         else if (!strcmp(argv[i], "--exit"))
             exitAfter = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--fullscreen"))

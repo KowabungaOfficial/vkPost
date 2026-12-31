@@ -34,6 +34,21 @@ namespace vkPost
     // modes: count of Windows' DEVMODEW of size bytes. False, and nothing is changed, if it isn't such a list, or there's
     // nothing to change; width and height are the new size.
     bool addSupersampledMode(void* modes, size_t count, size_t size, const Supersampling& supersampling, uint32_t& width, uint32_t& height);
+
+    // The same for the desktop itself: what Wine keeps of a screen's settings in its registry, the end of a DEVMODEW from
+    // dmFields on.
+    struct ScreenSettings
+    {
+        int32_t  x = 0, y = 0;
+        uint32_t width = 0, height = 0;
+
+        // Larger for supersampling, false if it doesn't change. first: the screen at 0, 0 as it was, and larger (both the same if
+        // it isn't known yet): the screens beside it and below it move, so that they don't overlap
+        bool enlarge(const Supersampling& supersampling, const ScreenSettings& first, const ScreenSettings& firstLarger);
+        // false if these bytes aren't such settings
+        bool read(const void* data, size_t bytes);
+        void write(void* data) const;
+    };
 } // namespace vkPost
 
 #endif // SUPERSAMPLING_HPP_INCLUDED

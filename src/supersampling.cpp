@@ -154,4 +154,50 @@ namespace vkPost
         }
         return false;
     }
+
+    namespace
+    {
+        // dmFields is at 72
+        constexpr size_t settingsBytes = modeBytes - 72, settingsXAt = 76 - 72, settingsYAt = 80 - 72, settingsWidthAt = modeWidthAt - 72,
+                         settingsHeightAt = modeHeightAt - 72;
+    } // namespace
+
+    bool ScreenSettings::read(const void* data, size_t bytes)
+    {
+        if (!data || bytes != settingsBytes)
+            return false;
+        const unsigned char* settings = static_cast<const unsigned char*>(data);
+
+        x      = valueAt<int32_t>(settings, settingsXAt);
+        y      = valueAt<int32_t>(settings, settingsYAt);
+        width  = valueAt<uint32_t>(settings, settingsWidthAt);
+        height = valueAt<uint32_t>(settings, settingsHeightAt);
+        return width > 0 && height > 0 && width <= 65535 && height <= 65535;
+    }
+
+    bool ScreenSettings::enlarge(const Supersampling& supersampling, const ScreenSettings& first, const ScreenSettings& firstLarger)
+    {
+        const uint32_t oldWidth = width, oldHeight = height;
+        supersampling.scale(width, height);
+        // even numbers, as every mode has
+        width += width & 1;
+        height += height & 1;
+        if (width <= oldWidth && height <= oldHeight)
+            return false;
+        // a screen on the left or above moves by its own size
+        const bool known = first.width && first.height;
+        auto       moved = [](int32_t at, uint32_t larger, uint32_t before) { return int32_t(std::lround(double(at) * larger / before)); };
+        x                = x > 0 && known ? moved(x, firstLarger.width, first.width) : moved(x, width, oldWidth);
+        y                = y > 0 && known ? moved(y, firstLarger.height, first.height) : moved(y, height, oldHeight);
+        return true;
+    }
+
+    void ScreenSettings::write(void* data) const
+    {
+        unsigned char* settings = static_cast<unsigned char*>(data);
+        std::memcpy(settings + settingsXAt, &x, sizeof(x));
+        std::memcpy(settings + settingsYAt, &y, sizeof(y));
+        std::memcpy(settings + settingsWidthAt, &width, sizeof(width));
+        std::memcpy(settings + settingsHeightAt, &height, sizeof(height));
+    }
 } // namespace vkPost
