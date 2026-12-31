@@ -26,8 +26,12 @@ modules:
     config-opts: &vkpost-config-opts
       - --buildtype=release
       - -Dappend_libdir_vkpost=true
-      # the OpenGL version is loaded with LD_PRELOAD, which a Vulkan layer extension can't do
-      - -Dopengl=false
+      # The vkpost command (bin/vkpost, which isn't in the apps' PATH: they need its full path) loads the OpenGL version
+      # with LD_PRELOAD. $LIB is for the dynamic loader: lib/x86_64-linux-gnu, or lib/i386-linux-gnu in 32-bit programs
+      - -Dopengl=true
+      - -Dgl_preload_path=/usr/lib/extensions/vulkan/vkPost/$LIB/vkpost/libvkpost-gl.so
+      # it's loaded into every program between the app and the game, also in Steam's runtime with a libstdc++ of its own
+      - -Dstatic_libstdcxx=true
     # post-install runs in meson's build folder inside the source
     post-install:
       # used when there is no config of the user's own (~/.var/app/<app id>/config/vkPost/vkPost.conf)

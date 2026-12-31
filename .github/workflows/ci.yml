@@ -468,7 +468,7 @@ jobs:
       - name: Install Flatpak
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder appstream xvfb x11-utils imagemagick vulkan-tools
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder appstream xvfb x11-utils imagemagick vulkan-tools mesa-utils
           # Ubuntu 24.04 doesn't let unprivileged programs like bubblewrap create user namespaces by default
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
@@ -499,8 +499,8 @@ jobs:
           flatpak install --user --noninteractive flathub "org.freedesktop.Platform.GL.default//$BRANCH"
           flatpak list --user
 
-      - name: Make Flatpak test apps with vkcube
-        # stand in for games in Flatpak apps: the host's vkcube in an app on Steam's runtime (freedesktop 26.08)
+      - name: Make Flatpak test apps with vkcube and glxgears
+        # stand in for games in Flatpak apps: the host's vkcube and glxgears in an app on Steam's runtime (freedesktop 26.08)
         # and one on Faugus Launcher's (GNOME 51, based on freedesktop 26.08)
         run: |
           for app in org.vkpost.SandboxTest:org.freedesktop.Platform:org.freedesktop.Sdk:26.08 \
@@ -508,6 +508,7 @@ jobs:
             IFS=: read -r id runtime sdk version <<<"$app"
             dir="$RUNNER_TEMP/$id"
             install -Dm755 /usr/bin/vkcube "$dir/files/bin/vkcube"
+            install -Dm755 "$(readlink -f /usr/bin/glxgears)" "$dir/files/bin/glxgears"
             mkdir -p "$dir/export"
             printf '[Application]\nname=%s\nruntime=%s/x86_64/%s\nsdk=%s/x86_64/%s\ncommand=vkcube\n\n[Context]\nshared=ipc;\nsockets=x11;\n' \
               "$id" "$runtime" "$version" "$sdk" "$version" > "$dir/metadata"
@@ -531,6 +532,12 @@ jobs:
             # the path in the manifest is the one inside the sandbox
             file "$FILES/${lib#/usr/lib/extensions/vulkan/vkPost/}" | tee /dev/stderr | grep -qE "${arch#*:}"
           done
+          # the vkpost command, and the OpenGL library where the dynamic loader looks for it: $LIB is
+          # lib/x86_64-linux-gnu for 64-bit programs in the freedesktop runtime, lib/i386-linux-gnu for 32-bit ones
+          grep -F "default_library='/usr/lib/extensions/vulkan/vkPost/\$LIB/vkpost/libvkpost-gl.so'" "$FILES/bin/vkpost"
+          test -x "$FILES/bin/vkpost"
+          file "$FILES/lib/x86_64-linux-gnu/vkpost/libvkpost-gl.so" | tee /dev/stderr | grep -q 'x86-64'
+          file "$FILES/lib/i386-linux-gnu/vkpost/libvkpost-gl.so" | tee /dev/stderr | grep -qE 'Intel (80386|i386)'
 
       - name: Test in the sandbox
         run: |

@@ -1740,6 +1740,7 @@ doctor_flatpak()
         awk '$1 == "org.freedesktop.Platform.VulkanLayer.vkPost" { print $2 }' | sort -u | tr '\n' ' ')
     if [ -n "$branches" ]; then
         doctor_ok "vkPost's extension is installed for the freedesktop runtime $branches"
+        doctor_info "the vkpost command inside Flatpak apps: /usr/lib/extensions/vulkan/vkPost/bin/vkpost (the full path)"
     else
         doctor_warn "$(printf '%s' "$apps" | tr '\n' ' ') can't use vkPost: Flatpak apps need its extension
 https://github.com/KowabungaOfficial/vkPost#flatpak-flatpak-steam-faugus-launcher-and-other-flatpak-apps"

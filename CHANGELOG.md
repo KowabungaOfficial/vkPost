@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Flatpak apps (Steam, Faugus Launcher, Heroic, Lutris) couldn't use the `vkpost` command: games ended with `No such file or directory: 'vkpost'`, and supersampling in Windows games and everything in OpenGL games were impossible ([#80](https://github.com/KowabungaOfficial/vkPost/issues/80)). The Flatpak extension has the command and the OpenGL version now, 64 and 32-bit. In Flatpak apps it needs its full path, `/usr/lib/extensions/vulkan/vkPost/bin/vkpost`: in Steam's launch options with `%command%` after it, in Faugus Launcher under `Launch Arguments`
+- Flatpak apps that can read your home folder, like Faugus Launcher, use your `~/.config/vkPost/vkPost.conf` when there is no config in the app's own folder, instead of the default settings
+
 ## 1.5.0
 
 ### New
