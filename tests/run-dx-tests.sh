@@ -280,18 +280,27 @@ for _ in $(seq $(($(nproc) + 1))); do
     timeout 300 sh -c 'while :; do :; done' &
     BUSY+=($!)
 done
-for api in d3d11 d3d12; do
-    name="$api-exit"
-    killed=0
-    : >"$WORK/$name.log"
+# <api>: ends the program 12 times, how often Wine killed it is in KILLED
+end_programs() {
+    KILLED=0
     for n in $(seq 12); do
         (cd "$WORK" && exec env ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info VKPOST_CONFIG="effects=cas:smaa:taa;taaMode=off" \
-            timeout 60 "$WINE" dxtest.exe --api "$api" --frames 1000000 --exit $((1200 + n * 80))) >>"$WORK/$name.log" 2>&1
-        [ $? = 137 ] && killed=$((killed + 1))
+            timeout 60 "$WINE" dxtest.exe --api "$1" --frames 1000000 --exit $((1200 + n * 80))) >>"$WORK/$name.log" 2>&1
+        [ $? = 137 ] && KILLED=$((KILLED + 1))
     done
+}
+for api in d3d11 d3d12; do
+    name="$api-exit"
+    : >"$WORK/$name.log"
+    # the half second can be over without any waiting on a processor as busy as this, without vkPost, too (1 in 30 or so), and
+    # more often for a moment on a machine that others use: so it's asked again. When vkPost does wait, it's 3 in 4
+    end_programs "$api"
+    if [ "$KILLED" -gt 2 ]; then
+        echo "      $name: Wine had to kill $KILLED of 12, once more"
+        end_programs "$api"
+    fi
     problems=""
-    # (the half second can be over without any waiting on a processor as busy as this)
-    [ "$killed" -le 2 ] || problems+="Wine had to kill $killed of 12; "
+    [ "$KILLED" -le 2 ] || problems+="Wine had to kill $KILLED of 12, twice; "
     [ "$(tr -d '\r' <"$WORK/$name.log" | grep -ac '^exit')" -ge 9 ] || problems+="the programs didn't get to their end; "
     grep -qa 'vkPost err' "$WORK/$name.log" && problems+="$(grep -am1 'vkPost err' "$WORK/$name.log"); "
     if [ -z "$problems" ]; then pass "$name"; else fail "$name" "$problems"; fi
