@@ -15,6 +15,8 @@
 #include "logger.hpp"
 #include "own_size.hpp"
 #include "real_function.hpp"
+#include "wine_scale.hpp"
+#include "wine_wayland.hpp"
 #include "x11_screen.hpp"
 
 #include <X11/Xlib.h> // last: its macros (None, Success) are in everybody's way
@@ -104,7 +106,8 @@ namespace
         void*         display = nullptr;
         bool          egl     = false;
         unsigned long game    = 0;       // as the game names it: an X window or a GLXWindow, an EGLSurface
-        unsigned long window  = 0;       // the X window
+        unsigned long window  = 0;       // the X window, or the wl_egl_window
+        bool          wine    = false;   // that one, see wine_wayland.hpp
         unsigned long show    = 0;       // what is shown: a GLXWindow, the EGLSurface
         bool          own     = false;   // show is vkPost's
         void*         config  = nullptr; // EGL's
@@ -126,11 +129,23 @@ namespace
         std::map<std::pair<void*, unsigned long>, Window> glxWindows;  // of glXCreateWindow: the X windows
         std::set<void*>                                  contexts;    // that were current with a picture
         std::set<void*>                                  x11Displays; // EGL's
+        std::map<unsigned long, wineWayland::Hidden>     hidden;      // what the pictures are of on Wayland
+        std::vector<wineWayland::Hidden>                 unused;      // of pictures that are gone, or about to be
     };
     Known& known()
     {
         static Known* const all = new Known();
         return *all;
+    }
+
+    bool active()
+    {
+        return x11screen::active() || wineWayland::any();
+    }
+
+    bool larger(const Target& target, x11screen::Size& told, x11screen::Size& screen, x11screen::Size* own = nullptr)
+    {
+        return target.wine ? wineWayland::larger(target.window, told, screen) : x11screen::larger(target.egl ? nullptr : target.display, target.window, told, screen, own);
     }
 
     // vkPost itself makes the window current: these calls are for the driver
@@ -283,6 +298,23 @@ namespace
             const unsigned long picture      = createPbuffer(display, config, attributes);
             return errors.any() ? 0 : picture;
         }
+        if (target.wine)
+        {
+            auto create = as<EGLSurface (*)(EGLDisplay, EGLConfig, void*, const EGLint*)>(real_eglCreateWindowSurface.get());
+            if (!create)
+                return 0;
+            const EGLint              attributes[] = {target.colors ? EGL_GL_COLORSPACE : EGL_NONE, target.colors, EGL_NONE};
+            const wineWayland::Hidden hidden       = wineWayland::createHidden(width, height);
+            const unsigned long       picture      = hidden.window ? (unsigned long) (uintptr_t) create(target.display, target.config, hidden.window, attributes) : 0;
+            if (!picture)
+            {
+                wineWayland::destroyHidden(hidden);
+                return 0;
+            }
+            std::lock_guard<std::mutex> lock(known().mutex);
+            known().hidden[picture] = hidden;
+            return picture;
+        }
         auto   createPbuffer = as<EGLSurface (*)(EGLDisplay, EGLConfig, const EGLint*)>(eglFunction("eglCreatePbufferSurface"));
         auto   attribute     = as<EGLBoolean (*)(EGLDisplay, EGLConfig, EGLint, EGLint*)>(eglFunction("eglGetConfigAttrib"));
         EGLint types         = 0;
@@ -300,6 +332,13 @@ namespace
         {
             if (auto destroy = as<EGLBoolean (*)(EGLDisplay, EGLSurface)>(real_eglDestroySurface.get()))
                 destroy(target.display, (EGLSurface) picture);
+            // (it may still be current: what it's made of goes later)
+            std::lock_guard<std::mutex> lock(known().mutex);
+            if (const auto found = known().hidden.find(picture); found != known().hidden.end())
+            {
+                known().unused.push_back(found->second);
+                known().hidden.erase(found);
+            }
         }
         else if (auto destroy = as<void (*)(Display*, GLXDrawable)>(glxFunction("glXDestroyPbuffer")))
         {
@@ -316,7 +355,10 @@ namespace
             target->failed = true;
         }
         Logger::err(std::string("supersampling: not in this window: ") + why);
-        x11screen::giveUp(target->window);
+        if (target->wine)
+            wineWayland::giveUp(target->window);
+        else
+            x11screen::giveUp(target->window);
     }
 
     // a window that vkPost doesn't know, although the game has a larger screen: the game gets to know what it is
@@ -338,7 +380,7 @@ namespace
     // What to make current instead of this window, 0: the window itself
     unsigned long pictureFor(void* display, unsigned long game, void* context, bool egl)
     {
-        if (!game || !x11screen::active())
+        if (!game || !active())
             return 0;
         Known&                  all    = known();
         std::shared_ptr<Target> target = targetOf(display, game, egl);
@@ -371,7 +413,7 @@ namespace
             all.targets.push_back(target);
         }
         x11screen::Size told, screen;
-        if (target->failed || !x11screen::larger(egl ? nullptr : display, target->window, told, screen))
+        if (target->failed || !larger(*target, told, screen))
             return 0;
         int width = 0, height = 0;
         pictureSize(told, screen, width, height);
@@ -426,7 +468,7 @@ namespace
                 return;
         }
         x11screen::Size told, screen;
-        if (!x11screen::larger(target->egl ? nullptr : target->display, target->window, told, screen))
+        if (!larger(*target, told, screen))
             return;
         if (auto viewport = as<void (*)(int, int, int, int)>(get("glViewport")))
             viewport(0, 0, told.width, told.height);
@@ -499,7 +541,8 @@ namespace
         x11screen::Size told, screen;
         if (!surface || !window)
             return;
-        if (!x11screen::larger(nullptr, window, told, screen))
+        const bool wine = wineWayland::any() && wineWayland::isWindow(window);
+        if (!wine && !x11screen::larger(nullptr, window, told, screen))
         {
             bool x11 = false;
             {
@@ -515,6 +558,7 @@ namespace
         target->egl     = true;
         target->game    = (unsigned long) (uintptr_t) surface;
         target->window  = window;
+        target->wine    = wine;
         target->show    = target->game;
         target->config  = config;
         target->colors  = colors;
@@ -534,6 +578,8 @@ namespace
     // the X window that a native window of eglCreatePlatformWindowSurface points to, 0 if it's something else
     Window platformWindow(EGLDisplay display, const void* native)
     {
+        if (wineWayland::any() && wineWayland::isWindow((unsigned long) (uintptr_t) native))
+            return (unsigned long) (uintptr_t) native;
         std::lock_guard<std::mutex> lock(known().mutex);
         return native && known().x11Displays.count(display) ? *static_cast<const Window*>(native) : 0;
     }
@@ -635,16 +681,21 @@ namespace
     // what is really shown for a window that the game names
     GLXDrawable shownFor(Display* display, GLXDrawable drawable)
     {
-        const auto target = x11screen::active() ? targetOf(display, drawable, false) : nullptr;
+        const auto target = active() ? targetOf(display, drawable, false) : nullptr;
         return target && target->show && !target->failed ? target->show : drawable;
     }
 } // namespace
 
 namespace vkPost::gl::offscreen
 {
+    bool active()
+    {
+        return ::active();
+    }
+
     bool beginFrame(void* display, unsigned long drawable, bool egl, Frame& frame)
     {
-        if (!x11screen::active())
+        if (!active())
             return false;
         const auto target = targetOf(display, drawable, egl);
         if (!target || target->failed || !target->picture)
@@ -655,9 +706,9 @@ namespace vkPost::gl::offscreen
         frame.egl     = egl;
         const Switching now;
         x11screen::Size told, screen, own;
-        const bool      larger = x11screen::larger(egl ? nullptr : display, target->window, told, screen, &own);
-        const auto      lookAt = [&]() {
-            if (larger && own.width && own.height && told.width <= target->width && told.height <= target->height
+        const bool      isLarger = larger(*target, told, screen, &own);
+        const auto      lookAt   = [&]() {
+            if (isLarger && own.width && own.height && told.width <= target->width && told.height <= target->height
                 && drawnAtOwnSize(*target, told, own, egl ? eglFunction : glxFunction))
                 told = own;
         };
@@ -702,7 +753,20 @@ namespace vkPost::gl::offscreen
                 return false;
             }
         }
-        if (larger)
+        target->missed = 0;
+        if (target->wine)
+        {
+            std::vector<wineWayland::Hidden> unused;
+            {
+                std::lock_guard<std::mutex> lock(known().mutex);
+                unused.swap(known().unused);
+            }
+            for (const auto& hidden : unused)
+                wineWayland::destroyHidden(hidden);
+            if (isLarger)
+                wineScale::frame(unsigned(told.width), unsigned(told.height));
+        }
+        if (isLarger)
         {
             frame.gameWidth  = uint32_t(std::min(told.width, target->width));
             frame.gameHeight = uint32_t(std::min(told.height, target->height));
@@ -740,7 +804,7 @@ namespace vkPost::gl::offscreen
 
     void adopt(void* display, unsigned long drawable, bool egl)
     {
-        if (!x11screen::active())
+        if (!active())
             return;
         void*         context = nullptr;
         unsigned long current = 0, read = 0;
@@ -923,7 +987,7 @@ namespace vkPost::gl::offscreen
 
 VKPOST_EXPORT int glXMakeCurrent(Display* display, GLXDrawable drawable, GLXContext context)
 {
-    if (switching || !x11screen::active())
+    if (switching || !active())
     {
         auto real = as<int (*)(Display*, GLXDrawable, GLXContext)>(real_glXMakeCurrent.get());
         return real ? real(display, drawable, context) : 0;
@@ -933,7 +997,7 @@ VKPOST_EXPORT int glXMakeCurrent(Display* display, GLXDrawable drawable, GLXCont
 
 VKPOST_EXPORT int glXMakeContextCurrent(Display* display, GLXDrawable draw, GLXDrawable read, GLXContext context)
 {
-    if (switching || !x11screen::active())
+    if (switching || !active())
     {
         auto real = as<int (*)(Display*, GLXDrawable, GLXDrawable, GLXContext)>(real_glXMakeContextCurrent.get());
         return real ? real(display, draw, read, context) : 0;
@@ -943,7 +1007,7 @@ VKPOST_EXPORT int glXMakeContextCurrent(Display* display, GLXDrawable draw, GLXD
 
 VKPOST_EXPORT int glXMakeCurrentReadSGI(Display* display, GLXDrawable draw, GLXDrawable read, GLXContext context)
 {
-    if (switching || !x11screen::active())
+    if (switching || !active())
     {
         auto real = as<int (*)(Display*, GLXDrawable, GLXDrawable, GLXContext)>(real_glXMakeCurrentReadSGI.get());
         return real ? real(display, draw, read, context) : 0;
@@ -955,7 +1019,7 @@ VKPOST_EXPORT GLXDrawable glXGetCurrentDrawable()
 {
     auto              real     = as<GLXDrawable (*)()>(real_glXGetCurrentDrawable.get());
     const GLXDrawable drawable = real ? real() : 0;
-    const auto        target   = drawable && !switching && x11screen::active() ? targetOfPicture(drawable, false) : nullptr;
+    const auto        target   = drawable && !switching && active() ? targetOfPicture(drawable, false) : nullptr;
     return target ? target->game : drawable;
 }
 
@@ -963,7 +1027,7 @@ VKPOST_EXPORT GLXDrawable glXGetCurrentReadDrawable()
 {
     auto              real     = as<GLXDrawable (*)()>(real_glXGetCurrentReadDrawable.get());
     const GLXDrawable drawable = real ? real() : 0;
-    const auto        target   = drawable && !switching && x11screen::active() ? targetOfPicture(drawable, false) : nullptr;
+    const auto        target   = drawable && !switching && active() ? targetOfPicture(drawable, false) : nullptr;
     return target ? target->game : drawable;
 }
 
@@ -972,7 +1036,7 @@ VKPOST_EXPORT GLXDrawable glXCreateWindow(Display* display, GLXFBConfig config, 
     auto real = as<GLXDrawable (*)(Display*, GLXFBConfig, Window, const int*)>(real_glXCreateWindow.get());
     if (!real)
         return 0;
-    if (!x11screen::active())
+    if (!active())
         return real(display, config, window, attributes);
     // only one can be made of a window, and vkPost may have done it already
     const auto        target   = targetOf(display, window, false);
@@ -987,7 +1051,7 @@ VKPOST_EXPORT GLXDrawable glXCreateWindow(Display* display, GLXFBConfig config, 
 
 VKPOST_EXPORT void glXDestroyWindow(Display* display, GLXDrawable window)
 {
-    if (x11screen::active())
+    if (active())
     {
         const auto target = targetOf(display, window, false);
         {
@@ -1013,7 +1077,7 @@ namespace
     // for the window that is current, which isn't the window here: with the next frame
     bool intervalLater(int interval, void* function, bool egl)
     {
-        if (switching || !x11screen::active())
+        if (switching || !active())
             return false;
         std::shared_ptr<Target> target;
         if (egl)
@@ -1053,7 +1117,7 @@ VKPOST_EXPORT int glXSwapIntervalSGI(int interval)
 VKPOST_EXPORT int glXGetSwapIntervalMESA()
 {
     auto current = as<GLXDrawable (*)()>(real_glXGetCurrentDrawable.get());
-    if (const auto target = current && x11screen::active() ? targetOfPicture(current(), false) : nullptr)
+    if (const auto target = current && active() ? targetOfPicture(current(), false) : nullptr)
         return target->interval;
     auto real = as<int (*)()>(real_glXGetSwapIntervalMESA.get());
     return real ? real() : 0;
@@ -1088,7 +1152,7 @@ VKPOST_EXPORT int glXWaitForSbcOML(Display* display, GLXDrawable drawable, int64
 VKPOST_EXPORT void glReadBuffer(unsigned buffer)
 {
     auto real = as<void (*)(unsigned)>(real_glReadBuffer.get());
-    if ((buffer == GL_FRONT || buffer == GL_FRONT_LEFT) && !switching && x11screen::active())
+    if ((buffer == GL_FRONT || buffer == GL_FRONT_LEFT) && !switching && active())
     {
         // (a pbuffer of EGL has only one buffer, which Mesa calls the front buffer: a game that reads this state and sets it
         // again gets here, and in OpenGL ES that name is an error)
@@ -1107,7 +1171,7 @@ VKPOST_EXPORT EGLSurface eglCreateWindowSurface(EGLDisplay display, EGLConfig co
 {
     auto       real    = as<EGLSurface (*)(EGLDisplay, EGLConfig, unsigned long, const EGLint*)>(real_eglCreateWindowSurface.get());
     EGLSurface surface = real ? real(display, config, window, attributes) : nullptr;
-    if (x11screen::active())
+    if (active())
         surfaceCreated(display, config, window, surface, colorsOf(attributes));
     return surface;
 }
@@ -1116,7 +1180,7 @@ VKPOST_EXPORT EGLSurface eglCreatePlatformWindowSurface(EGLDisplay display, EGLC
 {
     auto       real    = as<EGLSurface (*)(EGLDisplay, EGLConfig, void*, const EGLAttrib*)>(real_eglCreatePlatformWindowSurface.get());
     EGLSurface surface = real ? real(display, config, window, attributes) : nullptr;
-    if (x11screen::active())
+    if (active())
         surfaceCreated(display, config, platformWindow(display, window), surface, colorsOf(attributes));
     return surface;
 }
@@ -1125,14 +1189,14 @@ VKPOST_EXPORT EGLSurface eglCreatePlatformWindowSurfaceEXT(EGLDisplay display, E
 {
     auto       real    = as<EGLSurface (*)(EGLDisplay, EGLConfig, void*, const EGLint*)>(real_eglCreatePlatformWindowSurfaceEXT.get());
     EGLSurface surface = real ? real(display, config, window, attributes) : nullptr;
-    if (x11screen::active())
+    if (active())
         surfaceCreated(display, config, platformWindow(display, window), surface, colorsOf(attributes));
     return surface;
 }
 
 VKPOST_EXPORT EGLBoolean eglDestroySurface(EGLDisplay display, EGLSurface surface)
 {
-    if (x11screen::active() && !switching)
+    if (active() && !switching)
         forget(true, display, (unsigned long) (uintptr_t) surface, true);
     auto real = as<EGLBoolean (*)(EGLDisplay, EGLSurface)>(real_eglDestroySurface.get());
     return real ? real(display, surface) : 0;
@@ -1140,7 +1204,7 @@ VKPOST_EXPORT EGLBoolean eglDestroySurface(EGLDisplay display, EGLSurface surfac
 
 VKPOST_EXPORT EGLBoolean eglTerminate(EGLDisplay display)
 {
-    if (x11screen::active())
+    if (active())
         forget(true, display, 0, false);
     auto real = as<EGLBoolean (*)(EGLDisplay)>(real_eglTerminate.get());
     return real ? real(display) : 0;
@@ -1148,7 +1212,7 @@ VKPOST_EXPORT EGLBoolean eglTerminate(EGLDisplay display)
 
 VKPOST_EXPORT EGLBoolean eglMakeCurrent(EGLDisplay display, EGLSurface draw, EGLSurface read, EGLContext context)
 {
-    if (switching || !context || !x11screen::active())
+    if (switching || !context || !active())
         return makeEglCurrent(display, draw, read, context);
     const unsigned long picture = pictureFor(display, (unsigned long) (uintptr_t) draw, context, true);
     const unsigned long source  = read == draw ? picture : pictureFor(display, (unsigned long) (uintptr_t) read, context, true);
@@ -1178,7 +1242,7 @@ VKPOST_EXPORT EGLSurface eglGetCurrentSurface(EGLint which)
 {
     auto       real    = as<EGLSurface (*)(EGLint)>(real_eglGetCurrentSurface.get());
     EGLSurface surface = real ? real(which) : nullptr;
-    const auto target  = surface && !switching && x11screen::active() ? targetOfPicture((unsigned long) (uintptr_t) surface, true) : nullptr;
+    const auto target  = surface && !switching && active() ? targetOfPicture((unsigned long) (uintptr_t) surface, true) : nullptr;
     return target ? (EGLSurface) target->game : surface;
 }
 
@@ -1206,7 +1270,7 @@ namespace vkPost::gl::offscreen
 
     bool tellSize(void* display, unsigned long drawable, bool egl, int& width, int& height)
     {
-        if (switching || !x11screen::active())
+        if (switching || !active())
             return false;
         const auto    target = targetOf(display, drawable, egl);
         unsigned long window = target ? target->window : egl ? 0 : drawable;
@@ -1219,7 +1283,11 @@ namespace vkPost::gl::offscreen
         }
         if (!window)
             return false;
-        x11screen::tellSize(window, width, height);
+        x11screen::Size told, screen;
+        if (!target || !target->wine)
+            x11screen::tellSize(window, width, height);
+        else if (larger(*target, told, screen))
+            width = told.width, height = told.height;
         return true;
     }
 

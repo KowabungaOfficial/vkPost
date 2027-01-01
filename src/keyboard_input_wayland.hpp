@@ -36,6 +36,10 @@ namespace vkPost
     };
     std::vector<WaylandScreenSize> waylandScreenSizes();
 
+    // a surface on the game's connection that is never shown (wl_surface), nullptr if there's no connection
+    void* waylandHiddenSurface();
+    void  destroyWaylandSurface(void* surface);
+
     // reads pending Wayland events, returns false if no Wayland display is known
     bool pollWaylandKeyboard();
 

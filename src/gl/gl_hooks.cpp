@@ -25,6 +25,7 @@
 #include "program_end.hpp"
 #include "real_function.hpp"
 #include "supersampled_modes.hpp"
+#include "wine_scale.hpp"
 #include "x11_screen.hpp"
 
 using namespace vkPost::gl;
@@ -406,7 +407,7 @@ VKPOST_EXPORT EGLBoolean eglQuerySurface(EGLDisplay display, EGLSurface surface,
 {
     auto       real   = as<EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, EGLint*)>(realEglQuerySurface.get());
     EGLBoolean result = real ? real(display, surface, attribute, value) : 0;
-    if (result && value && (attribute == EGL_WIDTH || attribute == EGL_HEIGHT) && x11screen::active())
+    if (result && value && (attribute == EGL_WIDTH || attribute == EGL_HEIGHT) && offscreen::active())
     {
         EGLint width = 0, height = 0;
         real(display, surface, EGL_WIDTH, &width);
@@ -771,6 +772,8 @@ namespace
             return x11screen::hookFor(name, real);
         if (void* hook = offscreen::hookFor(name, real))
             return hook;
+        if (std::strcmp(name, "glBlitFramebuffer") == 0)
+            return wineScale::hookFor(name, real);
 #define VKPOST_GL_HOOK(name, parameters, arguments, value) {#name, reinterpret_cast<void*>(&name), &real_##name},
         static const Hook drawHooks[] = {VKPOST_GL_DRAWS(VKPOST_GL_HOOK) VKPOST_GL_DEPTH_CLEARS(VKPOST_GL_HOOK)};
         if (std::strncmp(name, "glDraw", 6) != 0 && std::strncmp(name, "glMultiDraw", 11) != 0 && std::strncmp(name, "glC", 3) != 0
@@ -782,7 +785,9 @@ namespace
                 continue;
             hookOf(hook, real);
             // the application's draws only take the way through vkPost when it needs them
-            return vkPost::gl::followsDepth() ? hook.hook : nullptr;
+            void* const draws = vkPost::gl::followsDepth() ? hook.hook : nullptr;
+            void* const wine  = std::strcmp(name, "glDrawArrays") == 0 ? wineScale::hookFor(name, draws ? draws : real) : nullptr;
+            return wine ? wine : draws;
         }
         return nullptr;
     }

@@ -206,6 +206,8 @@ if get_option('opengl')
         'gl/gl_state.cpp',
         'gl/offscreen.cpp',
         'gl/own_size.cpp',
+        'gl/wine_scale.cpp',
+        'gl/wine_wayland.cpp',
         'gl/real_function.cpp',
         'gl/x11_screen.cpp',
         'larger_screen.cpp',

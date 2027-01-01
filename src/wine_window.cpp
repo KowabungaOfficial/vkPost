@@ -115,6 +115,7 @@ namespace vkPost
         struct Wine
         {
             void* (*foreground)()                                                             = nullptr;
+            void* (*next)(void*, void*, void*, void*, uint32_t)                               = nullptr;
             uintptr_t (*query)(void*, uint32_t)                                               = nullptr;
             int (*placement)(void*, WindowPlacement*)                                         = nullptr;
             int (*titleBar)(void*, TitleBar*)                                                 = nullptr;
@@ -123,7 +124,7 @@ namespace vkPost
 
             bool found() const
             {
-                return foreground && query && placement && titleBar && setPosition && thread;
+                return foreground && next && query && placement && titleBar && setPosition && thread;
             }
         };
         const Wine& wine()
@@ -150,6 +151,7 @@ namespace vkPost
                     function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(dlsym(library, name));
                 };
                 get(all.foreground, windows, "NtUserGetForegroundWindow");
+                get(all.next, windows, "NtUserFindWindowEx");
                 get(all.query, windows, "NtUserQueryWindow");
                 get(all.placement, windows, "NtUserGetWindowPlacement");
                 get(all.titleBar, windows, "NtUserGetTitleBarInfo");
@@ -160,25 +162,33 @@ namespace vkPost
             return functions;
         }
 
-        // the window in front, if it's this program's and shows a picture of this size
+        // this program's window with a title that shows a picture of this size, the one in front if there are more
         void* windowOf(const WindowKeeper::Size& picture, WindowPlacement& placement)
         {
             const Wine& w      = wine();
-            void*       window = w.foreground();
             char*       thread = w.thread();
-            if (!window || !thread)
+            if (!thread)
                 return nullptr;
             // (the process of a thread, in the block that Windows has for each)
             const uintptr_t process = *reinterpret_cast<uintptr_t*>(thread + (sizeof(void*) == 8 ? 0x40 : 0x20));
-            if ((w.query(window, 0) & 0xFFFFFFFF) != (process & 0xFFFFFFFF))
-                return nullptr;
-            placement        = {};
-            placement.length = sizeof(placement);
-            if (!w.placement(window, &placement) || placement.show != shownNormal)
-                return nullptr;
-            const int64_t frameWidth  = int64_t(placement.normal.right) - placement.normal.left - picture.width;
-            const int64_t frameHeight = int64_t(placement.normal.bottom) - placement.normal.top - picture.height;
-            return frameWidth >= 0 && frameWidth <= 64 && frameHeight > 0 && frameHeight <= 160 ? window : nullptr;
+            const auto      shows   = [&](void* window) {
+                if (!window || (w.query(window, 0) & 0xFFFFFFFF) != (process & 0xFFFFFFFF))
+                    return false;
+                placement        = {};
+                placement.length = sizeof(placement);
+                if (!w.placement(window, &placement) || placement.show != shownNormal)
+                    return false;
+                const int64_t frameWidth  = int64_t(placement.normal.right) - placement.normal.left - picture.width;
+                const int64_t frameHeight = int64_t(placement.normal.bottom) - placement.normal.top - picture.height;
+                return frameWidth >= 0 && frameWidth <= 64 && frameHeight > 0 && frameHeight <= 160;
+            };
+            if (void* window = w.foreground(); shows(window))
+                return window;
+            void* window = nullptr;
+            for (int i = 0; i < 200 && (window = w.next(nullptr, window, nullptr, nullptr, 0)); i++)
+                if (shows(window))
+                    return window;
+            return nullptr;
         }
 
         std::string text(const WindowKeeper::Size& size)
@@ -190,9 +200,12 @@ namespace vkPost
     std::string wineWindowFrame(uint32_t width, uint32_t height, bool onScreen)
     {
         static std::atomic<uint32_t> frames{0};
-        // (the first ones may be of a window that isn't there for long)
-        const uint32_t frame = frames++;
-        if (frame < 20 || frame % 10)
+        static std::atomic<uint32_t> lastSize{0}, misses{0};
+        // (the first ones may be of a window that isn't there for long. And a game without such a window isn't asked that often)
+        const uint32_t frame = frames++, size = width << 16 ^ height;
+        if (lastSize.exchange(size) != size)
+            misses = 0;
+        if (frame < 20 || frame % (misses < 50 ? 10 : 200))
             return "";
         static const auto windowsScreen = reinterpret_cast<int (*)(uint32_t*, uint32_t*, uint32_t*, uint32_t*)>(dlsym(RTLD_DEFAULT, "vkPostWindowsScreen"));
         if (!windowsScreen || !wine().found())
@@ -222,7 +235,10 @@ namespace vkPost
         const auto               kind   = [&]() {
             window = windowOf(picture, placement);
             if (!window)
+            {
+                misses++;
                 return WindowKeeper::Kind::Unknown;
+            }
             TitleBar bar = {};
             bar.size     = sizeof(bar);
             // one that can be maximized can have any size

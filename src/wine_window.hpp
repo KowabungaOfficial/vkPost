@@ -30,7 +30,7 @@ namespace vkPost
         };
         enum class Kind
         {
-            Unknown, // it isn't in front, or in fullscreen or maximized
+            Unknown, // there is none with a title: it's in fullscreen or borderless, or maximized
             Fixed,
             Resizable,
         };

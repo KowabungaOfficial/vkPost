@@ -38,6 +38,8 @@
 #define wl_data_device_interface (*vkpost_wl_data_device_interface)
 #define wl_data_source_interface (*vkpost_wl_data_source_interface)
 #define wl_output_interface (*vkpost_wl_output_interface)
+#define wl_compositor_interface (*vkpost_wl_compositor_interface)
+#define wl_surface_interface (*vkpost_wl_surface_interface)
 #define xkb_context_new (*vkpost_xkb_context_new)
 #define xkb_context_unref (*vkpost_xkb_context_unref)
 #define xkb_keymap_new_from_buffer (*vkpost_xkb_keymap_new_from_buffer)
@@ -90,6 +92,8 @@ extern "C"
     const wl_interface* vkpost_wl_data_device_interface         = nullptr;
     const wl_interface* vkpost_wl_data_source_interface         = nullptr;
     const wl_interface* vkpost_wl_output_interface              = nullptr;
+    const wl_interface* vkpost_wl_compositor_interface          = nullptr;
+    const wl_interface* vkpost_wl_surface_interface             = nullptr;
 }
 
 namespace vkPost
@@ -180,6 +184,8 @@ namespace vkPost
             ok &= VKPOST_LOAD(wl, wl_data_device_interface);
             ok &= VKPOST_LOAD(wl, wl_data_source_interface);
             ok &= VKPOST_LOAD(wl, wl_output_interface);
+            ok &= VKPOST_LOAD(wl, wl_compositor_interface);
+            ok &= VKPOST_LOAD(wl, wl_surface_interface);
             ok &= VKPOST_LOAD(xkb, xkb_context_new);
             ok &= VKPOST_LOAD(xkb, xkb_context_unref);
             ok &= VKPOST_LOAD(xkb, xkb_keymap_new_from_buffer);
@@ -248,6 +254,8 @@ namespace vkPost
             // the clipboard: the serial of the latest input event (set_selection needs one), the offer of vkPost's PNG.
             // Bound with the first screenshot that goes into the clipboard, few games ever need it
             uint32_t                              dataManagerName = 0; // the global's, 0: the compositor has none
+            uint32_t                              compositorName  = 0;
+            wl_compositor*                        compositor      = nullptr; // for surfaces that are never shown
             wl_data_device_manager*               dataManager     = nullptr;
             wl_data_device*                       dataDevice  = nullptr;
             wl_data_source*                       source      = nullptr;
@@ -752,6 +760,10 @@ namespace vkPost
             {
                 wayland.dataManagerName = name;
             }
+            else if (!wayland.compositorName && std::string(interface) == wl_compositor_interface.name)
+            {
+                wayland.compositorName = name;
+            }
             else if (!wayland.cursorShapeName && std::string(interface) == cursorShapeManagerInterface.name)
             {
                 wayland.cursorShapeName = name;
@@ -1103,6 +1115,8 @@ namespace vkPost
             wl_data_device_manager_destroy(wayland.dataManager);
         if (wayland.seat)
             wl_seat_destroy(wayland.seat);
+        if (wayland.compositor)
+            wl_compositor_destroy(wayland.compositor);
         if (wayland.registry)
             wl_registry_destroy(wayland.registry);
         if (wayland.wrapper)
@@ -1173,6 +1187,23 @@ namespace vkPost
             for (const Screens::Screen& screen : screens.screens)
                 sizes.push_back({screen.shownWidth(), screen.shownHeight(), screen.unit()});
         return sizes;
+    }
+
+    void* waylandHiddenSurface()
+    {
+        std::lock_guard<std::mutex> lock(waylandMutex);
+        if (!wayland.display || !wayland.registry || !wayland.compositorName)
+            return nullptr;
+        if (!wayland.compositor)
+            wayland.compositor = static_cast<wl_compositor*>(wl_registry_bind(wayland.registry, wayland.compositorName, &wl_compositor_interface, 1));
+        return wayland.compositor ? wl_compositor_create_surface(wayland.compositor) : nullptr;
+    }
+
+    void destroyWaylandSurface(void* surface)
+    {
+        std::lock_guard<std::mutex> lock(waylandMutex);
+        if (surface && wayland.display) // (else it went with the connection)
+            wl_surface_destroy(static_cast<wl_surface*>(surface));
     }
 
     bool hasWaylandDisplay()

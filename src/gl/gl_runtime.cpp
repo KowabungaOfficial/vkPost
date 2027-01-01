@@ -108,6 +108,8 @@ void main()
             bool                     built  = false;
             Image                    images[2];
             Downscaler               downscaler;         // supersampling
+            Downscaler               wineDownscaler;     // for scaleDown(), which comes before the chain is made: not a part of it
+            Image                    scaled;             // what comes out of that one
             uint32_t                 gameWidth = 0, gameHeight = 0; // of the game's picture: the window's, without supersampling
             Image                    original;           // without effects, for the before/after view and screenshots
             Image                    multisampleResolve; // for multisampled default framebuffers
@@ -1299,6 +1301,65 @@ void main()
 
     namespace
     {
+        // What vkPost has in an OpenGL context (current), made with its first frame; nullptr if it can't do anything there. With
+        // the lock. scales: for supersampling, which also works with Zink
+        ContextState* contextFor(void* context, Functions::GetProcAddress getProcAddress, bool scales, uint32_t width, uint32_t height)
+        {
+            initConfig();
+            if (bypassed)
+                return nullptr;
+            auto& slot = contexts[context];
+            if (!slot)
+            {
+                watchForEnd(true);
+                slot         = std::make_unique<ContextState>();
+                slot->usable = contained([&]() { return initContext(*slot, getProcAddress, scales); },
+                                         [&](const std::string& what) {
+                                             turnOff("setting up an OpenGL context", what);
+                                             slot->unusableReason = what;
+                                             return false;
+                                         });
+                if (slot->usable)
+                {
+                    // the context's own objects, created with its state saved like everything vkPost does in it
+                    Functions& gl = *slot->device;
+                    slot->state.capture(gl, slot->device.compatibility, textureUnits);
+                    slot->state.setDefaults(gl);
+                    contained([&]() { createContextObjects(*slot); },
+                              [&](const std::string& what) {
+                                  slot->usable         = false;
+                                  slot->unusableReason = what;
+                                  if (crashHappened())
+                                      turnOff("setting up an OpenGL context", what);
+                              });
+                    slot->state.restore(gl);
+                    while (gl.GetError() != GL_NO_ERROR)
+                    {
+                    }
+                }
+                if (!bypassed && slot->device->GetString)
+                {
+                    auto text = [&](GLenum name) {
+                        const GLubyte* value = slot->device->GetString(name);
+                        return std::string(value ? reinterpret_cast<const char*>(value) : "?");
+                    };
+                    Logger::remember("GPU: " + text(GL_RENDERER) + ", OpenGL " + text(GL_VERSION) + ", window " + std::to_string(width) + "x" + std::to_string(height));
+                }
+                if (!slot->skipReason.empty())
+                {
+                    Logger::info(slot->skipReason);
+                }
+                else if (!slot->usable)
+                {
+                    Logger::err("vkPost can't apply effects in this OpenGL context: " + slot->unusableReason);
+                    runRecord().start(config.get(), "opengl");
+                    runRecord().setAll("error", {"this OpenGL context: " + slot->unusableReason});
+                    runRecord().write();
+                }
+            }
+            return slot->usable && !bypassed ? slot.get() : nullptr;
+        }
+
         // The effects of a frame; returns the wait of maxFrameLatency, to be done without the lock. drawn: the picture is in the
         // window (supersampling)
         std::function<void()> beforeSwapLocked(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress, uint32_t gameWidth,
@@ -1309,62 +1370,8 @@ void main()
             return nullptr;
         }
         std::lock_guard<OwnedMutex> lock(mutex);
-        initConfig();
-        if (bypassed)
-        {
-            return nullptr;
-        }
-
-        auto& slot = contexts[context];
+        ContextState* slot = contextFor(context, getProcAddress, gameWidth && gameHeight, width, height);
         if (!slot)
-        {
-            watchForEnd(true);
-            slot         = std::make_unique<ContextState>();
-            slot->usable = contained([&]() { return initContext(*slot, getProcAddress, gameWidth && gameHeight); },
-                                     [&](const std::string& what) {
-                                         turnOff("setting up an OpenGL context", what);
-                                         slot->unusableReason = what;
-                                         return false;
-                                     });
-            if (slot->usable)
-            {
-                // the context's own objects, created with its state saved like everything vkPost does in it
-                Functions& gl = *slot->device;
-                slot->state.capture(gl, slot->device.compatibility, textureUnits);
-                slot->state.setDefaults(gl);
-                contained([&]() { createContextObjects(*slot); },
-                          [&](const std::string& what) {
-                              slot->usable         = false;
-                              slot->unusableReason = what;
-                              if (crashHappened())
-                                  turnOff("setting up an OpenGL context", what);
-                          });
-                slot->state.restore(gl);
-                while (gl.GetError() != GL_NO_ERROR)
-                {
-                }
-            }
-            if (!bypassed && slot->device->GetString)
-            {
-                auto text = [&](GLenum name) {
-                    const GLubyte* value = slot->device->GetString(name);
-                    return std::string(value ? reinterpret_cast<const char*>(value) : "?");
-                };
-                Logger::remember("GPU: " + text(GL_RENDERER) + ", OpenGL " + text(GL_VERSION) + ", window " + std::to_string(width) + "x" + std::to_string(height));
-            }
-            if (!slot->skipReason.empty())
-            {
-                Logger::info(slot->skipReason);
-            }
-            else if (!slot->usable)
-            {
-                Logger::err("vkPost can't apply effects in this OpenGL context: " + slot->unusableReason);
-                runRecord().start(config.get(), "opengl");
-                runRecord().setAll("error", {"this OpenGL context: " + slot->unusableReason});
-                runRecord().write();
-            }
-        }
-        if (!slot->usable || bypassed)
         {
             return nullptr;
         }
@@ -1406,6 +1413,96 @@ void main()
         };
     }
     } // namespace
+
+    namespace
+    {
+        void attach(Functions& gl, GLenum target, GLuint framebuffer, GLuint texture)
+        {
+            gl.BindFramebuffer(target, framebuffer);
+            for (GLuint i = 0; i < 8; i++)
+                gl.FramebufferTexture2D(target, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, i == 0 ? texture : 0, 0);
+            gl.FramebufferRenderbuffer(target, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+            const GLenum buffer = GL_COLOR_ATTACHMENT0;
+            if (target == GL_READ_FRAMEBUFFER)
+                gl.ReadBuffer(buffer);
+            else
+                gl.DrawBuffers(1, &buffer);
+        }
+
+        bool scaleWithState(ContextState& state, const ScaleDown& what)
+        {
+            Device&    device = state.device;
+            Functions& gl     = *device;
+            if (what.texture)
+            {
+                attach(gl, GL_READ_FRAMEBUFFER, state.readFramebuffer, what.texture);
+            }
+            else
+            {
+                gl.BindFramebuffer(GL_READ_FRAMEBUFFER, what.framebuffer);
+                gl.ReadBuffer(GL_COLOR_ATTACHMENT0);
+                GLint samples = 0;
+                gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, what.framebuffer); // (the one that is asked)
+                gl.GetIntegerv(GL_SAMPLE_BUFFERS, &samples);
+                if (samples > 0)
+                    return false;
+            }
+            GLint red = 8, type = GL_NONE;
+            gl.GetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE, &red);
+            gl.GetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE, &type);
+            const GLenum format    = type == GL_FLOAT ? GL_RGBA16F : red == 10 ? GL_RGB10_A2 : GL_RGBA8;
+            const float  sharpness = config->getOption<float>("supersamplingSharpness", 0.7f);
+            Downscaler&  scaler    = state.wineDownscaler;
+            if (!scaler.fits(what.gameWidth, what.gameHeight, what.width, what.height, format) || scaler.sharpness != sharpness)
+            {
+                scaler.create(device, what.gameWidth, what.gameHeight, what.width, what.height, format, sharpness);
+                destroyImage(device, state.scaled);
+                state.scaled = createImage(device, format, what.width, what.height);
+                Logger::info("supersampling: the game renders at " + std::to_string(what.gameWidth) + "x" + std::to_string(what.gameHeight) + ", the window is "
+                             + std::to_string(what.width) + "x" + std::to_string(what.height));
+            }
+            // (upside down, as OpenGL has it: the filter is the same both ways)
+            attach(gl, GL_DRAW_FRAMEBUFFER, device.framebuffer, scaler.game.texture);
+            gl.BlitFramebuffer(0, 0, what.gameWidth, what.gameHeight, 0, 0, what.gameWidth, what.gameHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            scaler.apply(device, state.scaled);
+            if (what.texture)
+                return true;
+            attach(gl, GL_READ_FRAMEBUFFER, state.readFramebuffer, state.scaled.texture);
+            gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+            vkPost::gl::drawBuffer(gl, GL_BACK);
+            gl.BlitFramebuffer(0, 0, what.width, what.height, 0, 0, what.width, what.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            return true;
+        }
+    } // namespace
+
+    uint32_t scaleDown(void* context, Functions::GetProcAddress getProcAddress, const ScaleDown& what)
+    {
+        if (!context || !what.width || !what.height || !what.gameWidth || !what.gameHeight)
+            return 0;
+        std::lock_guard<OwnedMutex> lock(mutex);
+        ContextState* state = contextFor(context, getProcAddress, true, what.width, what.height);
+        if (!state)
+            return 0;
+        Functions& gl = *state->device;
+        state->state.capture(gl, state->device.compatibility, textureUnits);
+        state->state.setDefaults(gl);
+        bool done = contained([&]() { return scaleWithState(*state, what); },
+                              [](const std::string& why) {
+                                  turnOff("scaling the game's picture", why);
+                                  return false;
+                              });
+        while (gl.GetError() != GL_NO_ERROR)
+            done = false;
+        state->state.restore(gl);
+        return !done ? 0 : what.texture ? state->scaled.texture : 1;
+    }
+
+    void notify(const std::string& message)
+    {
+        std::lock_guard<OwnedMutex> lock(mutex);
+        if (config && !bypassed)
+            control.notify(message);
+    }
 
     bool beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress, uint32_t gameWidth, uint32_t gameHeight)
     {
