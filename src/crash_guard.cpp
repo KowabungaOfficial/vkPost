@@ -16,6 +16,7 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #include <sys/auxv.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <ucontext.h>
@@ -44,6 +45,13 @@ namespace vkPost
         uintptr_t     thread;   // its thread pointer, 0: free
         int           kernelId; // its ID for the kernel
         CrashSection* section;
+        // The handler's own stack, for a thread that has none for its signals: when a crash is a stack that is used up, there's
+        // no room for the handler on it, and the kernel would end the program. Kept for the slot's next thread.
+        void*   signalStack;
+        bool    installed; // and the thread uses it now
+        stack_t before;    // the thread's own, if it has one
+
+        static constexpr size_t signalStackSize = 128 * 1024; // (the handler of the game can run on it, too)
     };
 
     namespace
@@ -186,11 +194,25 @@ namespace vkPost
             uintptr_t top    = 0;
             registers(context, section->code, top);
             // the stack may be what's broken: the kernel copies it
-            iovec         to   = {section->stack, sizeof(section->stack)};
-            iovec         from = {reinterpret_cast<void*>(top & ~(sizeof(uintptr_t) - 1)), sizeof(section->stack)};
-            const ssize_t read = process_vm_readv(getpid(), &to, 1, &from, 1, 0);
+            section->stackUsedUp = number == SIGSEGV && atStackPointer(info, top);
+            iovec   to   = {section->stack, sizeof(section->stack)};
+            iovec   from = {reinterpret_cast<void*>(top & ~(sizeof(uintptr_t) - 1)), sizeof(section->stack)};
+            ssize_t read = process_vm_readv(getpid(), &to, 1, &from, 1, 0);
+            for (int page = 0; section->stackUsedUp && read <= 0 && page < 16; page++)
+            {
+                // (it points behind the end: what is there begins a page or a few further up)
+                from.iov_base = reinterpret_cast<void*>((uintptr_t(from.iov_base) | 4095) + 1);
+                read          = process_vm_readv(getpid(), &to, 1, &from, 1, 0);
+            }
             section->stackWords = read > 0 ? size_t(read) / sizeof(uintptr_t) : 0;
             siglongjmp(section->environment, 1);
+        }
+
+        // the thread runs into the end of its stack
+        static bool atStackPointer(const siginfo_t* info, uintptr_t stack)
+        {
+            const uintptr_t address = uintptr_t(info->si_addr);
+            return address + 4096 >= stack && address < stack + 64 * 1024;
         }
 
         // no thread data and no system calls before the thread is known to be ours, see threadPointer()
@@ -205,15 +227,21 @@ namespace vkPost
             // Sent from outside (kill): not a crash. A page that is there but protected: with a handler of Wine or a
             // garbage collector that is how they work, they make the page usable and go on.
             const bool sent       = info->si_code == SI_USER;
-            const bool theirsToFix = number == SIGSEGV && info->si_code == SEGV_ACCERR && hasHandler;
+            // (The protected page behind the end of a stack isn't one of those.)
+            uintptr_t code, stack;
+            registers(context, code, stack);
+            const bool theirsToFix = number == SIGSEGV && info->si_code == SEGV_ACCERR && hasHandler && !atStackPointer(info, stack);
             if (!sent && !theirsToFix)
             {
-                uintptr_t code, stack;
-                registers(context, code, stack);
+                const uintptr_t here = uintptr_t(__builtin_frame_address(0));
                 for (CrashSection::Slot& slot : slots)
                 {
                     CrashSection* section = __atomic_load_n(&slot.section, __ATOMIC_ACQUIRE);
-                    if (section && isThread(slot.thread, slot.kernelId, section, stack))
+                    if (!section)
+                        continue;
+                    // on the stack that this slot's thread got, it's that one; the others have to be looked at
+                    const uintptr_t own = uintptr_t(slot.signalStack);
+                    if ((slot.installed && here > own && here <= own + CrashSection::Slot::signalStackSize) || isThread(slot.thread, slot.kernelId, section, stack))
                         recover(section, number, info, context);
                 }
             }
@@ -267,6 +295,21 @@ namespace vkPost
         }
         if (!slot)
             return; // more threads at once than slots
+        slot->installed = false;
+        if (sigaltstack(nullptr, &slot->before) != 0)
+            slot->before.ss_flags = SS_ONSTACK; // (not touched)
+        else if (slot->before.ss_flags & SS_DISABLE)
+        {
+            if (!slot->signalStack)
+            {
+                void* memory = mmap(nullptr, Slot::signalStackSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
+                slot->signalStack = memory == MAP_FAILED ? nullptr : memory;
+            }
+            stack_t mine    = {};
+            mine.ss_sp      = slot->signalStack;
+            mine.ss_size    = Slot::signalStackSize;
+            slot->installed = slot->signalStack && sigaltstack(&mine, nullptr) == 0;
+        }
 
         {
             std::lock_guard<std::mutex> lock(installMutex);
@@ -299,6 +342,15 @@ namespace vkPost
         __atomic_store_n(&slot->section, outer, __ATOMIC_RELEASE);
         if (!outer)
         {
+            // the thread has no signal stack again
+            stack_t now;
+            if (slot->installed && sigaltstack(nullptr, &now) == 0 && now.ss_sp == slot->signalStack)
+            {
+                stack_t none  = {};
+                none.ss_flags = SS_DISABLE;
+                sigaltstack(&none, nullptr);
+            }
+            slot->installed = false;
             __atomic_store_n(&slot->thread, uintptr_t(0), __ATOMIC_RELEASE);
             std::lock_guard<std::mutex> lock(installMutex);
             if (--sections == 0)
@@ -322,6 +374,9 @@ namespace vkPost
 
     std::string CrashSection::crashed()
     {
+        // With SS_AUTODISARM a signal stack is gone while a handler runs, and back when it returns. vkPost's didn't return
+        if (slot && !slot->installed && !(slot->before.ss_flags & (SS_ONSTACK | SS_DISABLE)))
+            sigaltstack(&slot->before, nullptr);
         leave();
         happened = true;
 
@@ -330,6 +385,8 @@ namespace vkPost
             what += " (memory at " + hex(reinterpret_cast<uintptr_t>(address)) + ")";
         const std::string where = codeName(code);
         what += " in " + (where.empty() ? "unknown code at " + hex(code) : where);
+        if (stackUsedUp)
+            what += ", the thread's stack is used up";
 
         // the addresses of code on the stack: the callers, and some left over from earlier calls
         std::string details = "Code on the stack (the callers, the latest first, with some leftovers):\n";

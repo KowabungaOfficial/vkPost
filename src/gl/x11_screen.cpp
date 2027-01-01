@@ -157,6 +157,8 @@ namespace
         std::map<void*, std::vector<ScreenSize>>                    sizes; // of RandR 1.0's lists
         WindowSizes                                                 windowSizes; // that only vkPost gave to windows
         bool                                                        windowSizesChanged = false;
+        x11screen::Size                                             latestTold, latestReal; // of the window that was drawn last, as above
+        int                                                         frames = 0;             // in all windows
     };
     constexpr int            maxConnections = 32;
     std::atomic<Connection*> connections[maxConnections];
@@ -175,7 +177,7 @@ namespace
         return nullptr;
     }
 
-    std::string moduleOf(const void* address)
+    const char* moduleOf(const void* address)
     {
         Dl_info info = {};
         return dladdr(address, &info) && info.dli_fname ? info.dli_fname : "";
@@ -187,15 +189,28 @@ namespace
     }
 
     // The graphics driver, overlays and vkPost call libX11 too, with the game's connection: they need the real numbers
-    bool isDriver(const std::string& module)
+    bool isDriver(const char* module)
     {
-        const size_t      slash = module.rfind('/');
-        const char*       file  = module.c_str() + (slash == std::string::npos ? 0 : slash + 1);
-        const std::string name  = file;
+        const char* slash = std::strrchr(module, '/');
+        const char* file  = slash ? slash + 1 : module;
         for (const char* start : {"libGL", "libEGL", "libOpenGL", "libnvidia", "libgallium", "libvulkan", "libvkpost", "libMangoHud", "gameoverlayrenderer", "libOpenCL"})
             if (startsWith(file, start))
                 return true;
-        return name.find("_dri.so") != std::string::npos;
+        return std::strstr(file, "_dri.so") != nullptr;
+    }
+
+    // What the functions in place of X11's do with their tables must not end the game when there's no memory for it: an exception
+    // would go through Xlib and the game
+    template<typename F>
+    void whenThereIsMemory(F&& f)
+    {
+        try
+        {
+            f();
+        }
+        catch (const std::bad_alloc&)
+        {
+        }
     }
 
     bool fromDriver(const void* caller)
@@ -519,6 +534,11 @@ namespace
         }
     }
 
+    bool staysOnScreen(const LargerScreen& screen, int width, int height)
+    {
+        return screen.fits(width, height) && (width > 256 || height > 256);
+    }
+
     // How large a window of this size really is, with the lock. kept: it stays as large as the game made it, if there's room for
     // it. (tiny ones are for trying out things, and a window in another one is a part of that one)
     x11screen::Size realSize(Connection& c, const WindowInfo* info, int width, int height, bool child, bool parentKept, bool& kept)
@@ -529,11 +549,15 @@ namespace
         // back from fullscreen
         if (info && width == info->lastWidth && height == info->lastHeight)
             return {info->lastRealWidth, info->lastRealHeight};
-        // what a game asks for while it starts may be what it was told the last time. Later the player has chosen it
-        const bool chosen = info && info->frames > 300;
+        // the same window again (for other OpenGL settings), with the size that the old one had, however short it was there
+        if (!info && !child && width > 0 && width == c.latestTold.width && height == c.latestTold.height)
+            return c.latestReal;
+        // what a game asks for while it starts may be what it was told the last time. Later the player has chosen it, also if
+        // the game opens another window for it
+        const bool chosen = (info ? info->frames : c.frames) > 300;
         if (!chosen && c.windowSizes.find(width, height, real.width, real.height))
             return real;
-        kept = child ? parentKept : s.fits(width, height) && (width > 256 || height > 256);
+        kept = child ? parentKept : staysOnScreen(s, width, height);
         if (!kept)
             return real;
         if (chosen && c.windowSizes.remove(width, height))
@@ -783,7 +807,7 @@ namespace
     // whether this library or program, which looks for its screen, is to get a larger one
     bool wantsLarger(const std::string& caller)
     {
-        if (isDriver(caller) || isToolkit(caller) || !configured().on())
+        if (isDriver(caller.c_str()) || isToolkit(caller) || !configured().on())
             return false;
         static const std::string app = currentAppName();
         // programs that games run in: what they show has its own screen
@@ -945,14 +969,26 @@ namespace
         if (!window)
             return;
         std::lock_guard<std::mutex> lock(c.mutex);
-        WindowInfo&                 info = c.windows[window];
-        info                             = WindowInfo();
+        WindowInfo*                 added = nullptr;
+        whenThereIsMemory([&] { added = &c.windows[window]; });
+        if (!added)
+            return;
+        WindowInfo& info = *added;
+        info             = WindowInfo();
         info.askedWidth = info.toldWidth = int(width);
         info.askedHeight = info.toldHeight = int(height);
         info.realWidth                     = place.width;
         info.realHeight                    = place.height;
         info.kept                          = place.kept;
         info.child                         = place.child;
+        if (!place.kept && !place.child && staysOnScreen(c.screen, int(width), int(height)))
+        {
+            // a size that it was told before: also where the game says that the window can't be resized, or asks for it again
+            info.lastWidth      = int(width);
+            info.lastHeight     = int(height);
+            info.lastRealWidth  = place.width;
+            info.lastRealHeight = place.height;
+        }
     }
 
     // The game sizes its window (0: it doesn't say): how large it really gets. place: where the game puts it, if it does
@@ -1044,9 +1080,9 @@ namespace
         for (int i = 0; i < resources->nmode; i++)
         {
             ModeInfo& mode   = resources->modes[i];
-            c.modes[mode.id] = {mode.width, mode.height};
+            whenThereIsMemory([&] { c.modes[mode.id] = {mode.width, mode.height}; });
             c.screen.largerMode(mode.width, mode.height);
-            mode.name = modeName(mode.width, mode.height, mode.nameLength);
+            whenThereIsMemory([&] { mode.name = modeName(mode.width, mode.height, mode.nameLength); });
         }
     }
 
@@ -1070,8 +1106,8 @@ namespace
         c.screen.largerMode(width, height);
         size.width  = int(width);
         size.height = int(height);
-        own.assign(size_t(count), size);
-        return own.data();
+        whenThereIsMemory([&] { own.assign(size_t(count), size); });
+        return own.size() < size_t(count) ? const_cast<ScreenSize*>(sizes) : own.data();
     }
 } // namespace
 
@@ -1095,7 +1131,7 @@ namespace vkPost::gl::x11screen
         if (!lock.owns_lock() || decided == 2)
             return false;
         const std::string module = moduleOf(caller);
-        if (decided == 1 ? isDriver(module) || isToolkit(module) : !wantsLarger(module))
+        if (decided == 1 ? isDriver(module.c_str()) || isToolkit(module) : !wantsLarger(module))
             return false; // (the question of a toolkit doesn't decide for the game)
         static std::string file; // see sentToX11File()
         if (!decided)
@@ -1183,13 +1219,16 @@ namespace vkPost::gl::x11screen
                 {
                     const bool others = told.width != info->askedWidth || told.height != info->askedHeight;
                     *own = others && info->kept && info->realWidth == info->askedWidth && info->realHeight == info->askedHeight ? Size{info->askedWidth, info->askedHeight} : Size{};
+                    c->frames = std::min(c->frames + 1, 1000);
                     if (++info->frames == 300 && !others && info->kept && !info->fixed && info->ownSize())
                     {
                         // (it looks at no event, and asks for no size)
                         info->fixed = true;
                         tellOwnSize(told.width, told.height);
                     }
-                    const bool window = others && !info->child && c->screen.fits(info->realWidth, info->realHeight)
+                    // (the game asked for it, but it was vkPost's from before)
+                    const bool given  = others || (!info->kept && staysOnScreen(c->screen, told.width, told.height));
+                    const bool window = given && !info->child && c->screen.fits(info->realWidth, info->realHeight)
                                         && (info->realWidth < c->screen.realWidth(screen.width) || info->realHeight < c->screen.realHeight(screen.height));
                     if (window)
                     {
@@ -1197,6 +1236,8 @@ namespace vkPost::gl::x11screen
                         info->lastHeight     = told.height;
                         info->lastRealWidth  = info->realWidth;
                         info->lastRealHeight = info->realHeight;
+                        c->latestTold        = told;
+                        c->latestReal        = {info->realWidth, info->realHeight};
                     }
                     // a size that stays may be one that the game saves
                     if (told.width != info->steadyWidth || told.height != info->steadyHeight)
@@ -1205,11 +1246,16 @@ namespace vkPost::gl::x11screen
                         info->steadyHeight = told.height;
                         info->steady       = 0;
                     }
-                    else if (++info->steady == 60 && ((window && c->windowSizes.add(told.width, told.height, info->realWidth, info->realHeight)) || c->windowSizesChanged))
+                    else if (++info->steady == 60)
                     {
-                        c->windowSizesChanged = false;
-                        sizes                 = c->windowSizes;
-                        save                  = true;
+                        whenThereIsMemory([&] {
+                            if ((window && c->windowSizes.add(told.width, told.height, info->realWidth, info->realHeight)) || c->windowSizesChanged)
+                            {
+                                sizes                 = c->windowSizes;
+                                c->windowSizesChanged = false;
+                                save                  = true;
+                            }
+                        });
                     }
                 }
                 found = told.width > 0 && told.height > 0;
@@ -1217,7 +1263,7 @@ namespace vkPost::gl::x11screen
             }
         }
         if (save)
-            sizes.save();
+            whenThereIsMemory([&] { sizes.save(); });
         return found;
     }
 
@@ -1289,8 +1335,14 @@ namespace vkPost::gl::x11screen
             if (!c || !c->display.load() || c->off)
                 continue;
             std::lock_guard<std::mutex> lock(c->mutex);
-            if (infoOf(*c, window))
-                return sizeToLarger(*c, window, width, height);
+            WindowInfo* info = infoOf(*c, window);
+            if (!info)
+                continue;
+            // A new window: an event tells the game that it has become larger. Until then it's what the game made it, for those
+            // that look whether they got what they asked for
+            if (info->frames == 0 && info->kept && info->itself())
+                return;
+            return sizeToLarger(*c, window, width, height);
         }
     }
 

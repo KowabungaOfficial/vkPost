@@ -206,6 +206,7 @@ namespace vkPost
         {
             std::ofstream out(temporary, std::ios::trunc);
             out << content;
+            out.close(); // (a full disk is only found out now)
             if (!out)
             {
                 Logger::debug("no record of this run: can't write " + temporary);

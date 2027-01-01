@@ -42,7 +42,11 @@ unit_tests = executable('vkpost-unit-tests',
     dependencies : [x11_dep, reshade_dep, stb_deps, dependency('threads'), dependency('dl')],
     install : false)
 
-test('unit tests', unit_tests)
+test('unit tests', unit_tests, timeout : 300)
+# in a program that uses the system's language: 0,5 instead of 0.5, and letters that aren't English ones (skipped without it)
+foreach language : ['de_DE', 'tr_TR']
+    test('unit tests in ' + language, unit_tests, env : ['VKPOST_TEST_LOCALE=' + language + '.UTF-8'], is_parallel : false, timeout : 300)
+endforeach
 
 # the Decky plugin's backend, without Decky
 python3 = find_program('python3', required: false)
@@ -75,6 +79,10 @@ if vulkan_dep.found()
         dependencies : [vulkan_dep, dependency('dl')],
         gnu_symbol_visibility : 'hidden',
         install : false)
+    # lets vkPost's requests for memory fail, for the same script
+    shared_library('vkpost-test-no-memory', 'no_memory_library.cpp',
+        dependencies : [dependency('threads'), dependency('dl')],
+        install : false)
     if x11_dep.found()
         executable('vkpost-autohdr-switch-test', 'autohdr_switch_test.c',
             dependencies : [vulkan_dep, x11_dep],
@@ -92,6 +100,7 @@ if vulkan_dep.found()
         dependencies : [vulkan_dep, x11_dep, reshade_dep, stb_deps, dependency('threads')] + wayland_deps,
         install : false)
     test('effect tests', effect_tests, timeout : 600)
+    test('effect tests in tr_TR', effect_tests, env : ['VKPOST_TEST_LOCALE=tr_TR.UTF-8'], timeout : 600)
 endif
 
 # OpenGL programs for tests/run-gl-tests.sh
@@ -132,11 +141,28 @@ if get_option('opengl') and gl_dep.found() and egl_dep.found()
             dependencies : [x11_dep, gl_dep, xcb_dep, dependency('dl')],
             install : false)
     endif
+    # asks the X server about everything in every way, for tests/run-gl-supersampling-tests.sh
+    same_screen_deps  = [gl_dep]
+    same_screen_found = true
+    foreach name : ['x11', 'xext', 'xi', 'xfixes', 'xinerama', 'xrandr']
+        library = dependency(name, required : false)
+        same_screen_deps += library
+        same_screen_found = same_screen_found and library.found()
+    endforeach
+    if same_screen_found
+        executable('vkpost-gl-x11-same-screen-test', 'gl/x11_same_screen_test.c',
+            dependencies : same_screen_deps,
+            install : false)
+    endif
     sdl_dep = dependency('sdl2', required: false)
     if sdl_dep.found()
         executable('vkpost-gl-larger-screen-test',
             'gl/larger_screen_test.c',
             dependencies : [sdl_dep, gl_dep],
+            install : false)
+        executable('vkpost-gl-random-windows-test',
+            'gl/random_windows_test.c',
+            dependencies : [sdl_dep, gl_dep, x11_dep, meson.get_compiler('c').find_library('m', required : false)],
             install : false)
         if vulkan_dep.found()
             executable('vkpost-vulkan-window-test',

@@ -48,6 +48,27 @@ namespace vkPost
         return caught(f, failed);
     }
 
+    // Runs f when its scope is left with an exception
+    template<typename F>
+    struct OnException
+    {
+        F   f;
+        int before = std::uncaught_exceptions();
+
+        ~OnException()
+        {
+            if (std::uncaught_exceptions() > before)
+                f();
+        }
+    };
+    template<typename F>
+    OnException(F) -> OnException<F>;
+
+    // Hooks that leave everything as it was when they fail: they run again, with vkPost turned off. What they make is what the
+    // game can't do without, and it's made as the game asked for it then.
+    template<auto Hook>
+    constexpr bool runsAgain = false;
+
     // The function the game gets for a hook of vkPost (&Guarded<&vkPost_CreateImage, name>::call): the last resort, hooks
     // that can do better when something fails do it themselves
     template<auto Hook, const char* name>
@@ -59,9 +80,12 @@ namespace vkPost
         static VKAPI_ATTR Result VKAPI_CALL call(Args... args)
         {
             return caught([&]() -> Result { return Hook(args...); },
-                          [](const std::string& what) -> Result {
+                          [&](const std::string& what) -> Result {
                               turnOff(name, what);
-                              if constexpr (std::is_same_v<Result, VkResult>)
+                              if constexpr (runsAgain<Hook>)
+                                  return caught([&]() -> Result { return Hook(args...); },
+                                                [](const std::string&) -> Result { return VK_ERROR_OUT_OF_HOST_MEMORY; });
+                              else if constexpr (std::is_same_v<Result, VkResult>)
                                   return VK_ERROR_OUT_OF_HOST_MEMORY;
                               else if constexpr (!std::is_void_v<Result>)
                                   return Result();

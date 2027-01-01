@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <stdexcept>
 
 #include "config.hpp"
@@ -10,6 +11,7 @@
 #include "lut_cube.hpp"
 
 #include "stb_image.h"
+#include "number_text.hpp"
 
 namespace vkPost
 {
@@ -221,7 +223,7 @@ namespace vkPost
 
     int parseColorblindType(std::string type)
     {
-        std::transform(type.begin(), type.end(), type.begin(), [](unsigned char c) { return std::tolower(c); });
+        type = lowerCase(type);
         // the milder forms (protanomaly, ...) are the same with a lower colorblindStrength
         static const char* const names[][4] = {{"protanopia", "protan", "protanomaly", "0"},
                                                {"deuteranopia", "deutan", "deuteranomaly", "1"},
@@ -269,7 +271,7 @@ namespace vkPost
             type = 1;
         }
         std::string mode = config->getOption<std::string>("colorblindMode", "correct");
-        std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) { return std::tolower(c); });
+        mode = lowerCase(mode);
         if (mode != "correct" && mode != "simulate")
             Logger::warn("unknown colorblindMode \"" + mode + "\", using correct");
         if (type == 3 && mode != "simulate")
@@ -284,7 +286,7 @@ namespace vkPost
 
     int parseSmaaEdgeDetection(std::string mode)
     {
-        std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c) { return std::tolower(c); });
+        mode = lowerCase(mode);
         // vkBasalt used names, the first vkPost versions numbers. Accept both.
         if (mode == "luma" || mode == "0")
             return 0;
@@ -363,8 +365,11 @@ namespace vkPost
 
     LutData loadLutFile(const std::string& lutFile)
     {
-        std::string lowerCaseFile = lutFile;
-        std::transform(lowerCaseFile.begin(), lowerCaseFile.end(), lowerCaseFile.begin(), [](unsigned char c) { return std::tolower(c); });
+        // (reading a named pipe would wait for ever, and some devices never end)
+        std::error_code ignored;
+        if (std::filesystem::exists(lutFile, ignored) && !std::filesystem::is_regular_file(lutFile, ignored))
+            throw std::runtime_error(lutFile + " isn't a file");
+        const std::string lowerCaseFile = lowerCase(lutFile);
 
         LutData lut;
         lut.png = lowerCaseFile.size() < 5 || lowerCaseFile.substr(lowerCaseFile.size() - 5) != ".cube";
@@ -406,7 +411,7 @@ namespace vkPost
             throw std::runtime_error("the lut effect needs lutFile = /path/to/lut.cube (or a .png) in the config");
         }
         std::string interpolation = config->getOption<std::string>("lutInterpolation", "tetrahedral");
-        std::transform(interpolation.begin(), interpolation.end(), interpolation.begin(), [](unsigned char c) { return std::tolower(c); });
+        interpolation = lowerCase(interpolation);
         if (interpolation != "tetrahedral" && interpolation != "trilinear")
         {
             throw std::runtime_error("lutInterpolation is tetrahedral or trilinear, not " + interpolation);

@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "config.hpp"
+#include "number_text.hpp"
 
 namespace vkPost
 {
@@ -44,7 +45,7 @@ namespace vkPost
     {
         // frameGeneration: off, on (2), 2, 3, 4 or adaptive
         std::string generation = config->getOption<std::string>("frameGeneration", "off");
-        std::transform(generation.begin(), generation.end(), generation.begin(), [](unsigned char c) { return std::tolower(c); });
+        generation = lowerCase(generation);
         uint32_t generated = 0;
         bool     adaptive  = false;
         if (generation == "on" || generation == "true" || generation == "yes" || generation == "1" || generation == "2" || generation == "2x")

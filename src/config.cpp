@@ -1,6 +1,7 @@
 #include "config.hpp"
 #include "config_paths.hpp"
 #include "app_info.hpp"
+#include "number_text.hpp"
 
 #include <sstream>
 #include <filesystem>
@@ -9,7 +10,9 @@
 #include <cctype>
 #include <iterator>
 #include <optional>
+#include <cerrno>
 #include <cstdio>
+#include <fcntl.h>
 #include <sys/stat.h>
 
 #include <pwd.h>
@@ -72,7 +75,7 @@ namespace vkPost
             if (close == std::string::npos || (hash != std::string::npos && hash < close))
                 return std::nullopt;
             std::string name = line.substr(first + 1, close - first - 1);
-            name.erase(std::remove_if(name.begin(), name.end(), [](unsigned char c) { return std::isspace(c); }), name.end());
+            name.erase(std::remove_if(name.begin(), name.end(), [](char c) { return isBlank(c); }), name.end());
             // as the config's reader: [] is no section, its lines stay in the one before
             if (name.empty())
                 return std::nullopt;
@@ -226,7 +229,7 @@ namespace vkPost
 
         std::vector<std::string> names = {appName};
         std::string              lower = appName;
-        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
+        lower = lowerCase(lower);
         if (lower != appName)
         {
             names.push_back(lower);
@@ -507,7 +510,7 @@ namespace vkPost
             if (close != std::string::npos && (hash == std::string::npos || close < hash))
             {
                 std::string name = line.substr(first + 1, close - first - 1);
-                name.erase(std::remove_if(name.begin(), name.end(), [](unsigned char c) { return std::isspace(c); }), name.end());
+                name.erase(std::remove_if(name.begin(), name.end(), [](char c) { return isBlank(c); }), name.end());
                 if (name.empty())
                 {
                     Logger::warn("ignoring an empty preset name: " + line);
@@ -635,7 +638,7 @@ namespace vkPost
         if (found)
         {
             std::string value = *found;
-            std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return std::tolower(c); });
+            value = lowerCase(value);
             if (value == "true" || value == "1" || value == "on" || value == "yes")
             {
                 result = true;
@@ -689,7 +692,7 @@ namespace vkPost
     std::string builtinEffectName(Config* config, const std::string& effectName)
     {
         std::string name = effectName;
-        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
+        name = lowerCase(name);
         const bool builtin = std::any_of(std::begin(builtins), std::end(builtins), [&](const char* b) { return name == b; });
         if (!builtin || (config && config->hasOption(effectName)))
             return "";
@@ -817,13 +820,20 @@ namespace vkPost
         }
 
         const std::string inUse = !appConfigFilePath.empty() ? appConfigFilePath : configFilePath;
-        std::string       text;
+        std::string       text, before;
         if (!inUse.empty())
         {
             std::ifstream     file(inUse, std::ios::binary);
             std::stringstream content;
             content << file.rdbuf();
-            text = content.str();
+            // (there, but not to be read: without this it would be replaced by one that only has the new values)
+            struct stat there = {};
+            if ((!file.is_open() || file.bad()) && stat(inUse.c_str(), &there) == 0)
+            {
+                result.error = "can't read " + inUse;
+                return result;
+            }
+            text = before = content.str();
             if (text.rfind("\xEF\xBB\xBF", 0) == 0)
                 text = text.substr(3);
         }
@@ -893,10 +903,28 @@ namespace vkPost
 
         if (way == Way::InPlace)
         {
-            std::ofstream file(target, std::ios::binary | std::ios::trunc);
-            file << newText;
-            file.close();
-            if (!file)
+            // over what's there, which only ends after the new text when that was written: with a full disk the old one comes back,
+            // its place is still there
+            const auto write = [](int file, const std::string& content) {
+                size_t done = 0;
+                while (done < content.size())
+                {
+                    const ssize_t now = pwrite(file, content.data() + done, content.size() - done, off_t(done));
+                    if (now < 0 && errno == EINTR)
+                        continue;
+                    if (now <= 0)
+                        return false;
+                    done += size_t(now);
+                }
+                return ftruncate(file, off_t(content.size())) == 0;
+            };
+            const int file = open(target.c_str(), O_WRONLY | O_CLOEXEC);
+            bool      good = file >= 0 && write(file, newText);
+            if (file >= 0 && !good)
+                write(file, before);
+            if (file >= 0 && close(file) != 0)
+                good = false;
+            if (!good)
             {
                 result.error = "can't write " + target;
                 return result;

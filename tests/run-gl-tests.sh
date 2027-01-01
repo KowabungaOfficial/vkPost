@@ -74,6 +74,13 @@ fail() {
     FAILED_NAMES+=("$1")
 }
 
+# shot <name of the window or program> <file>: without a window "import" waits for a click on one, for ever
+shot() {
+    local id
+    id="$(xdotool search --name --class "$1" 2>/dev/null | head -n1)"
+    [ -n "$id" ] && timeout 30 import -window "$id" "$2" 2>/dev/null
+}
+
 # whether librashader is installed, for the RetroArch shader tests; LIBRASHADER_REQUIRED=1 fails them without it
 librashader_installed() {
     local dir
@@ -201,6 +208,18 @@ run_app fps-limit "effects=cas;fpsLimit=20" "$RED" "$BLUE" "" -- --frames 21
 ms=$(( ($(date +%s%N) - start) / 1000000 ))
 if [ "$ms" -lt 950 ]; then fail "fps-limit-time" "20 frames at 20 fps took $ms ms"; else pass "fps-limit-time"; fi
 run_app bypassed "$GRAY;bypassApps=vkpost-gl-test-app" "$RED" "$BLUE" "vkPost is bypassed"
+
+echo "== programs in other languages"
+# 0,5 instead of 0.5 in the shaders, and "i" without a capital "I" in the ReShade FX compiler
+for language in de_DE tr_TR; do
+    if locale -a 2>/dev/null | grep -qi "^$language\.utf-\?8$"; then
+        VKPOST_TEST_LOCALE="$language.UTF-8" run_app "language-$language" \
+            "effects=smaa:cas:fxaa:dls:deband:taa:cmaa2:nis:grain:vignette:color;grainIntensity=0;vignetteStrength=0;colorSaturation=0" "$GRAY_TOP" "$GRAY_BOTTOM"
+        VKPOST_TEST_LOCALE="$language.UTF-8" run_app "language-$language-hud" "effects=color:hud:cas;colorSaturation=0;hudAreas=0,0,100,50" "$RED" "$GRAY_BOTTOM"
+    else
+        echo "-- skipping $language, which isn't installed (locale-gen $language.UTF-8)"
+    fi
+done
 
 echo "== ReShade effects"
 FX="$WORK/fx"
@@ -494,7 +513,7 @@ if [ -z "$problems" ]; then pass screenshot-key; else fail screenshot-key "$prob
 SPLIT_SHOTS="$WORK/split"
 interactive split-view "$GRAY;splitViewOnLaunch=on;osdOnLaunch=on;screenshotAtFrame=3;screenshotDir=$SPLIT_SHOTS" --size 640x480
 sleep 0.5
-import -window "$(xdotool search --name vkpost-gl-test | head -n1)" "$WORK/split-window.png" 2>/dev/null
+shot vkpost-gl-test "$WORK/split-window.png"
 finish
 problems="$(check_run split-view "$CODE" "$WORK/split-view.log" "vkPost [0-9.]*: color")"
 shot="$(ls "$SPLIT_SHOTS"/*.png 2>/dev/null | head -n1)"
@@ -975,7 +994,7 @@ if [ -f "$SDL_APP" ]; then
     SDL_PID=$!
     problems=""
     if wait_for_frames "$log" "$SDL_PID"; then
-        import -window "$(xdotool search --name vkpost-gl-sdl-test | head -n1)" "$WORK/sdl-x11.png" 2>/dev/null
+        shot vkpost-gl-sdl-test "$WORK/sdl-x11.png"
     else
         problems+="no frames drawn; "
     fi

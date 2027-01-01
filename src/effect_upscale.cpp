@@ -18,13 +18,14 @@
 #include "spec_info.hpp"
 #include "supersampling.hpp"
 #include "util.hpp"
+#include "number_text.hpp"
 
 namespace vkPost
 {
     UpscaleMode parseUpscaleMode(const std::string& value, std::string* error)
     {
         std::string lower = value;
-        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
+        lower = lowerCase(lower);
         if (lower.empty() || lower == "off" || lower == "0" || lower == "false" || lower == "no")
             return UpscaleMode::Off;
         if (lower == "fsr" || lower == "fsr1" || lower == "easu" || lower == "on")

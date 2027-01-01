@@ -35,7 +35,10 @@
 #include "icc_profile.hpp"
 #include "screenshot.hpp"
 #include "presentation.hpp"
+#include "number_text.hpp"
+#include "test_locale.hpp"
 
+#include <array>
 #include <chrono>
 #include <clocale>
 #include <cstdio>
@@ -51,6 +54,7 @@
 #include <functional>
 #include <iostream>
 #include <optional>
+#include <random>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -63,6 +67,7 @@
 #include <linux/input.h>
 #include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -239,6 +244,29 @@ namespace
             CHECK(readFile(linked.dir / "dotfiles/vkPost.conf") == "effects = cas\ncasSharpness = 0.8\n");
         }
 
+        // a full disk (here: files can't get larger than the config is): nothing is saved, and nothing is lost
+        const auto withFullDisk = [](const fs::path& file, auto&& save) {
+            rlimit before = {}, small = {};
+            getrlimit(RLIMIT_FSIZE, &before);
+            small          = before;
+            small.rlim_cur = fs::file_size(file);
+            const auto old = signal(SIGXFSZ, SIG_IGN);
+            setrlimit(RLIMIT_FSIZE, &small);
+            const Config::SaveResult result = save();
+            setrlimit(RLIMIT_FSIZE, &before);
+            signal(SIGXFSZ, old);
+            return result;
+        };
+        {
+            Sandbox full;
+            full.write("config/vkPost/vkPost.conf", "effects = cas\ncasSharpness = 0.4\n");
+            Config                   fullConfig;
+            const Config::SaveResult result = withFullDisk(full.dir / "config/vkPost/vkPost.conf", [&] { return fullConfig.saveOptions({{"lutStrength", "0.25"}}); });
+            CHECK(!result.saved && result.error.find("can't write") == 0);
+            CHECK(readFile(full.dir / "config/vkPost/vkPost.conf") == "effects = cas\ncasSharpness = 0.4\n");
+            CHECK(std::distance(fs::directory_iterator(full.dir / "config/vkPost"), fs::directory_iterator()) == 1);
+        }
+
         // a config file that can't be written is copied to the user's config with the changes, which is used instead
         // of it from then on (root can write anything)
         if (geteuid() == 0)
@@ -263,6 +291,17 @@ namespace
         Config                   fixedConfig;
         const Config::SaveResult inPlace = fixedConfig.saveOptions({{"casSharpness", "0.6"}});
         CHECK(inPlace.saved && readFile(folder.dir / "fixed/vkPost.conf") == "effects = cas\ncasSharpness = 0.6\n");
+
+        // and a full disk then: what was there comes back
+        const Config::SaveResult full = withFullDisk(folder.dir / "fixed/vkPost.conf", [&] { return fixedConfig.saveOptions({{"lutStrength", "0.25"}}); });
+        CHECK(!full.saved && full.error.find("can't write") == 0 && readFile(folder.dir / "fixed/vkPost.conf") == "effects = cas\ncasSharpness = 0.6\n");
+        // shorter than before: nothing of the old one is left at its end
+        CHECK(fixedConfig.saveOptions({{"casSharpness", "1"}}).saved && readFile(folder.dir / "fixed/vkPost.conf") == "effects = cas\ncasSharpness = 1\n");
+        // it can't be read: not replaced by one with only the new values
+        fs::permissions(folder.dir / "fixed/vkPost.conf", fs::perms::owner_write);
+        const Config::SaveResult unread = fixedConfig.saveOptions({{"casSharpness", "0.3"}});
+        fs::permissions(folder.dir / "fixed/vkPost.conf", fs::perms::owner_read | fs::perms::owner_write);
+        CHECK(!unread.saved && unread.error.find("can't read") == 0 && readFile(folder.dir / "fixed/vkPost.conf") == "effects = cas\ncasSharpness = 1\n");
 
         // a config chosen with VKPOST_CONFIG_FILE that can't be written isn't copied: the copy wouldn't be used
         fs::permissions(folder.dir / "fixed/vkPost.conf", fs::perms::owner_read);
@@ -466,6 +505,7 @@ namespace
     void testFloatParsingIgnoresLocale()
     {
         // games can set a locale where the decimal separator is a comma
+        const std::string before    = std::setlocale(LC_ALL, nullptr);
         const char* locales[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "C.UTF-8"};
         for (const char* locale : locales)
         {
@@ -482,7 +522,68 @@ namespace
         LutCube cube((sandbox.dir / "test.cube").string());
         CHECK(cube.colorCube[0] == 128 && cube.colorCube[1] == 64 && cube.colorCube[2] == 0);
 
-        std::setlocale(LC_ALL, "C");
+        std::setlocale(LC_ALL, before.c_str());
+
+        // what vkPost writes, also where C++'s own locale has a comma and dots between thousands
+        struct Comma : std::numpunct<char>
+        {
+            char        do_decimal_point() const override { return ','; }
+            char        do_thousands_sep() const override { return '.'; }
+            std::string do_grouping() const override { return "\3"; }
+        };
+        const std::locale old = std::locale::global(std::locale(std::locale::classic(), new Comma));
+        CHECK(numberText(1234.5, 6) == "1234.5" && numberText(0.1f, 9, std::ios_base::scientific) == "1.000000015e-01" && numberText(2.0 / 3, 2, std::ios_base::fixed) == "0.67");
+        CHECK(lowerCase("ABCXYZI[@`{\xc4") == "abcxyzi[@`{\xc4");
+        std::locale::global(old);
+    }
+
+    // a file can't use up the stack: nested expressions and statements have a limit
+    void testReshadeNesting()
+    {
+        const auto compiles = [](const std::string& statement, std::string* errors = nullptr) {
+            reshadefx::preprocessor preprocessor;
+            preprocessor.append_string("float f(float a) { float q[2] = { 1, 2 }; " + statement + " return a; }\n", "test.fx");
+            reshadefx::parser parser;
+            parser.set_codegen_spirv(true, false, true, false, true);
+            const bool parsed = parser.parse(preprocessor.output());
+            if (errors)
+                *errors = parser.errors();
+            return parsed;
+        };
+        const auto times = [](int n, const std::string& text) {
+            std::string all;
+            for (int i = 0; i < n; i++)
+                all += text;
+            return all;
+        };
+        struct
+        {
+            std::string open, middle, close;
+        } const nested[] = {{"a = ", "1;", ""}, {"(", "1", ")"}, {"- ", "1", ""}, {"abs(", "a", ")"}, {"(float)", "1", ""}, {"q[(int) ", "0", "]"}, {"a > 0 ? 1 : ", "1", ""}};
+        for (const auto& kind : nested)
+        {
+            const bool        statement = kind.close.empty() && kind.middle == "1;";
+            const std::string before = statement ? "" : "a = ", after = statement ? "" : ";";
+            std::string       errors;
+            const bool few = compiles(before + times(30, kind.open) + kind.middle + times(30, kind.close) + after, &errors);
+            CHECK(few);
+            if (!few)
+                std::cerr << errors << std::endl;
+            CHECK(!compiles(before + times(20000, kind.open) + kind.middle + times(20000, kind.close) + after, &errors));
+            CHECK(errors.find("nested too deeply") != std::string::npos && errors.size() < 10000);
+        }
+        for (const std::string statement : {"if (a > 0) ", "for (int i = 0; i < 1; i++) ", "if (a > 5) a = 1; else "})
+        {
+            std::string errors;
+            CHECK(compiles(times(30, statement) + "a = 1;"));
+            CHECK(!compiles(times(20000, statement) + "a = 1;", &errors));
+            CHECK(errors.find("nested too deeply") != std::string::npos && errors.size() < 10000);
+        }
+        std::string errors;
+        CHECK(!compiles("float w[2] = " + times(20000, "{") + "1" + times(20000, "}") + ";", &errors) && errors.size() < 10000);
+        // one after the other is fine, however many
+        CHECK(compiles("a = " + times(20000, "a + ") + "1;"));
+        CHECK(compiles(times(20000, "{ }")));
     }
 
     // packages install /etc/vkPost.conf: the user's own configs, also vkBasalt ones (e.g. from GOverlay), must win over it
@@ -1998,6 +2099,68 @@ namespace
             CHECK(keeper.see({2560, 1440}, screen, 2.0, is(Kind::Resizable), sizes, 4.0) == Do::Nothing);
             CHECK(keeper.see({200, 100}, screen, 2.0, is(Kind::Resizable), sizes, 5.0) == Do::Nothing);
             CHECK(keeper.see({1024, 768}, screen, 1.0, is(Kind::Resizable), sizes, 6.0) == Do::Nothing && asked == 0);
+        }
+
+        // games and players that do things by chance, over several starts: a window doesn't grow by itself, neither while the game
+        // runs nor from one start to the next
+        std::mt19937 random(4711);
+        const auto   chance = [&](int percent) { return int(random() % 100) < percent; };
+        for (int game = 0; game < 1000; game++)
+        {
+            static constexpr Size list[] = {{640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {1600, 900}, {1500, 800}, {900, 1000}};
+            // (in the game's settings one of the usual ones: another one could as well be from the player's mouse)
+            constexpr size_t chosen = 5;
+            const double times   = (std::array{1.25, 1.5, 2.0, 3.0})[random() % 4];
+            const bool   follows = chance(80), saves = chance(70);     // the game takes the window's size, and has it the next time
+            const double goesBack = chance(15) ? 0.2 + random() % 30 / 10.0 : 0.0; // it wants its own size back after a while
+            const Size   usual   = list[random() % 7];
+            Size         saved   = usual;
+            WindowSizes  sizes;
+            std::string  log;
+            for (int start = 0; start < 4; start++)
+            {
+                WindowKeeper keeper;
+                Size         window = saved, before = saved;
+                int          choices = 0, enlargements = 0;
+                double       changed = 0.0;
+                log += "start " + std::to_string(window.width) + "x" + std::to_string(window.height) + "; ";
+                for (double now = 1.0; now < 60.0; now += 0.25)
+                {
+                    if (changed > 0.0 && goesBack > 0.0 && now - changed > goesBack)
+                        window = before, changed = 0.0;
+                    switch (keeper.see(window, screen, times, is(Kind::Resizable), sizes, now))
+                    {
+                        case Do::Enlarge:
+                            enlargements++;
+                            log += "enlarged to " + std::to_string(keeper.target().width) + "; ";
+                            before = window;
+                            if (follows)
+                                window = keeper.target(), changed = now;
+                            break;
+                        case Do::Restore: window = keeper.before(); break;
+                        default: break;
+                    }
+                    if (now > 10.0 && chance(1))
+                    {
+                        // chosen in the game's settings
+                        window  = list[random() % chosen];
+                        changed = 0.0;
+                        choices++;
+                        log += "chosen " + std::to_string(window.width) + "; ";
+                    }
+                }
+                const bool fine = enlargements <= choices + 1 && window.width <= uint32_t(screen.width * times) + 2;
+                CHECK(fine);
+                if (!fine)
+                    std::cerr << "times " << times << ", " << log << std::endl;
+                // one that vkPost has made larger before, and nobody did anything: as it was at the start
+                int        width = 0, height = 0;
+                const bool same  = choices > 0 || !sizes.find(int(saved.width), int(saved.height), width, height) || window == saved;
+                CHECK(same);
+                if (!same)
+                    std::cerr << "times " << times << ", " << log << std::endl;
+                saved = saves ? window : usual;
+            }
         }
 
         // how large a picture is on the screen
@@ -3734,6 +3897,14 @@ namespace
 
 } // namespace
 
+// uses up the stack
+__attribute__((noinline)) int useUpStack(int n)
+{
+    volatile char some[2000];
+    some[n % 2000] = char(n);
+    return n < 0 ? 0 : useUpStack(n + 1) + some[(n + 1) % 2000];
+}
+
 // what the compiler can't see through: it would leave out a write to nowhere
 int* volatile nowhere = reinterpret_cast<int*>(uintptr_t(8));
 
@@ -3798,6 +3969,44 @@ void testCrashGuard()
     CHECK(contained([&]() { return contained(crash, [&](const std::string&) { return crash(); }); }, failed).find("it crashed") == 0);
     CHECK(writeCrashLog("a test", "it crashed").find("/vkPost/crash/") != std::string::npos);
 
+    // a stack that is used up: the program's own, and a thread's, which has a protected page behind it
+    auto overflow = []() -> std::string { return std::to_string(useUpStack(1)); };
+    auto usedUp   = [&](const std::string& what) { return what.find("it crashed: SIG") == 0 && what.find("the thread's stack is used up") != std::string::npos; };
+    auto inThread = [&](size_t size, bool ownSignalStack) {
+        struct Data
+        {
+            std::function<void()> run;
+        } data;
+        bool good = true;
+        data.run  = [&]() {
+            std::vector<char> own(64 * 1024);
+            stack_t           theirs = {}, now = {};
+            theirs.ss_sp             = own.data();
+            theirs.ss_size           = own.size();
+            if (ownSignalStack)
+                sigaltstack(&theirs, nullptr);
+            for (int i = 0; i < 3; i++)
+                good = good && usedUp(contained(overflow, failed));
+            // it's the thread's own again, or none
+            sigaltstack(nullptr, &now);
+            good              = good && (ownSignalStack ? now.ss_sp == own.data() && !(now.ss_flags & SS_DISABLE) : (now.ss_flags & SS_DISABLE) != 0);
+            theirs.ss_flags   = SS_DISABLE;
+            sigaltstack(&theirs, nullptr);
+        };
+        pthread_attr_t attributes;
+        pthread_attr_init(&attributes);
+        pthread_attr_setstacksize(&attributes, size);
+        pthread_t thread;
+        if (pthread_create(&thread, &attributes, [](void* p) -> void* { static_cast<Data*>(p)->run(); return nullptr; }, &data) != 0)
+            return false;
+        pthread_join(thread, nullptr);
+        return good;
+    };
+    for (int i = 0; i < 2; i++)
+        CHECK(usedUp(contained(overflow, failed)));
+    CHECK(inThread(256 * 1024, false));
+    CHECK(inThread(2048 * 1024, true));
+
     // the handler that was there before gets the crashes of other threads, and is back afterwards
     struct sigaction outer = {}, now, original;
     outer.sa_sigaction     = outerHandler;
@@ -3834,6 +4043,10 @@ void testCrashGuard()
               failed)
           == "went on");
     munmap(page, 4096);
+    // but the page behind a stack isn't one of those
+    CHECK(inThread(256 * 1024, false));
+    CHECK(inThread(512 * 1024, true));
+    CHECK(usedUp(contained(overflow, failed)));
     sigaction(SIGSEGV, &original, nullptr);
 
     // without a handler a crash outside of a section ends the program as always
@@ -3904,6 +4117,7 @@ int main(int argc, char** argv)
     testEnvOverrides();
     testBuiltinEffectNames();
     testFloatParsingIgnoresLocale();
+    testReshadeNesting();
     testSearchOrderAndVkBasaltFallback();
     testUserConfigsBeforeSystemConfigs();
     testMissingHome();

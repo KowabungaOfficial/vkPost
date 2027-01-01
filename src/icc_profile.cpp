@@ -5,11 +5,13 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <stdexcept>
 
 #include "config.hpp"
+#include "number_text.hpp"
 
 namespace vkPost
 {
@@ -250,7 +252,7 @@ namespace vkPost
 
         std::string lower(std::string text)
         {
-            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+            text = lowerCase(text);
             return text;
         }
     } // namespace
@@ -302,6 +304,10 @@ namespace vkPost
 
     IccProfile readIccProfile(const std::string& path)
     {
+        // (reading a named pipe would wait for ever, and some devices never end)
+        std::error_code ignored;
+        if (std::filesystem::exists(path, ignored) && !std::filesystem::is_regular_file(path, ignored))
+            throw std::runtime_error(path + " isn't a file");
         std::ifstream file(path, std::ios::binary);
         if (!file)
             throw std::runtime_error("can't read " + path);

@@ -836,7 +836,8 @@ void reshadefx::preprocessor::parse_include()
 				}
 				const auto lower = [](std::string text) {
 					for (char &c : text)
-						c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+						if (c >= 'A' && c <= 'Z')
+							c = static_cast<char>(c - 'A' + 'a'); // not by the program's language
 					return text;
 				};
 				const std::string wanted = lower(part.u8string());

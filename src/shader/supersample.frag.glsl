@@ -1,9 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 // Supersampling: the picture the game rendered at more pixels than the window has, scaled down to it. Every pixel of the
-// window is the weighted average of all the game's pixels around it, with the cubic filter of Mitchell and Netravali (from
-// a soft B-spline to the sharp Catmull-Rom), in linear light like on a real screen. One direction at a time: this runs
-// twice, first across into an image of the window's width that keeps linear light, then down into the window.
+// window is the weighted average of all the game's pixels around it (downscale.h), in linear light like on a real screen. One
+// direction at a time: this runs twice, first across into an image of the window's width that keeps linear light, then down
+// into the window.
 
 layout(set = 0, binding = 0) uniform sampler2D img;
 
@@ -14,6 +14,7 @@ layout(constant_id = 3) const float sharpness     = 0.7;
 layout(constant_id = 4) const int   encoding      = 0; // the picture: 0 SDR, 1 scRGB, 2 HDR10
 layout(constant_id = 5) const int   colorEncoding = 0;
 #include "hdr.h"
+#include "downscale.h"
 
 layout(location = 0) out vec4 fragColor;
 
@@ -35,18 +36,6 @@ vec3 fromLight(vec3 light)
     return encoding == 2 ? pqEncode(light * (203.0 / 10000.0)) : light * (203.0 / 80.0);
 }
 
-float weightAt(float x)
-{
-    float b = 1.0 - sharpness;
-    float c = 0.5 * sharpness;
-    x       = abs(x);
-    if (x < 1.0)
-        return ((12.0 - 9.0 * b - 6.0 * c) * x * x * x + (-18.0 + 12.0 * b + 6.0 * c) * x * x + (6.0 - 2.0 * b)) / 6.0;
-    if (x < 2.0)
-        return ((-b - 6.0 * c) * x * x * x + (6.0 * b + 30.0 * c) * x * x + (-12.0 * b - 48.0 * c) * x + (8.0 * b + 24.0 * c)) / 6.0;
-    return 0.0;
-}
-
 void main()
 {
     ivec2 at     = ivec2(gl_FragCoord.xy);
@@ -65,7 +54,7 @@ void main()
         int   j     = clamp(i, 0, end);
         vec4  texel = texelFetch(img, down ? ivec2(at.x, j) : ivec2(j, at.y), 0);
         float x     = (float(i) + 0.5 - center) / ratio;
-        float w     = weightAt(x);
+        float w     = weightOf(x, sharpness);
         if (!down)
             texel.rgb = toLight(texel.rgb);
         sum += w * texel;

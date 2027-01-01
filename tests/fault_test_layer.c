@@ -34,6 +34,13 @@ static unsigned long number(const char* name, unsigned long otherwise)
     return value ? strtoul(value, NULL, 10) : otherwise;
 }
 
+__attribute__((noinline)) static int useUpStack(int n)
+{
+    volatile char some[2000];
+    some[n % 2000] = (char) n;
+    return n < 0 ? 0 : useUpStack(n + 1) + some[(n + 1) % 2000];
+}
+
 // whether this call (from the code at caller) goes wrong
 static int fault(const char* name, void* caller)
 {
@@ -54,6 +61,8 @@ static int fault(const char* name, void* caller)
         fprintf(stderr, "fault layer: crashing in call %lu, %s\n", call, name);
         if (getenv("VKPOST_TEST_ABORT"))
             abort();
+        if (getenv("VKPOST_TEST_STACK"))
+            useUpStack(1);
         int* volatile nowhere = (int*) (uintptr_t) strtoul("8", NULL, 10);
         *nowhere              = 1;
     }

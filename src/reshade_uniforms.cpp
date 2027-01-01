@@ -13,6 +13,7 @@
 #include <variant>
 
 #include "logger.hpp"
+#include "number_text.hpp"
 
 const std::string defaultRuntimePathnamePrefix = "/tmp/shader_runtime_";
 
@@ -566,7 +567,7 @@ namespace vkPost
                 else if (type.is_boolean())
                 {
                     std::string lower = item;
-                    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch) { return std::tolower(ch); });
+                    lower = lowerCase(lower);
                     lower.erase(0, lower.find_first_not_of(" \t"));
                     lower.erase(lower.find_last_not_of(" \t") + 1);
                     values[c] = (lower == "true" || lower == "1" || lower == "on" || lower == "yes") ? 1 : 0;

@@ -1,4 +1,5 @@
 #include "supersampling.hpp"
+#include "number_text.hpp"
 
 #include <algorithm>
 #include <array>
@@ -23,9 +24,9 @@ namespace vkPost
     {
         Supersampling result;
         std::string   lower;
-        for (unsigned char c : text)
-            if (!std::isspace(c))
-                lower += char(std::tolower(c));
+        for (char c : text)
+            if (!isBlank(c))
+                lower += lowerCase(c);
         if (lower.empty() || lower == "off" || lower == "false" || lower == "no" || lower == "0")
             return result;
         if (lower == "on" || lower == "true" || lower == "yes")

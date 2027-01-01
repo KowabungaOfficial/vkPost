@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.6.1
+
+### Fixed
+- Games that use your system's language: with a comma in numbers (German, French and many others) every built-in effect failed to load in OpenGL games, and saving from the menu could write `0,7` instead of `0.7`. In Turkish, TAA, CMAA2, frame generation, HUD protection, temporal upscaling and all ReShade effects failed, also in Windows games with Proton
+- Supersampling was blurry, and `supersamplingSharpness` couldn't change that much: even `1.0` was softer than DSR without its smoothness. The default keeps fine detail now, and `1.0` is sharper than DSR ([#80](https://github.com/KowabungaOfficial/vkPost/issues/80))
+- Supersampling in OpenGL windows: a game that opens its window again right away, with the size it had, got one twice as large on the screen, also one that can't be resized. And a resolution that you choose in a game that opens a new window for it is taken as you chose it
+- Supersampling: programs that check their new window's size in OpenGL before the first frame ended themselves, and a game with a `GLXWindow` of a window that it had used before was told that another one is current
+- Crashes that vkPost didn't catch: when a thread's stack is used up, for example by an effect file that is nested thousands of levels deep. Those files are refused with an error now
+- When vkPost gets no memory (32-bit games that use up theirs), the game goes on in every case. Before, it could end while vkPost started or noted something about the game's depth buffer, and the game's own call was lost
+- On a full disk, saving from the menu could empty a config in a folder that can't be written, and half-written cache files were kept. A config that can't be read at that moment isn't replaced by one that only has the new values anymore
+- A LUT or screen profile that is a named pipe or a device made the game wait for ever
+
+### Tests
+- Programs in German and Turkish; places in vkPost that get no memory; a used-up stack; a full disk
+- Supersampling: a game that changes its window by chance, and a program that asks the X server about everything in every way, which has to see the same as on a screen that really is larger
+- The sharpness of supersampling, compared with the plain average of the pixels
+
+### Packages
+- The Gentoo overlay has the ebuild of 1.6.0
+
 ## 1.6.0
 
 ### New

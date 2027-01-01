@@ -111,6 +111,20 @@ namespace reshadefx
 		bool parse_statement(bool scoped);
 		bool parse_statement_block(bool scoped);
 
+		// Every level of a nested expression or statement is another call of the functions above: without a limit a file can
+		// use up the stack of the program
+		struct nesting
+		{
+			explicit nesting(parser &p) : p(p) { p._nesting++; }
+			~nesting() { p._nesting--; }
+			bool too_deep();
+
+			parser &p;
+		};
+		static constexpr unsigned int max_nesting = 1000;
+		unsigned int _nesting = 0;
+		bool _nesting_reported = false;
+
 		std::string _errors;
 
 		class lexer *_lexer = nullptr;

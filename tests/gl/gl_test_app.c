@@ -36,6 +36,7 @@
 #include <X11/Xutil.h>
 
 #include <dlfcn.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -550,6 +551,13 @@ static void sleepMs(int ms)
 
 int main(int argc, char** argv)
 {
+    // a language with other numbers and letters, as games set the system's
+    const char* language = getenv("VKPOST_TEST_LOCALE");
+    if (language && !setlocale(LC_ALL, language))
+    {
+        fprintf(stderr, "no language %s\n", language);
+        return 2;
+    }
     for (int i = 1; i < argc; i++)
     {
         const char* next = i + 1 < argc ? argv[i + 1] : "";

@@ -212,6 +212,13 @@ shown aborts VKPOST_TEST_FAULT=crash VKPOST_TEST_FAULT_AT=20 VKPOST_TEST_ABORT=1
 grep -q '^it crashed: SIGABRT' "$LOG" || problems+="the crash log doesn't say so; "
 check aborts "$problems"
 
+# the thread's stack is used up: no room on it for the handler of the crash
+problems=""
+shown stack VKPOST_TEST_FAULT=crash VKPOST_TEST_FAULT_AT=20 VKPOST_TEST_STACK=1
+[ "$code$gray" = 0no ] || problems+="exit code $code, effects: $gray; "
+grep -q "^it crashed: SIG.*the thread's stack is used up" "$LOG" || problems+="the crash log doesn't say so; "
+check stack "$problems"
+
 # nothing stays behind: the next start has its effects
 problems=""
 shown next-start
@@ -330,6 +337,43 @@ if command -v xdotool >/dev/null && command -v import >/dev/null; then
         wait "$pid" 2>/dev/null
         check "$name" "$problems"
     done
+fi
+
+# No memory for a request of vkPost (tests/no_memory_library.cpp), at one place of its code after the other: the games must go on.
+# (not with the sanitizers, which have their own memory)
+NO_MEMORY="$BUILD_DIR/tests/libvkpost-test-no-memory.so"
+# no_memory <name> <command ...>
+no_memory() {
+    local name="$1" problems="" places place tried=0
+    shift
+    VKPOST_TEST_NO_MEMORY=0 timeout 60 "$@" >"$WORK/$name.log" 2>&1 || problems="exit code $? with enough memory; "
+    places="$(awk '/^places that ask for memory/ { print $NF }' "$WORK/$name.log")"
+    [ "${places:-0}" -gt 100 ] || problems+="only ${places:-no} places found; "
+    for place in $(seq $((RANDOM % (EVERY * 5) + 1)) $((EVERY * 5)) "${places:-0}"); do
+        VKPOST_TEST_NO_MEMORY="$place" timeout 60 "$@" >"$WORK/$name-one.log" 2>&1
+        code=$?
+        tried=$((tried + 1))
+        [ "$code" = 0 ] && continue
+        problems+="place $place: exit code $code; "
+        cat "$WORK/$name-one.log" >>"$WORK/$name.log"
+    done
+    check "$name ($tried of ${places:-0} places)" "$problems"
+}
+if [ "${FAULTS_ONLY:-0}" != 1 ] && [ -f "$NO_MEMORY" ]; then
+    echo "== no memory"
+    printf 'effects = cas:taa:deband\nosdOnLaunch = on\nshowTimings = on\n%s\n' "${PLAIN//;/$'\n'}" >"$WORK/memory.conf"
+    export VKPOST_CONFIG_FILE="$WORK/memory.conf" VKPOST_LOG_LEVEL=warn
+    no_memory no-memory-vulkan env -u VK_INSTANCE_LAYERS LD_PRELOAD="$NO_MEMORY" "${CUBE[@]}" --c 20
+    if [ -x "$BUILD_DIR/tests/vkpost-gl-test-app" ] && [ -f "$BUILD_DIR/src/libvkpost-gl.so" ]; then
+        no_memory no-memory-opengl env -u ENABLE_VKPOST -u VK_INSTANCE_LAYERS LD_PRELOAD="$NO_MEMORY:$BUILD_DIR/src/libvkpost-gl.so" \
+            "$BUILD_DIR/tests/vkpost-gl-test-app" --frames 20 --resize-at 10
+    fi
+    if [ -x "$BUILD_DIR/tests/vkpost-gl-random-windows-test" ] && [ -f "$BUILD_DIR/src/libvkpost-gl.so" ]; then
+        # (1: the window isn't what the test expects, vkPost having turned itself off. The program went on)
+        printf 'effects = cas\nsupersampling = 2\n' >"$WORK/memory.conf"
+        no_memory no-memory-supersampling env -u ENABLE_VKPOST -u VK_INSTANCE_LAYERS SDL_VIDEODRIVER=x11 LD_PRELOAD="$NO_MEMORY:$BUILD_DIR/src/libvkpost-gl.so" \
+            sh -c '"$0" 3 3 2 || [ $? = 1 ]' "$BUILD_DIR/tests/vkpost-gl-random-windows-test"
+    fi
 fi
 
 echo "$PASSED passed, $FAILED failed"

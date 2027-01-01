@@ -37,8 +37,8 @@ jobs:
             xvfb xdotool x11-utils x11-apps x11-xserver-utils imagemagick locales busybox openbox sway xwayland wtype grim python3-numpy python3-pil \
             xclip wl-clipboard libavif16 libxcb-randr0 libxcb-xinput0 \
             libgl-dev libegl-dev libsdl2-dev libxrandr-dev libxi-dev libxinerama-dev libxxf86vm-dev libgl1-mesa-dri libegl-mesa0 mesa-utils picom
-          # the unit tests check that number parsing ignores a comma decimal separator locale
-          sudo locale-gen de_DE.UTF-8
+          # the tests also run in programs with other numbers (0,5) and letters (Turkish)
+          sudo locale-gen de_DE.UTF-8 tr_TR.UTF-8
 
       - name: Build
         run: |
@@ -130,7 +130,7 @@ jobs:
         run: tests/run-gl-tests.sh build
 
       - name: Supersampling in OpenGL games
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: tests/run-gl-supersampling-tests.sh build
 
       - name: Errors and crashes in vkPost (the game goes on)
@@ -184,7 +184,7 @@ jobs:
             xvfb xdotool x11-utils x11-apps x11-xserver-utils imagemagick locales openbox sway xwayland wtype grim python3-numpy python3-pil \
             xclip wl-clipboard libavif16 libxcb-randr0 libxcb-xinput0 \
             libgl-dev libegl-dev libsdl2-dev libxrandr-dev libxi-dev libxinerama-dev libxxf86vm-dev libgl1-mesa-dri libegl-mesa0 mesa-utils
-          sudo locale-gen de_DE.UTF-8
+          sudo locale-gen de_DE.UTF-8 tr_TR.UTF-8
 
       - name: Build
         run: |
@@ -245,7 +245,7 @@ jobs:
         run: tests/run-gl-tests.sh build
 
       - name: Supersampling in OpenGL games
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: tests/run-gl-supersampling-tests.sh build
 
       - name: The settings menu in native Wayland windows (what reaches the game)
@@ -280,7 +280,7 @@ jobs:
             xvfb xdotool x11-utils x11-apps x11-xserver-utils imagemagick locales openbox sway xwayland wtype grim python3-numpy python3-pil \
             xclip wl-clipboard libavif16 libxcb-randr0 libxcb-xinput0 \
             libgl-dev libegl-dev libsdl2-dev libxrandr-dev libxi-dev libxinerama-dev libxxf86vm-dev libgl1-mesa-dri libegl-mesa0 mesa-utils
-          sudo locale-gen de_DE.UTF-8
+          sudo locale-gen de_DE.UTF-8 tr_TR.UTF-8
 
       - name: Build
         run: |

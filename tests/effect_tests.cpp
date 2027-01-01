@@ -8,6 +8,8 @@
 // the loader's functions, before the layer's headers declare Vulkan without prototypes
 #include <vulkan/vulkan.h>
 
+#include "number_text.hpp"
+#include "test_locale.hpp"
 #include "config.hpp"
 #include "effect_cas.hpp"
 #include "effect_color.hpp"
@@ -594,12 +596,14 @@ int main(int argc, char** argv)
     // LUTs: one that changes nothing and one that inverts the colors
     {
         std::ofstream identity(work + "/identity.cube");
+        identity.imbue(std::locale::classic());
         identity << "LUT_3D_SIZE 17\n";
         for (int b = 0; b < 17; b++)
             for (int g = 0; g < 17; g++)
                 for (int r = 0; r < 17; r++)
                     identity << r / 16.0 << " " << g / 16.0 << " " << b / 16.0 << "\n";
         std::ofstream invert(work + "/invert.cube");
+        invert.imbue(std::locale::classic());
         invert << "LUT_3D_SIZE 2\n";
         for (int b = 0; b < 2; b++)
             for (int g = 0; g < 2; g++)
@@ -609,15 +613,18 @@ int main(int argc, char** argv)
                 }
         // everything to 0.5, which is between two steps of 8 bits (127.5); and to 0
         std::ofstream half(work + "/half.cube");
+        half.imbue(std::locale::classic());
         half << "LUT_3D_SIZE 2\n";
         for (int i = 0; i < 8; i++)
             half << "0.5 0.5 0.5\n";
         std::ofstream black(work + "/black.cube");
+        black.imbue(std::locale::classic());
         black << "LUT_3D_SIZE 2\n";
         for (int i = 0; i < 8; i++)
             black << "0 0 0\n";
         // red = red * green, blue = blue: tetrahedral and trilinear interpolation differ in the cell
         std::ofstream product(work + "/product.cube");
+        product.imbue(std::locale::classic());
         product << "LUT_3D_SIZE 2\n";
         for (int b = 0; b < 2; b++)
             for (int g = 0; g < 2; g++)
@@ -900,7 +907,7 @@ int main(int argc, char** argv)
         };
         for (const float sharpness : {0.5f, 1.0f})
         {
-            auto        config = configWith("nisSharpness=" + std::to_string(sharpness));
+            auto        config = configWith("nisSharpness=" + numberText(sharpness, 6));
             const Image input  = stripes(0.3f, 0.6f);
             const Image output = gpu.run(effectNamed("nis").factory, sdr, input, config.get());
             float       lowest = 1.0f, highest = 0.0f;
@@ -1325,6 +1332,34 @@ int main(int argc, char** argv)
             const auto  [low, high] = range(board, 2, 30);
             check(low > 0.725f && high < 0.745f, std::string("supersampling averages light, sharpness ") + sharpness,
                   std::to_string(low) + " to " + std::to_string(high) + " instead of 0.735");
+        }
+        // fine detail, waves of 2.5 pixels of the window: the default keeps nearly as much of it as the plain average of each
+        // pixel's 2x2 (DSR without its smoothness), the highest setting more, the lowest one is soft
+        {
+            auto light  = [](float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
+            auto signal = [](float v) { return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f; };
+            const Image waves = picture([](uint32_t x, uint32_t) { return 0.5f + 0.2f * std::sin(float(x) * 2.0f * 3.14159265f / 5.0f); });
+            auto        strength = [&](auto&& at) {
+                float sum = 0.0f, squares = 0.0f;
+                for (uint32_t x = 3; x < 28; x++) // (ten waves)
+                {
+                    const float v = at(x);
+                    sum += v;
+                    squares += v * v;
+                }
+                return std::sqrt(squares / 25.0f - sum * sum / 625.0f);
+            };
+            const float average = strength([&](uint32_t x) { return signal((light(waves[2 * x].r) + light(waves[2 * x + 1].r)) / 2.0f); });
+            float       kept[3];
+            int         n = 0;
+            for (const char* sharpness : {"0", "0.7", "1"})
+            {
+                auto        config = configWith(std::string("supersamplingSharpness=") + sharpness);
+                const Image output = gpu.run(scaled(32), sdr, waves, config.get());
+                kept[n++]          = strength([&](uint32_t x) { return output[16 * size + x].r; }) / average;
+            }
+            check(kept[0] < 0.6f && kept[1] > 0.88f && kept[1] < 1.05f && kept[2] > 1.1f, "supersampling's sharpness",
+                  std::to_string(kept[0]) + ", " + std::to_string(kept[1]) + " and " + std::to_string(kept[2]) + " of the average's detail");
         }
         // thin lines that are between two of the window's pixels everywhere: all of them are there, as strong as each other
         auto        config = configWith("");

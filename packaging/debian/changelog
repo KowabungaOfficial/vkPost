@@ -1,3 +1,13 @@
+vkpost (1.6.1-1) unstable; urgency=medium
+
+  * Effects work in games that use the system's language, with a comma in
+    numbers (German and others) and in Turkish
+  * A window that the game opens again keeps its size with supersampling
+  * Saving the settings on a full disk can't lose the config
+  * More kinds of crashes in vkPost don't end the game
+
+ -- Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com>  Fri, 01 Jan 2027 08:00:00 -0600
+
 vkpost (1.6.0-1) unstable; urgency=medium
 
   * Supersampling works in windows too, in games made for Linux and for
