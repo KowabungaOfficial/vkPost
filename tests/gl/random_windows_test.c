@@ -124,6 +124,24 @@ static void frame(void)
     SDL_GL_SwapWindow(window);
 }
 
+// the size that OpenGL gives for the window
+static void sizeOfOpenGL(int* w, int* h)
+{
+    typedef void (*Query)(Display*, unsigned long, int, unsigned*);
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    SDL_GetWindowWMInfo(window, &info);
+    const Query query = (Query) SDL_GL_GetProcAddress("glXQueryDrawable");
+    unsigned    width = 0, height = 0;
+    if (query)
+    {
+        query(info.info.x11.display, info.info.x11.window, 0x801D, &width);
+        query(info.info.x11.display, info.info.x11.window, 0x801E, &height);
+    }
+    *w = (int) width;
+    *h = (int) height;
+}
+
 static int openWindow(int w, int h, Uint32 flags)
 {
     window  = SDL_CreateWindow("random windows", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, w, h, SDL_WINDOW_OPENGL | flags);
@@ -134,6 +152,14 @@ static int openWindow(int w, int h, Uint32 flags)
         return 0;
     }
     SDL_GL_SetSwapInterval(0);
+    int sw, sh, glW, glH;
+    SDL_GetWindowSize(window, &sw, &sh);
+    sizeOfOpenGL(&glW, &glH);
+    if (glW != sw || glH != sh) // (a game may insist on it, before its first frame)
+    {
+        printf("a new window is %dx%d, for OpenGL it's %dx%d\n", sw, sh, glW, glH);
+        return 0;
+    }
     return 1;
 }
 
@@ -277,6 +303,8 @@ int main(int argc, char** argv)
             int w, h, dw, dh;
             SDL_GetWindowSize(window, &w, &h);
             SDL_GL_GetDrawableSize(window, &dw, &dh);
+            int glW, glH;
+            sizeOfOpenGL(&glW, &glH);
             const struct Seen seen = look();
             const int wantedW = fullscreen ? seen.screenW : askedW, wantedH = fullscreen ? seen.screenH : askedH;
 #define WRONG(...) snprintf(wrong + strlen(wrong), sizeof(wrong) - strlen(wrong), __VA_ARGS__)
@@ -284,6 +312,8 @@ int main(int argc, char** argv)
                 WRONG("not on the screen; ");
             if (dw != w || dh != h)
                 WRONG("the window is %dx%d, its picture %dx%d; ", w, h, dw, dh);
+            if (glW != w || glH != h)
+                WRONG("the window is %dx%d, for OpenGL it's %dx%d; ", w, h, glW, glH);
             if (!maximized && (seen.w != wantedW || seen.h != wantedH))
                 WRONG("%dx%d on the screen instead of %dx%d; ", seen.w, seen.h, wantedW, wantedH);
             if (fabs(w - seen.w * factor) > factor || fabs(h - seen.h * factor) > factor)

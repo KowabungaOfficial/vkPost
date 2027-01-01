@@ -481,11 +481,13 @@ for mode in "bfi=on" "bfi=on;bfiFrames=3" "crtBeam=on" "crtBeam=on;crtBeamFrames
     run "extra-$tag-overlay" "effects=color;$mode;$OVERLAY;screenshotAtFrame=5:20" frames 30
 done
 # with upscaling and the HDR formats (the subframes and generated frames in the window's size and format)
-run_upscale "extra-crt-upscale" "effects=cas;crtBeam=on;crtBeamFrames=3;upscale=fsr;renderScale=0.5" "" frames 40
-run_upscale "extra-framegen-upscale" "effects=cas;frameGeneration=on;upscale=sharp;renderScale=0.5" "" frames 40
-run_upscale "extra-framegen4-temporal" "effects=cas;frameGeneration=4;upscale=temporal;renderScale=0.5" "" frames 40
-run_upscale "extra-hud-framegen-temporal" "effects=cas:hud;frameGeneration=on;upscale=temporal;renderScale=0.5" "" frames 40
-run_upscale "extra-hud-framegen-fsr" "effects=cas:hud:color;frameGeneration=3;upscale=fsr;renderScale=0.5" "" frames 40
+if [ -f "$TEST_LAYER" ] && python3 -c 'import PIL' 2>/dev/null; then
+    run_upscale "extra-crt-upscale" "effects=cas;crtBeam=on;crtBeamFrames=3;upscale=fsr;renderScale=0.5" "" frames 40
+    run_upscale "extra-framegen-upscale" "effects=cas;frameGeneration=on;upscale=sharp;renderScale=0.5" "" frames 40
+    run_upscale "extra-framegen4-temporal" "effects=cas;frameGeneration=4;upscale=temporal;renderScale=0.5" "" frames 40
+    run_upscale "extra-hud-framegen-temporal" "effects=cas:hud;frameGeneration=on;upscale=temporal;renderScale=0.5" "" frames 40
+    run_upscale "extra-hud-framegen-fsr" "effects=cas:hud:color;frameGeneration=3;upscale=fsr;renderScale=0.5" "" frames 40
+fi
 run "extra-framegen4-formats" "effects=color;frameGeneration=4" formats
 run "extra-crt-formats" "effects=color;crtBeam=on" formats
 run "extra-framegen-formats" "effects=color;frameGeneration=on" formats

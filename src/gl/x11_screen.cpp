@@ -1335,8 +1335,14 @@ namespace vkPost::gl::x11screen
             if (!c || !c->display.load() || c->off)
                 continue;
             std::lock_guard<std::mutex> lock(c->mutex);
-            if (infoOf(*c, window))
-                return sizeToLarger(*c, window, width, height);
+            WindowInfo* info = infoOf(*c, window);
+            if (!info)
+                continue;
+            // A new window: an event tells the game that it has become larger. Until then it's what the game made it, for those
+            // that look whether they got what they asked for
+            if (info->frames == 0 && info->kept && info->itself())
+                return;
+            return sizeToLarger(*c, window, width, height);
         }
     }
 
