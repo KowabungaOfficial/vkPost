@@ -21,6 +21,7 @@
 #include "effect_params.hpp"
 #include "pixels.hpp"
 #include "logger.hpp"
+#include "number_text.hpp"
 #include "reshade_common.hpp"
 #include "screenshot.hpp"
 #include "translations.hpp"
@@ -40,7 +41,7 @@ namespace vkPost
 
     std::string toLowerCopy(std::string text)
     {
-        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+        text = lowerCase(text);
         return text;
     }
 
@@ -292,9 +293,8 @@ namespace vkPost
         auto line = [&](std::string name, double value) {
             if (name.size() > 24)
                 name = name.substr(0, 23) + "~";
-            char number[32];
-            std::snprintf(number, sizeof(number), "%6.2f ms", value);
-            return name + std::string(width + 1 - name.size(), ' ') + number;
+            const std::string number = numberText(value, 2, std::ios_base::fixed);
+            return name + std::string(width + 1 - name.size() + (number.size() < 6 ? 6 - number.size() : 0), ' ') + number + " ms";
         };
         std::string text  = "GPU time";
         double      total = 0.0;
@@ -1161,7 +1161,7 @@ namespace vkPost
             std::string base;
             for (char c : candidate.substr(0, candidate.size() - 3))
                 if (std::isalnum(static_cast<unsigned char>(c)))
-                    base += char(std::tolower(static_cast<unsigned char>(c)));
+                    base += lowerCase(c);
             if (base.empty() || !builtinEffectName(nullptr, base).empty())
                 base = "shader" + base;
             name = base;

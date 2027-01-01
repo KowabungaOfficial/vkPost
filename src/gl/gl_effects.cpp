@@ -22,6 +22,7 @@
 
 #include "AreaTex.h"
 #include "SearchTex.h"
+#include "number_text.hpp"
 
 namespace vkPost::gl
 {
@@ -383,11 +384,7 @@ namespace vkPost::gl
             // the same bits as a float literal (exact with 9 digits), for the float constants
             float value;
             std::memcpy(&value, &values[i], sizeof(value));
-            char literal[48];
-            if (std::isfinite(value))
-                std::snprintf(literal, sizeof(literal), "%.9e", value);
-            else
-                std::snprintf(literal, sizeof(literal), "uintBitsToFloat(%uu)", values[i]);
+            const std::string literal = std::isfinite(value) ? numberText(value, 9, std::ios_base::scientific) : "uintBitsToFloat(" + std::to_string(values[i]) + "u)";
             defines += "#define VKPOST_SPECF_" + std::to_string(i) + " " + literal + "\n";
         }
         return defines;

@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "config.hpp"
+#include "number_text.hpp"
 
 namespace vkPost
 {
@@ -250,7 +251,7 @@ namespace vkPost
 
         std::string lower(std::string text)
         {
-            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+            text = lowerCase(text);
             return text;
         }
     } // namespace

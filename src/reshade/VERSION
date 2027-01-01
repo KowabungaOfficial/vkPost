@@ -70,3 +70,7 @@ Local change: effect_preprocessor.cpp, no more than 100000 macro expansions and 
 macros that expand to two of the next one ("#define M0 M1 M1" / "#define M1 M2 M2" ... 40 lines) made 2^40 tokens, the
 preprocessor never finished and used memory without limit (found by fuzzing; in 6.8 too). At the limit it stops with an
 error; the shaders of the big collections use fewer than 1000 expansions.
+
+Local change: effect_parser_stmt.cpp and effect_preprocessor.cpp, capital and small letters are those of ASCII instead of
+std::toupper()/std::tolower(), which go by the language the program set: in Turkish "SV_Position" became "SV_POSiTiON" and
+no effect compiled (in 6.8 too).

@@ -12,6 +12,7 @@
 #include "effect_params.hpp"
 #include "translations.hpp"
 #include "supersampling.hpp"
+#include "number_text.hpp"
 
 namespace vkPost
 {
@@ -130,9 +131,7 @@ namespace vkPost
 
         std::string number(double value)
         {
-            char text[32];
-            std::snprintf(text, sizeof(text), "%.6g", value);
-            return text;
+            return numberText(value, 6);
         }
 
         // a finite number and nothing after it ("0.5x" isn't one, as in the config)
@@ -149,16 +148,14 @@ namespace vkPost
 
         std::string lower(std::string text)
         {
-            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+            text = lowerCase(text);
             return text;
         }
     } // namespace
 
     std::string formatNumber(double value, double step)
     {
-        char text[32];
-        std::snprintf(text, sizeof(text), "%.*f", decimalsFor(step), value);
-        return text;
+        return numberText(value, decimalsFor(step), std::ios_base::fixed);
     }
 
     std::string Setting::configValue() const

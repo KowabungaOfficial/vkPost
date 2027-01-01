@@ -1,6 +1,7 @@
 #include "config.hpp"
 #include "config_paths.hpp"
 #include "app_info.hpp"
+#include "number_text.hpp"
 
 #include <sstream>
 #include <filesystem>
@@ -72,7 +73,7 @@ namespace vkPost
             if (close == std::string::npos || (hash != std::string::npos && hash < close))
                 return std::nullopt;
             std::string name = line.substr(first + 1, close - first - 1);
-            name.erase(std::remove_if(name.begin(), name.end(), [](unsigned char c) { return std::isspace(c); }), name.end());
+            name.erase(std::remove_if(name.begin(), name.end(), [](char c) { return isBlank(c); }), name.end());
             // as the config's reader: [] is no section, its lines stay in the one before
             if (name.empty())
                 return std::nullopt;
@@ -226,7 +227,7 @@ namespace vkPost
 
         std::vector<std::string> names = {appName};
         std::string              lower = appName;
-        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
+        lower = lowerCase(lower);
         if (lower != appName)
         {
             names.push_back(lower);
@@ -507,7 +508,7 @@ namespace vkPost
             if (close != std::string::npos && (hash == std::string::npos || close < hash))
             {
                 std::string name = line.substr(first + 1, close - first - 1);
-                name.erase(std::remove_if(name.begin(), name.end(), [](unsigned char c) { return std::isspace(c); }), name.end());
+                name.erase(std::remove_if(name.begin(), name.end(), [](char c) { return isBlank(c); }), name.end());
                 if (name.empty())
                 {
                     Logger::warn("ignoring an empty preset name: " + line);
@@ -635,7 +636,7 @@ namespace vkPost
         if (found)
         {
             std::string value = *found;
-            std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return std::tolower(c); });
+            value = lowerCase(value);
             if (value == "true" || value == "1" || value == "on" || value == "yes")
             {
                 result = true;
@@ -689,7 +690,7 @@ namespace vkPost
     std::string builtinEffectName(Config* config, const std::string& effectName)
     {
         std::string name = effectName;
-        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
+        name = lowerCase(name);
         const bool builtin = std::any_of(std::begin(builtins), std::end(builtins), [&](const char* b) { return name == b; });
         if (!builtin || (config && config->hasOption(effectName)))
             return "";

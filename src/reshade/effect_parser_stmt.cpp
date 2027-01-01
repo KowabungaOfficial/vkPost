@@ -7,11 +7,17 @@
 #include "effect_parser.hpp"
 #include "effect_codegen.hpp"
 #include <limits>
-#include <cctype> // std::toupper
 #include <cassert>
 #include <iterator> // std::back_inserter
 #include <algorithm> // std::max, std::replace, std::transform
 #include <string_view>
+
+// std::toupper() goes by the language of the program: in Turkish an "i" has no capital "I", and "SV_Position" wasn't a
+// semantic any more
+static char upper_case(char c)
+{
+	return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+}
 
 template <typename ENTER_TYPE, typename LEAVE_TYPE>
 struct scope_guard
@@ -1228,7 +1234,7 @@ bool reshadefx::parser::parse_struct()
 				// Make semantic upper case to simplify comparison later on
 				std::transform(member.semantic.begin(), member.semantic.end(), member.semantic.begin(),
 					[](std::string::value_type c) {
-						return static_cast<std::string::value_type>(std::toupper(c));
+						return upper_case(c);
 					});
 
 				if (member.semantic.compare(0, 3, "SV_") != 0)
@@ -1432,7 +1438,7 @@ bool reshadefx::parser::parse_function(type type, std::string name, shader_type 
 			// Make semantic upper case to simplify comparison later on
 			std::transform(param.semantic.begin(), param.semantic.end(), param.semantic.begin(),
 				[](std::string::value_type c) {
-					return static_cast<std::string::value_type>(std::toupper(c));
+					return upper_case(c);
 				});
 
 			if (param.semantic.compare(0, 3, "SV_") != 0)
@@ -1509,7 +1515,7 @@ bool reshadefx::parser::parse_function(type type, std::string name, shader_type 
 		// Make semantic upper case to simplify comparison later on
 		std::transform(info.return_semantic.begin(), info.return_semantic.end(), info.return_semantic.begin(),
 			[](std::string::value_type c) {
-				return static_cast<std::string::value_type>(std::toupper(c));
+				return upper_case(c);
 			});
 	}
 
@@ -1673,7 +1679,7 @@ bool reshadefx::parser::parse_variable(type type, std::string name, bool global)
 		// Make semantic upper case to simplify comparison later on
 		std::transform(semantic.begin(), semantic.end(), semantic.begin(),
 			[](std::string::value_type c) {
-				return static_cast<std::string::value_type>(std::toupper(c));
+				return upper_case(c);
 			});
 	}
 	else
@@ -1775,7 +1781,7 @@ bool reshadefx::parser::parse_variable(type type, std::string name, bool global)
 					// Transform identifier to uppercase to do case-insensitive comparison
 					std::transform(_token.literal_as_string.begin(), _token.literal_as_string.end(), _token.literal_as_string.begin(),
 						[](std::string::value_type c) {
-							return static_cast<std::string::value_type>(std::toupper(c));
+							return upper_case(c);
 						});
 
 					static const std::unordered_map<std::string_view, uint32_t> s_enum_values = {
@@ -2440,7 +2446,7 @@ bool reshadefx::parser::parse_technique_pass(effect::pass &info)
 				// Transform identifier to uppercase to do case-insensitive comparison
 				std::transform(_token.literal_as_string.begin(), _token.literal_as_string.end(), _token.literal_as_string.begin(),
 					[](std::string::value_type c) {
-						return static_cast<std::string::value_type>(std::toupper(c));
+						return upper_case(c);
 					});
 
 				static const std::unordered_map<std::string_view, uint32_t> s_enum_values = {

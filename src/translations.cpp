@@ -1,4 +1,5 @@
 #include "translations.hpp"
+#include "number_text.hpp"
 
 #include <algorithm>
 #include <array>
@@ -202,7 +203,7 @@ namespace vkPost
         std::string codeOf(std::string locale)
         {
             locale = locale.substr(0, locale.find_first_of("_.@"));
-            std::transform(locale.begin(), locale.end(), locale.begin(), [](unsigned char c) { return std::tolower(c); });
+            locale = lowerCase(locale);
             return locale;
         }
     } // namespace

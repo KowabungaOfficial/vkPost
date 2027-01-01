@@ -1,4 +1,5 @@
 #include "app_info.hpp"
+#include "number_text.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -21,7 +22,7 @@ namespace vkPost
 
         std::string toLower(std::string text)
         {
-            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+            text = lowerCase(text);
             return text;
         }
 

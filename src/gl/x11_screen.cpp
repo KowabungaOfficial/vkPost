@@ -157,6 +157,8 @@ namespace
         std::map<void*, std::vector<ScreenSize>>                    sizes; // of RandR 1.0's lists
         WindowSizes                                                 windowSizes; // that only vkPost gave to windows
         bool                                                        windowSizesChanged = false;
+        x11screen::Size                                             latestTold, latestReal; // of the window that was drawn last, as above
+        int                                                         frames = 0;             // in all windows
     };
     constexpr int            maxConnections = 32;
     std::atomic<Connection*> connections[maxConnections];
@@ -519,6 +521,11 @@ namespace
         }
     }
 
+    bool staysOnScreen(const LargerScreen& screen, int width, int height)
+    {
+        return screen.fits(width, height) && (width > 256 || height > 256);
+    }
+
     // How large a window of this size really is, with the lock. kept: it stays as large as the game made it, if there's room for
     // it. (tiny ones are for trying out things, and a window in another one is a part of that one)
     x11screen::Size realSize(Connection& c, const WindowInfo* info, int width, int height, bool child, bool parentKept, bool& kept)
@@ -529,11 +536,15 @@ namespace
         // back from fullscreen
         if (info && width == info->lastWidth && height == info->lastHeight)
             return {info->lastRealWidth, info->lastRealHeight};
-        // what a game asks for while it starts may be what it was told the last time. Later the player has chosen it
-        const bool chosen = info && info->frames > 300;
+        // the same window again (for other OpenGL settings), with the size that the old one had, however short it was there
+        if (!info && !child && width > 0 && width == c.latestTold.width && height == c.latestTold.height)
+            return c.latestReal;
+        // what a game asks for while it starts may be what it was told the last time. Later the player has chosen it, also if
+        // the game opens another window for it
+        const bool chosen = (info ? info->frames : c.frames) > 300;
         if (!chosen && c.windowSizes.find(width, height, real.width, real.height))
             return real;
-        kept = child ? parentKept : s.fits(width, height) && (width > 256 || height > 256);
+        kept = child ? parentKept : staysOnScreen(s, width, height);
         if (!kept)
             return real;
         if (chosen && c.windowSizes.remove(width, height))
@@ -953,6 +964,14 @@ namespace
         info.realHeight                    = place.height;
         info.kept                          = place.kept;
         info.child                         = place.child;
+        if (!place.kept && !place.child && staysOnScreen(c.screen, int(width), int(height)))
+        {
+            // a size that it was told before: also where the game says that the window can't be resized, or asks for it again
+            info.lastWidth      = int(width);
+            info.lastHeight     = int(height);
+            info.lastRealWidth  = place.width;
+            info.lastRealHeight = place.height;
+        }
     }
 
     // The game sizes its window (0: it doesn't say): how large it really gets. place: where the game puts it, if it does
@@ -1183,13 +1202,16 @@ namespace vkPost::gl::x11screen
                 {
                     const bool others = told.width != info->askedWidth || told.height != info->askedHeight;
                     *own = others && info->kept && info->realWidth == info->askedWidth && info->realHeight == info->askedHeight ? Size{info->askedWidth, info->askedHeight} : Size{};
+                    c->frames = std::min(c->frames + 1, 1000);
                     if (++info->frames == 300 && !others && info->kept && !info->fixed && info->ownSize())
                     {
                         // (it looks at no event, and asks for no size)
                         info->fixed = true;
                         tellOwnSize(told.width, told.height);
                     }
-                    const bool window = others && !info->child && c->screen.fits(info->realWidth, info->realHeight)
+                    // (the game asked for it, but it was vkPost's from before)
+                    const bool given  = others || (!info->kept && staysOnScreen(c->screen, told.width, told.height));
+                    const bool window = given && !info->child && c->screen.fits(info->realWidth, info->realHeight)
                                         && (info->realWidth < c->screen.realWidth(screen.width) || info->realHeight < c->screen.realHeight(screen.height));
                     if (window)
                     {
@@ -1197,6 +1219,8 @@ namespace vkPost::gl::x11screen
                         info->lastHeight     = told.height;
                         info->lastRealWidth  = info->realWidth;
                         info->lastRealHeight = info->realHeight;
+                        c->latestTold        = told;
+                        c->latestReal        = {info->realWidth, info->realHeight};
                     }
                     // a size that stays may be one that the game saves
                     if (told.width != info->steadyWidth || told.height != info->steadyHeight)

@@ -74,6 +74,13 @@ fail() {
     FAILED_NAMES+=("$1")
 }
 
+# shot <name of the window or program> <file>: without a window "import" waits for a click on one, for ever
+shot() {
+    local id
+    id="$(xdotool search --name --class "$1" 2>/dev/null | head -n1)"
+    [ -n "$id" ] && timeout 30 import -window "$id" "$2" 2>/dev/null
+}
+
 # whether librashader is installed, for the RetroArch shader tests; LIBRASHADER_REQUIRED=1 fails them without it
 librashader_installed() {
     local dir
@@ -494,7 +501,7 @@ if [ -z "$problems" ]; then pass screenshot-key; else fail screenshot-key "$prob
 SPLIT_SHOTS="$WORK/split"
 interactive split-view "$GRAY;splitViewOnLaunch=on;osdOnLaunch=on;screenshotAtFrame=3;screenshotDir=$SPLIT_SHOTS" --size 640x480
 sleep 0.5
-import -window "$(xdotool search --name vkpost-gl-test | head -n1)" "$WORK/split-window.png" 2>/dev/null
+shot vkpost-gl-test "$WORK/split-window.png"
 finish
 problems="$(check_run split-view "$CODE" "$WORK/split-view.log" "vkPost [0-9.]*: color")"
 shot="$(ls "$SPLIT_SHOTS"/*.png 2>/dev/null | head -n1)"
@@ -975,7 +982,7 @@ if [ -f "$SDL_APP" ]; then
     SDL_PID=$!
     problems=""
     if wait_for_frames "$log" "$SDL_PID"; then
-        import -window "$(xdotool search --name vkpost-gl-sdl-test | head -n1)" "$WORK/sdl-x11.png" 2>/dev/null
+        shot vkpost-gl-sdl-test "$WORK/sdl-x11.png"
     else
         problems+="no frames drawn; "
     fi

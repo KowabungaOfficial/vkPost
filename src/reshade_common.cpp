@@ -29,6 +29,7 @@
 #include "stb_image.h"
 #include "stb_image_dds.h"
 #include "image_resize.h"
+#include "number_text.hpp"
 
 namespace vkPost
 {
@@ -37,7 +38,7 @@ namespace vkPost
         // true, 1, on and yes in any case, like Config::getOption<bool>
         bool configBool(std::string value)
         {
-            std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return std::tolower(c); });
+            value = lowerCase(value);
             return value == "true" || value == "1" || value == "on" || value == "yes";
         }
 
@@ -287,7 +288,7 @@ namespace vkPost
         std::stringstream        list(text);
         for (std::string item; std::getline(list, item, ':');)
         {
-            item.erase(std::remove_if(item.begin(), item.end(), [](unsigned char c) { return std::isspace(c); }), item.end());
+            item.erase(std::remove_if(item.begin(), item.end(), [](char c) { return isBlank(c); }), item.end());
             if (item.empty())
                 continue;
             std::vector<double> numbers;
@@ -422,7 +423,7 @@ namespace vkPost
         // case-insensitive order, as people look for them
         std::sort(sorted.begin(), sorted.end(), [](const std::string& a, const std::string& b) {
             return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) {
-                return std::tolower(static_cast<unsigned char>(x)) < std::tolower(static_cast<unsigned char>(y));
+                return lowerCase(x) < lowerCase(y);
             });
         });
         return sorted;
