@@ -57,6 +57,11 @@ namespace vkPost
         bool read(const void* data, size_t bytes);
         void write(void* data) const;
     };
+
+    // And for what the monitor says about itself (its EDID, which Wine keeps in its registry too): the resolution that it has,
+    // which some games compare with the one that the player chooses. False, and nothing is changed, if it isn't an EDID, or the
+    // larger one doesn't fit into it (more than 4095 pixels wide or high)
+    bool enlargeMonitor(const Supersampling& supersampling, void* edid, size_t bytes);
 } // namespace vkPost
 
 #endif // SUPERSAMPLING_HPP_INCLUDED

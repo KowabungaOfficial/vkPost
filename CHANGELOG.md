@@ -10,6 +10,9 @@ Every setting was tested in Vulkan and OpenGL programs: at the start, changed wi
 - `effects = Colourfulness` finds the `Colourfulness.fx` of `reshadeIncludePath` and of the downloaded shaders without a line for it
 
 ### Fixed
+- Supersampling was blurry in Proton's native Wayland mode (`PROTON_ENABLE_WAYLAND=1`) with new versions of GE-Proton ([#80](https://github.com/KowabungaOfficial/vkPost/issues/80)). They scale the game's picture to the screen themselves, and vkPost scaled it down a second time: the screen showed a picture with half of its own width and height, made larger again. In windows the picture could be missing, and a borderless game was taken for a small window
+- `upscale` with `renderResolution` did nothing with these versions of GE-Proton in that mode. With `vkpost %command%` vkPost upscales the picture again, instead of Proton
+- Supersampling in Windows games: the monitor says now that it has the larger resolution too. Some games ask it, and go back to the resolution that it has ([#80](https://github.com/KowabungaOfficial/vkPost/issues/80))
 - `debandThreshold = 0` and `debandWeber = 0`, which the settings menu offers, filled the screen with garbage
 - SMAA with `smaaEdgeDetection = depth` looked at the depth between the pixels: it missed edges and found others half a pixel beside them
 - `~/` works in every path: `lutFile`, shader files, ReShade presets, `reshadeIncludePath` and `reshadeTexturePath`. Before, only in some
@@ -28,6 +31,7 @@ Every setting was tested in Vulkan and OpenGL programs: at the start, changed wi
 - `tests/settings_test.py`: every setting of every effect, in Vulkan and OpenGL, at the start and live, many at once, and SMAA's depth settings. The effect tests do the same in HDR10 and scRGB
 - `tests/controls_test.py`: keys, controller buttons (with a controller made for the test), messages, the before/after view, screenshots, reloading, the frame rate limit, the performance mode, presets, languages and which games are left alone
 - `tests/check_settings.py`: each setting of the code is in the config file and the README, with its real default
+- Supersampling in GE-Proton's Wayland mode with the settings that Proton's own script makes, with and without its scaling, and that no picture is scaled twice
 - Games that are HDR themselves, with every effect, scaling, generated frames and HDR screenshots
 
 ### Packages

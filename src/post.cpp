@@ -141,6 +141,14 @@ namespace vkPost
         return found;
     }
 
+    // Whether Proton scales the game's picture to its size on the screen itself ("fullscreen hack"), into this swapchain: always
+    // on X11, and in Wine's Wayland driver with new versions of GE-Proton. Its compute shader writes into the pictures, which is the only
+    // thing it asks for; games and DXVK draw into them or copy to them.
+    bool scaledByProton(const VkSwapchainCreateInfoKHR& createInfo)
+    {
+        return createInfo.imageUsage == VK_IMAGE_USAGE_STORAGE_BIT && inWine();
+    }
+
     // Wine's Wayland driver: the size of the picture on the screen for a game that renders at renderResolution, {0, 0} if
     // it isn't that or there's nothing to upscale. outputResolution where the screen can't be found out.
     VkExtent2D wineWaylandOutput(VkExtent2D asked)
@@ -1010,7 +1018,7 @@ namespace vkPost
             pLogicalSwapchain->presentation.crtGamma = configured.crtGamma; // (needs no new swapchain)
         const bool             newAutoHdr =
             (autoHdrListed && !pLogicalSwapchain->autoHdr && pLogicalSwapchain->hdrAvailable) || (!autoHdrListed && pLogicalSwapchain->autoHdr);
-        // the filter in Proton (on X11) has its sharpness from when the swapchain was made
+        // the filter in Proton has its sharpness from when the swapchain was made
         const bool newProtonFilter = pLogicalSwapchain->protonSharpness >= 0.0f
                                      && std::abs(pLogicalSwapchain->protonSharpness - pConfig->getOption<float>("supersamplingSharpness", 0.7f)) > 0.001f
                                      && parseSupersampling(pConfig->getOption<std::string>("supersampling", "off")).on();
@@ -1918,7 +1926,8 @@ namespace vkPost
     // vkCreateSwapchainKHR, with globalLock
     VkResult createSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkSwapchainKHR* pSwapchain)
     {
-        Logger::trace("vkCreateSwapchainKHR");
+        Logger::debug("vkCreateSwapchainKHR: " + std::to_string(pCreateInfo->imageExtent.width) + "x" + std::to_string(pCreateInfo->imageExtent.height)
+                      + ", format " + std::to_string(pCreateInfo->imageFormat) + ", usage " + std::to_string(pCreateInfo->imageUsage));
 
         LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
 
@@ -2012,7 +2021,8 @@ namespace vkPost
         const bool        zink        = pLogicalDevice->instance != VK_NULL_HANDLE && zinkInstances.count(GetKey(pLogicalDevice->instance));
         bool              refused     = false;
         const bool        wine        = haveCapabilities && window.width == 0xFFFFFFFF && !zink && inWineWayland();
-        const VkExtent2D  wineScreen  = wine ? wineWaylandSupersampled(pCreateInfo->imageExtent) : VkExtent2D{0, 0};
+        const bool        onScreen    = wine && scaledByProton(*pCreateInfo); // as large as on the screen, with vkPost's filter
+        const VkExtent2D  wineScreen  = wine && !onScreen ? wineWaylandSupersampled(pCreateInfo->imageExtent) : VkExtent2D{0, 0};
         const UpscaleMode upscaleMode = wineScreen.width ? UpscaleMode::Supersample : configuredUpscale(isWindowsGame(pLogicalDevice));
         const bool        larger      = upscaleMode == UpscaleMode::Supersample;
         const std::string option      = larger ? "supersampling" : "upscale";
@@ -2022,7 +2032,7 @@ namespace vkPost
         }
         else if (wine)
         {
-            window = upscaleMode != UpscaleMode::Off ? wineWaylandOutput(pCreateInfo->imageExtent) : VkExtent2D{0, 0};
+            window = upscaleMode != UpscaleMode::Off && !onScreen ? wineWaylandOutput(pCreateInfo->imageExtent) : VkExtent2D{0, 0};
         }
         else if (haveCapabilities && window.width == 0xFFFFFFFF && !zink)
         {
@@ -2072,6 +2082,11 @@ namespace vkPost
             else if (!haveCapabilities)
             {
                 upscaleError = option + ": the size of the window isn't known";
+            }
+            else if (onScreen)
+            {
+                upscaleError = "upscale: Proton scales the picture itself here, before vkPost gets it. Start the game with vkpost %command%, so that vkPost "
+                               "does it (or with WINE_DISABLE_VULKAN_FULLSCREEN_HACK=1), and set renderResolution to the game's resolution";
             }
             else if (wine && !window.width)
             {
@@ -2235,6 +2250,7 @@ namespace vkPost
         pLogicalSwapchain->supersampled                              = supersampled;
         pLogicalSwapchain->upscaleError                              = upscaleError;
         pLogicalSwapchain->scaledBefore                              = scaledBefore;
+        pLogicalSwapchain->protonScaled                              = onScreen || (inWine() && !inWineWayland());
         pLogicalSwapchain->presentation                              = presentation;
         pLogicalSwapchain->presentMode                               = modifiedCreateInfo.presentMode;
         pLogicalSwapchain->format                                    = pCreateInfo->imageFormat;
@@ -2830,7 +2846,7 @@ namespace vkPost
         if (protonFilterWanted && pLogicalDevice->instance != VK_NULL_HANDLE && !zinkInstances.count(GetKey(pLogicalDevice->instance)))
         {
             progress.wineWindow   = logicalSwapchains[0]->gameExtent;
-            progress.wineOnScreen = !inWineWayland(); // (on X11 Wine has scaled the picture already)
+            progress.wineOnScreen = logicalSwapchains[0]->protonScaled;
         }
         handleRuntimeControl(pLogicalDevice, queue);
 

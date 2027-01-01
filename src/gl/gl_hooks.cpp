@@ -462,8 +462,9 @@ VKPOST_EXPORT wl_display* wl_display_connect(const char* name)
     return real ? real(name) : nullptr;
 }
 
-// GLFW (Minecraft) asks for the kind of session, and then has no second choice. Every program and its libraries call this:
-// nothing but that one name is looked at
+// GLFW (Minecraft) asks for the kind of session, and then has no second choice. And Proton whether to scale the pictures of
+// Vulkan and Direct3D games on Wayland, which vkPost does with upscale. Every program and its libraries call this: nothing but
+// these two names is looked at
 VKPOST_EXPORT VKPOST_NO_SANITIZE char* getenv(const char* name) noexcept
 {
     using GetenvFn       = char* (*) (const char*);
@@ -475,6 +476,11 @@ VKPOST_EXPORT VKPOST_NO_SANITIZE char* getenv(const char* name) noexcept
         __atomic_store_n(&real, get, __ATOMIC_RELAXED);
     }
     char* value = get(name);
+    if (value && name[0] == 'W' && std::strcmp(name, "WINE_DISABLE_VULKAN_FULLSCREEN_HACK") == 0 && vkPost::gl::scalesForProton(__builtin_return_address(0)))
+    {
+        static char disabled[] = "1";
+        return disabled;
+    }
     if (!value || name[0] != 'X' || std::strcmp(name, "XDG_SESSION_TYPE") != 0 || std::strcmp(value, "wayland") != 0)
         return value;
     static char x11[] = "x11";
@@ -537,7 +543,7 @@ VKPOST_EXPORT int32_t NtSetValueKey(void* key, const WindowsString* name, uint32
             return notThere;
         __atomic_store_n(&function, real, __ATOMIC_RELEASE);
     }
-    unsigned char value[256];
+    unsigned char value[vkPost::gl::largestValue];
     if (name && vkPost::gl::largerDesktop(key, name->text, name->bytes, data, bytes, value, caller))
         data = value;
     return real(key, name, index, type, data, bytes);

@@ -14,6 +14,7 @@
 #include "config.hpp"
 #include "logger.hpp"
 #include "program_end.hpp"
+#include "runtime_control.hpp"
 #include "supersampling.hpp"
 
 namespace vkPost::gl
@@ -93,6 +94,12 @@ namespace vkPost::gl
     namespace
     {
         std::atomic<uint64_t> currentMode{0}, screenSize{0}, largerSize{0};
+
+        const Supersampling& configuredOnce(const char* library)
+        {
+            static const Supersampling supersampling = configured(library);
+            return supersampling;
+        }
     }
 
     bool windowsScreen(uint32_t& width, uint32_t& height, uint32_t& desktopWidth, uint32_t& desktopHeight) noexcept
@@ -112,6 +119,24 @@ namespace vkPost::gl
         height              = uint32_t(mode);
     }
 
+    bool scalesForProton(const void* caller) noexcept
+    {
+        try
+        {
+            const char* driver = std::getenv("WINE_GRAPHICS_DRIVER");
+            if (!driver || std::strcmp(driver, "wayland") != 0 || !windowLibrary(caller))
+                return false;
+            Config            config(true);
+            const std::string upscale = config.getOption<std::string>("upscale", "off");
+            return !isBypassed(&config) && !upscale.empty() && upscale != "off" && !config.getOption<std::string>("renderResolution", "").empty()
+                   && !parseSupersampling(config.getOption<std::string>("supersampling", "off")).on();
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+
     bool largerDesktop(const void* key, const char16_t* name, size_t nameBytes, const void* data, size_t bytes, void* value, const void* caller) noexcept
     {
         // Wine finds a screen: "Physical" is what it really has. The first time "Registry" follows, the desktop's resolution
@@ -122,6 +147,15 @@ namespace vkPost::gl
         thread_local bool           first = false;
         try
         {
+            if (named(name, nameBytes, "EDID") && data && bytes <= largestValue)
+            {
+                const char* library = windowLibrary(caller);
+                if (!library)
+                    return false;
+                std::memcpy(value, data, bytes);
+                const Supersampling supersampling = configuredOnce(library);
+                return supersampling.on() && enlargeMonitor(supersampling, value, bytes);
+            }
             ScreenSettings settings;
             if (!settings.read(data, bytes))
                 return false;
@@ -140,6 +174,10 @@ namespace vkPost::gl
                 first  = false;
                 return false;
             }
+            // what a program has chosen, for the log
+            static std::atomic<uint64_t> told{0};
+            if (current && !(screen && screen == key) && told.exchange(currentMode) != currentMode && configuredOnce(library).on())
+                Logger::info("supersampling: the resolution is " + std::to_string(settings.width) + "x" + std::to_string(settings.height) + " now");
             const bool found = screen && screen == key;
             if (!current)
                 first = found;
@@ -147,7 +185,7 @@ namespace vkPost::gl
                 screen = nullptr;
             if (!found || !first || settings.width != real.width || settings.height != real.height)
                 return false;
-            static const Supersampling supersampling = configured(library);
+            const Supersampling supersampling = configuredOnce(library);
             if (!supersampling.on())
                 return false;
             thread_local ScreenSettings primary, primaryLarger;

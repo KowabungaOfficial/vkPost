@@ -91,8 +91,12 @@ mkfifo "$WORK/input"
 INPUT_PID=$!
 exec 9>"$WORK/input"
 
-# what the proton script sets with PROTON_ENABLE_WAYLAND=1
-export WINE_GRAPHICS_DRIVER=wayland WINE_USE_EGL=1 WINE_DISABLE_FULLSCREEN_HACK=1
+# what the proton script sets with PROTON_ENABLE_WAYLAND=1. The last but one makes Proton scale the pictures of Vulkan and
+# Direct3D games to their size on the screen itself; other Protons and older ones leave that to the compositor
+export WINE_GRAPHICS_DRIVER=wayland WINE_USE_EGL=1 WINE_DISABLE_FULLSCREEN_HACK=1 WINE_DISABLE_VULKAN_FULLSCREEN_HACK=0 WINE_MOVE_HACK=1
+for setting in WINE_USE_EGL WINE_DISABLE_FULLSCREEN_HACK WINE_DISABLE_VULKAN_FULLSCREEN_HACK WINE_MOVE_HACK; do
+    [ ! -e "$PROTON/../proton" ] || grep -q "\"$setting\"" "$PROTON/../proton" || { echo "the proton script doesn't set $setting any more: look at what it does now"; exit 1; }
+done
 export WINEDLLOVERRIDES="d3d8,d3d9,d3d10core,d3d11,dxgi,d3d12,d3d12core=n;winewayland.drv=b;mscoree,mshtml="
 export WINEDEBUG=-all,warn+seh DXVK_LOG_LEVEL=warn VKD3D_DEBUG=warn
 export LD_LIBRARY_PATH="$PROTON/lib/x86_64-linux-gnu:$PROTON/lib/i386-linux-gnu"
@@ -151,10 +155,27 @@ colors() {
     has_color "$WORK/$1.png" "$3" || problems+="no $3 on the screen; "
 }
 
+# scaled <name of the log> <picture> [size]: whether the game's picture was scaled down once, by vkPost or with its filter in
+# Proton: a picture that Proton has scaled already and vkPost scales again is half as large as the screen, and the compositor
+# makes it larger. It's blurred then: the edge between the picture's halves is more than a pixel on each side
+scaled() {
+    local by
+    by="$(grep -ac "supersampling: the game renders at .*, scaled down to ${3:-1280x720}\|supersampling: vkPost's filter scales" "$WORK/$1.log")"
+    [ "$by" -gt 0 ] || problems+="vkPost's filter didn't scale it; "
+    by="$(sed 's/\r//' "$WORK/$1.log" | grep -a 'supersampling: the game renders at' | grep -v "scaled down to ${3:-1280x720}\$" | head -n 1)"
+    [ -z "$by" ] || problems+="$by; "
+    python3 -I -c 'import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+w, h = image.size
+near = lambda a, b: sum(abs(x - y) for x, y in zip(image.getpixel((w // 2, a)), image.getpixel((w // 2, b)))) <= 6
+sys.exit(not (near(h // 2 - 2, h // 2 - 8) and near(h // 2 + 1, h // 2 + 8)))' "$2" || problems+="the edge between the halves is blurred; "
+}
+
 # supersampled <X11 or Wayland> <bits> <api>
 supersampled() {
     local where="$1" bits="$2" api="$3"
-    name="supersampling-$where-$api-$bits"
+    name="supersampling-$where-$api-$bits${4:-}"
     problems=""
     new_desktop
     if SIZE=2560x1440 FULLSCREEN=1 start "$name" "$bits" "$api" 250 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info LD_PRELOAD="$GL_LIBRARIES" \
@@ -165,6 +186,7 @@ supersampled() {
             import -window root "$WORK/$name.png"
         fi
         fills_screen "$WORK/$name.png" || problems+="the picture doesn't fill the screen; "
+        scaled "$name" "$WORK/$name.png"
     else
         problems+="no frames drawn; "
     fi
@@ -208,7 +230,7 @@ windowed() {
     local where="$1" bits="$2" api="$3" problem
     rm -rf "$WORK/cache-windows"
     for run in first second; do
-        name="window-$run-$where-$api-$bits"
+        name="window-$run-$where-$api-$bits${4:-}"
         problems=""
         new_desktop
         if [ "$run" = first ]; then size=640x400 expected=640x400; else size=1280x800 expected=640x400; fi
@@ -219,6 +241,8 @@ windowed() {
             shot "$where" "$WORK/$name.png"
             problem="$(lines "$WORK/$name.png" "$expected" 188)"
             [ -z "$problem" ] || problems+="$problem; "
+            [ "$api" = opengl ] || ! sed 's/\r//' "$WORK/$name.log" | grep -a 'supersampling: the game renders at' | grep -qv 'at 1280x800, scaled down to 640x400$\|at 640x400, scaled down to 320x200$' ||
+                problems+="it was scaled to another size; "
         else
             problems+="no frames drawn; "
         fi
@@ -226,13 +250,15 @@ windowed() {
         grep -qa '^last: 1280x800 .*picture 1280x800' "$WORK/$name.log" || problems+="$(grep -am1 '^last' "$WORK/$name.log"); "
         finish
     done
-    name="window-fixed-$where-$api-$bits"
+    name="window-fixed-$where-$api-$bits${4:-}"
     problems=""
     new_desktop
     SIZE=640x400 WINDOW=fixed RESOLUTIONS=1 start "$name" "$bits" "$api" 60 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info LD_PRELOAD="$GL_LIBRARIES" \
         XDG_CACHE_HOME="$WORK/cache-windows" VKPOST_CONFIG="effects=none;osd=off;supersampling=2" || problems+="no frames drawn; "
     finished "$name"
     grep -qa 'supersampling: choose 1280x800 in the game' "$WORK/$name.log" || problems+="the player isn't told what to choose; "
+    # (the X server here has no monitor)
+    [ "$where" = x11 ] || grep -qa '^monitor: 2560x1440' "$WORK/$name.log" || problems+="the monitor says it has other pixels: $(grep -am1 '^monitor' "$WORK/$name.log"); "
     grep -qa '^last: 640x400 .*picture 640x400' "$WORK/$name.log" || problems+="$(grep -am1 '^last' "$WORK/$name.log"); "
     finish
 }
@@ -243,7 +269,7 @@ opengl() {
     local where="$1" bits="$2" problem gray spread gamma
     # name, supersampling, sharpness, the gray and by how much it may be off, gamma
     while read -r name times sharpness gray spread gamma; do
-        name="opengl-$name-$where-$bits"
+        name="opengl-$name-$where-$bits${3:-}"
         # (Wine has no gamma ramps on Wayland)
         [ "$gamma" = 1 ] && [ "$where" = wayland ] && continue
         problems=""
@@ -274,7 +300,7 @@ END
 # Proton does on X11) nor darker (what a desktop does, it doesn't average light)
 supersampled_desktop() {
     local where="$1" bits="$2"
-    name="supersampling-desktop-$where-$bits"
+    name="supersampling-desktop-$where-$bits${3:-}"
     problems=""
     new_desktop
     if SIZE=desktop LINES_DRAWN=1 start "$name" "$bits" d3d9 100 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info LD_PRELOAD="$GL_LIBRARIES" \
@@ -288,6 +314,7 @@ colors = image.crop((8, h // 2 + 8, w - 8, h * 3 // 4 - 8)).getcolors(64) or []
 good = colors and all(abs(c - 188) <= 2 for _, color in colors for c in color) and image.getpixel((3, 3)) == image.getpixel((w - 4, 3)) == (204, 51, 51)
 print("" if good else colors[:4])' "$WORK/$name.png")"
         [ -z "$lines" ] || problems+="the lines aren't an even gray: $lines; "
+        scaled "$name" "$WORK/$name.png"
     else
         problems+="no frames drawn; "
     fi
@@ -295,7 +322,7 @@ print("" if good else colors[:4])' "$WORK/$name.png")"
     grep -qa '^size: 2560x1440' "$WORK/$name.log" || problems+="the desktop doesn't have 2560x1440 pixels: $(grep -am1 '^size' "$WORK/$name.log"); "
     finish
     # without the option it's as large as the screen again
-    name="supersampling-desktop-off-$where-$bits"
+    name="supersampling-desktop-off-$where-$bits${3:-}"
     problems=""
     new_desktop
     SIZE=desktop start "$name" "$bits" d3d9 60 ENABLE_VKPOST=1 LD_PRELOAD="$GL_LIBRARIES" VKPOST_CONFIG="effects=none;osd=off" || problems+="no frames drawn; "
@@ -356,11 +383,11 @@ for bits in 64 32; do
         problems+="the refresh rate isn't the screen's 75 Hz ($(grep -am1 'the screen' "$WORK/$name.log")); "
     finish
 
-    # a game in fullscreen at a lower resolution than the screen: vkPost upscales it to the screen's instead of the compositor
+    # a game in fullscreen at a lower resolution than the screen: vkPost upscales it to the screen's instead of Proton
     for api in d3d9 d3d11 d3d12; do
         name="upscale-$api-$bits"
         problems=""
-        if SIZE=960x540 FULLSCREEN=1 start "$name" "$bits" "$api" 250 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info \
+        if SIZE=960x540 FULLSCREEN=1 start "$name" "$bits" "$api" 250 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info LD_PRELOAD="$GL_LIBRARIES" \
             VKPOST_CONFIG="$GRAY;upscale=fsr;renderResolution=960x540"; then
             colors "$name" "$GRAY_TOP" "$GRAY_BOTTOM"
             fills_screen "$WORK/$name.png" || problems+="the picture doesn't fill the screen; "
@@ -378,6 +405,17 @@ for bits in 64 32; do
     supersampled_desktop "wayland" "$bits"
     for api in d3d9 d3d11 opengl; do windowed "wayland" "$bits" "$api"; done
     opengl "wayland" "$bits"
+    # the other way round: Proton doesn't scale the pictures of Vulkan and Direct3D games, as in other ones, so vkPost
+    # does it; and it scales OpenGL games, as with Steam's overlay
+    if [ "$bits" = 64 ]; then
+        export WINE_DISABLE_VULKAN_FULLSCREEN_HACK=1 WINE_DISABLE_OPENGL_FULLSCREEN_HACK=0
+        for api in d3d9 d3d11 d3d12; do supersampled "wayland" "$bits" "$api" -other; done
+        supersampled_desktop "wayland" "$bits" -other
+        for api in d3d9 d3d11 opengl; do windowed "wayland" "$bits" "$api" -other; done
+        opengl "wayland" "$bits" -other
+        export WINE_DISABLE_VULKAN_FULLSCREEN_HACK=0
+        unset WINE_DISABLE_OPENGL_FULLSCREEN_HACK
+    fi
     new_desktop
 
     name="clipboard-$bits"
@@ -490,7 +528,7 @@ if command -v Xvfb >/dev/null && command -v import >/dev/null; then
     done
     sleep 2
     export WINE_GRAPHICS_DRIVER=x11 WINEDLLOVERRIDES="d3d8,d3d9,d3d10core,d3d11,dxgi,d3d12,d3d12core=n;mscoree,mshtml="
-    unset WAYLAND_DISPLAY WINE_USE_EGL WINE_DISABLE_FULLSCREEN_HACK
+    unset WAYLAND_DISPLAY WINE_USE_EGL WINE_DISABLE_FULLSCREEN_HACK WINE_DISABLE_VULKAN_FULLSCREEN_HACK WINE_MOVE_HACK
     for bits in 64 ${BUILD32_DIR:+32}; do
         for api in d3d9 d3d11 d3d12; do supersampled "x11" "$bits" "$api"; done
         supersampled_desktop "x11" "$bits"

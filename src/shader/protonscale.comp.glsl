@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// Supersampling in Windows games on X11: Proton scales the game's picture to the window itself, with a small compute shader,
+// Supersampling in Windows games on X11, and with new versions of GE-Proton on Wayland: Proton scales the game's picture to the window itself, with a small compute shader,
 // before vkPost gets it. That shader takes one position of the picture for each pixel of the window, half a pixel beside the
 // right one, so that at two or four times the size it reads single pixels of the game and leaves out all others: edges are as
 // rough as without supersampling. This one takes its place (src/proton_scale.hpp), with the same inputs. Larger pictures are

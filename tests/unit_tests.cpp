@@ -3639,6 +3639,42 @@ namespace
         CHECK(larger("2", settings(1920, 0, 1280, 720)) == settings(3840, 0, 2560, 1440)); // before the first one is known
         ScreenSettings nothing;
         CHECK(!nothing.read(settings(0, 0, 1920, 1080).data(), 147) && !nothing.read(settings(0, 0, 0, 1080).data(), 148) && !nothing.read(nullptr, 148));
+
+        // and what its monitor says about itself: 1920x1080 at 144 Hz, as GE-Proton makes it up (with a second block for HDR)
+        std::vector<unsigned char> edid = {
+            0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x1f, 0x01, 0x04, 0xf5, 0x00,
+            0x00, 0x78, 0x06, 0xee, 0x91, 0xa3, 0x54, 0x4c, 0x99, 0x26, 0x0f, 0x50, 0x54, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x93, 0x7f, 0x80, 0x50, 0x70, 0x38, 0x36, 0x40, 0x08, 0x20, 0x68, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x1e, 0x00, 0x00, 0x00, 0xfc, 0x00};
+        edid.resize(256);
+        auto monitor = [](const std::vector<unsigned char>& e) {
+            uint8_t sum = 0;
+            for (size_t i = 0; i < 128; i++)
+                sum = uint8_t(sum + e[i]);
+            const uint32_t w = e[56] | (e[58] & 0xF0) << 4, h = e[59] | (e[61] & 0xF0) << 4, blankW = e[57] | (e[58] & 15) << 8, blankH = e[60] | (e[61] & 15) << 8;
+            const long     rate = std::lround((e[54] | e[55] << 8) * 1e4 / (double(w + blankW) * (h + blankH)));
+            return std::to_string(w) + "x" + std::to_string(h) + "@" + std::to_string(rate) + (sum ? " wrong sum" : "");
+        };
+        auto       biggerMonitor = [&](const char* option, std::vector<unsigned char> e) {
+            const auto before = e;
+            if (!enlargeMonitor(parseSupersampling(option), e.data(), e.size()))
+                return std::string(e == before ? "no" : "changed");
+            // the rest is as it was
+            for (size_t i = 0; i < e.size(); i++)
+                if (e[i] != before[i] && (i < 54 || i > 61) && i != 127)
+                    return std::string("other bytes changed");
+            return monitor(e);
+        };
+        CHECK(monitor(edid).substr(0, 13) == "1920x1080@144");
+        CHECK(biggerMonitor("1.25", edid) == "2400x1350@144");
+        CHECK(biggerMonitor("2", edid).substr(0, 10) == "3840x2160@"); // (144 Hz don't fit into its 16 bits)
+        CHECK(biggerMonitor("3840x2160", edid).substr(0, 10) == "3840x2160@" && biggerMonitor("2", edid).find("wrong") == std::string::npos);
+        CHECK(biggerMonitor("4", edid) == "no" && biggerMonitor("off", edid) == "no" && biggerMonitor("1280x720", edid) == "no");
+        CHECK(!enlargeMonitor(parseSupersampling("2"), edid.data(), 127) && !enlargeMonitor(parseSupersampling("2"), nullptr, 128));
+        edid[1] = 0;
+        CHECK(biggerMonitor("2", edid) == "no");
+        edid[1] = 0xFF, edid[54] = edid[55] = 0; // no timing there
+        CHECK(biggerMonitor("2", edid) == "no");
     }
 
     void testHdrCalibration()

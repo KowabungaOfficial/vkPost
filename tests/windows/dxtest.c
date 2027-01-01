@@ -7,7 +7,8 @@
 //             [--size WxH|desktop] [--fullscreen 1] (the display mode changes to that size)
 //             [--window fixed|resizable] (a window with a title instead; --size is its content's. With D3D9, D3D11 and OpenGL
 //             the picture gets another size when the window does, --follow 0: it doesn't)
-//             [--samples N] (OpenGL: a multisampled window) [--gamma 1] (OpenGL: a brighter screen) [--resolutions 1] (lists them)
+//             [--samples N] (OpenGL: a multisampled window) [--gamma 1] (OpenGL: a brighter screen) [--resolutions 1] (lists them, and
+//             the one that the monitor has)
 //             [--exit MILLISECONDS] (another thread ends the program then, while this one draws)
 //
 // --faults 1: another thread makes invalid memory accesses all the time and handles them, as games and their copy
@@ -625,6 +626,35 @@ static DWORD WINAPI exitThread(void* milliseconds)
     return 0;
 }
 
+// the resolutions that the monitors say they have (their EDID, in the registry)
+static void printMonitors(void)
+{
+    HKEY  kinds, monitors, settings;
+    char  kind[256], monitor[256], path[600];
+    DWORD length = sizeof(kind);
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "System\\CurrentControlSet\\Enum\\DISPLAY", 0, KEY_READ, &kinds))
+        return;
+    for (DWORD i = 0; !RegEnumKeyExA(kinds, i, kind, &length, NULL, NULL, NULL, NULL); i++, length = sizeof(kind))
+    {
+        if (RegOpenKeyExA(kinds, kind, 0, KEY_READ, &monitors))
+            continue;
+        length = sizeof(monitor);
+        for (DWORD j = 0; !RegEnumKeyExA(monitors, j, monitor, &length, NULL, NULL, NULL, NULL); j++, length = sizeof(monitor))
+        {
+            BYTE  edid[1024];
+            DWORD bytes = sizeof(edid);
+            snprintf(path, sizeof(path), "%s\\Device Parameters", monitor);
+            if (RegOpenKeyExA(monitors, path, 0, KEY_READ, &settings))
+                continue;
+            if (!RegQueryValueExA(settings, "EDID", NULL, NULL, edid, &bytes) && bytes >= 128)
+                printf("monitor: %dx%d\n", edid[56] | (edid[58] & 0xF0) << 4, edid[59] | (edid[61] & 0xF0) << 4);
+            RegCloseKey(settings);
+        }
+        RegCloseKey(monitors);
+    }
+    RegCloseKey(kinds);
+}
+
 int main(int argc, char** argv)
 {
     const char* api    = "d3d11";
@@ -682,6 +712,7 @@ int main(int argc, char** argv)
                 height = mode.dmPelsHeight;
             }
             printf("\n");
+            printMonitors();
         }
     }
 

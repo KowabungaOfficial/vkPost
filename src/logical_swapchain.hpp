@@ -35,6 +35,7 @@ namespace vkPost
         bool        wrongSize = false;
         std::string upscaleError; // why upscaling or supersampling wasn't possible for this swapchain
         bool        scaledBefore = false; // an OpenGL game on Zink: vkPost's OpenGL library does the supersampling
+        bool        protonScaled = false; // a Windows game: Proton has scaled the picture to its size on the screen
         // Supersampling: the game renders at gameExtent into gameImages, larger than the window, and the first pass scales
         // them down into fakeImages, from where everything is as without it. swapchainCreateInfo has the window's size
         bool                    supersampled = false;
