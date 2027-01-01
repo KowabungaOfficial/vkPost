@@ -142,8 +142,8 @@ namespace vkPost
     }
 
     // Whether Proton scales the game's picture to its size on the screen itself ("fullscreen hack"), into this swapchain: always
-    // on X11, and in Wine's Wayland driver with new versions of GE-Proton. Its compute shader writes into the pictures, which is the only
-    // thing it asks for; games and DXVK draw into them or copy to them.
+    // on X11, and in Wine's Wayland driver with new versions of GE-Proton. Its compute shader writes into the pictures, which is
+    // the only thing it asks for; games and DXVK draw into them or copy to them.
     bool scaledByProton(const VkSwapchainCreateInfoKHR& createInfo)
     {
         return createInfo.imageUsage == VK_IMAGE_USAGE_STORAGE_BIT && inWine();
@@ -758,12 +758,12 @@ namespace vkPost
         static bool         told          = false;
         UpscaleMode         mode          = parseUpscaleMode(pConfig->getOption<std::string>("upscale", "off"), &upscaleError);
         const Supersampling supersampling = parseSupersampling(pConfig->getOption<std::string>("supersampling", "off"), &supersamplingError);
-        if (supersampling.on() && !windowsGame)
+        if (supersampling.on())
         {
             if (mode != UpscaleMode::Off && !told)
                 Logger::info("supersampling is on, so upscale isn't used");
             told = mode != UpscaleMode::Off;
-            mode = UpscaleMode::Supersample;
+            mode = windowsGame ? UpscaleMode::Off : UpscaleMode::Supersample;
         }
         if (mode != UpscaleMode::Off && !failedScaling.empty() && failedScaling == scalingSettings())
         {
