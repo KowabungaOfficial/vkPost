@@ -177,7 +177,7 @@ namespace
         return nullptr;
     }
 
-    std::string moduleOf(const void* address)
+    const char* moduleOf(const void* address)
     {
         Dl_info info = {};
         return dladdr(address, &info) && info.dli_fname ? info.dli_fname : "";
@@ -189,15 +189,28 @@ namespace
     }
 
     // The graphics driver, overlays and vkPost call libX11 too, with the game's connection: they need the real numbers
-    bool isDriver(const std::string& module)
+    bool isDriver(const char* module)
     {
-        const size_t      slash = module.rfind('/');
-        const char*       file  = module.c_str() + (slash == std::string::npos ? 0 : slash + 1);
-        const std::string name  = file;
+        const char* slash = std::strrchr(module, '/');
+        const char* file  = slash ? slash + 1 : module;
         for (const char* start : {"libGL", "libEGL", "libOpenGL", "libnvidia", "libgallium", "libvulkan", "libvkpost", "libMangoHud", "gameoverlayrenderer", "libOpenCL"})
             if (startsWith(file, start))
                 return true;
-        return name.find("_dri.so") != std::string::npos;
+        return std::strstr(file, "_dri.so") != nullptr;
+    }
+
+    // What the functions in place of X11's do with their tables must not end the game when there's no memory for it: an exception
+    // would go through Xlib and the game
+    template<typename F>
+    void whenThereIsMemory(F&& f)
+    {
+        try
+        {
+            f();
+        }
+        catch (const std::bad_alloc&)
+        {
+        }
     }
 
     bool fromDriver(const void* caller)
@@ -794,7 +807,7 @@ namespace
     // whether this library or program, which looks for its screen, is to get a larger one
     bool wantsLarger(const std::string& caller)
     {
-        if (isDriver(caller) || isToolkit(caller) || !configured().on())
+        if (isDriver(caller.c_str()) || isToolkit(caller) || !configured().on())
             return false;
         static const std::string app = currentAppName();
         // programs that games run in: what they show has its own screen
@@ -956,8 +969,12 @@ namespace
         if (!window)
             return;
         std::lock_guard<std::mutex> lock(c.mutex);
-        WindowInfo&                 info = c.windows[window];
-        info                             = WindowInfo();
+        WindowInfo*                 added = nullptr;
+        whenThereIsMemory([&] { added = &c.windows[window]; });
+        if (!added)
+            return;
+        WindowInfo& info = *added;
+        info             = WindowInfo();
         info.askedWidth = info.toldWidth = int(width);
         info.askedHeight = info.toldHeight = int(height);
         info.realWidth                     = place.width;
@@ -1063,9 +1080,9 @@ namespace
         for (int i = 0; i < resources->nmode; i++)
         {
             ModeInfo& mode   = resources->modes[i];
-            c.modes[mode.id] = {mode.width, mode.height};
+            whenThereIsMemory([&] { c.modes[mode.id] = {mode.width, mode.height}; });
             c.screen.largerMode(mode.width, mode.height);
-            mode.name = modeName(mode.width, mode.height, mode.nameLength);
+            whenThereIsMemory([&] { mode.name = modeName(mode.width, mode.height, mode.nameLength); });
         }
     }
 
@@ -1089,8 +1106,8 @@ namespace
         c.screen.largerMode(width, height);
         size.width  = int(width);
         size.height = int(height);
-        own.assign(size_t(count), size);
-        return own.data();
+        whenThereIsMemory([&] { own.assign(size_t(count), size); });
+        return own.size() < size_t(count) ? const_cast<ScreenSize*>(sizes) : own.data();
     }
 } // namespace
 
@@ -1114,7 +1131,7 @@ namespace vkPost::gl::x11screen
         if (!lock.owns_lock() || decided == 2)
             return false;
         const std::string module = moduleOf(caller);
-        if (decided == 1 ? isDriver(module) || isToolkit(module) : !wantsLarger(module))
+        if (decided == 1 ? isDriver(module.c_str()) || isToolkit(module) : !wantsLarger(module))
             return false; // (the question of a toolkit doesn't decide for the game)
         static std::string file; // see sentToX11File()
         if (!decided)
@@ -1229,11 +1246,16 @@ namespace vkPost::gl::x11screen
                         info->steadyHeight = told.height;
                         info->steady       = 0;
                     }
-                    else if (++info->steady == 60 && ((window && c->windowSizes.add(told.width, told.height, info->realWidth, info->realHeight)) || c->windowSizesChanged))
+                    else if (++info->steady == 60)
                     {
-                        c->windowSizesChanged = false;
-                        sizes                 = c->windowSizes;
-                        save                  = true;
+                        whenThereIsMemory([&] {
+                            if ((window && c->windowSizes.add(told.width, told.height, info->realWidth, info->realHeight)) || c->windowSizesChanged)
+                            {
+                                sizes                 = c->windowSizes;
+                                c->windowSizesChanged = false;
+                                save                  = true;
+                            }
+                        });
                     }
                 }
                 found = told.width > 0 && told.height > 0;
@@ -1241,7 +1263,7 @@ namespace vkPost::gl::x11screen
             }
         }
         if (save)
-            sizes.save();
+            whenThereIsMemory([&] { sizes.save(); });
         return found;
     }
 

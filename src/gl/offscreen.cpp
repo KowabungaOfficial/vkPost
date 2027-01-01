@@ -377,8 +377,36 @@ namespace
         x11screen::isWindow(connection, drawable, window);
     }
 
-    // What to make current instead of this window, 0: the window itself
+    // the game's contexts that have been current, with the viewport of their window. false: this one was there before
+    bool newContext(void* context)
+    {
+        Known&                      all = known();
+        std::lock_guard<std::mutex> lock(all.mutex);
+        try
+        {
+            return all.contexts.insert(context).second;
+        }
+        catch (const std::bad_alloc&)
+        {
+            return true;
+        }
+    }
+
+    unsigned long findPicture(void* display, unsigned long game, void* context, bool egl);
+    // What to make current instead of this window, 0: the window itself. (also without the memory for it: an exception would go
+    // through the game)
     unsigned long pictureFor(void* display, unsigned long game, void* context, bool egl)
+    {
+        try
+        {
+            return findPicture(display, game, context, egl);
+        }
+        catch (const std::bad_alloc&)
+        {
+            return 0;
+        }
+    }
+    unsigned long findPicture(void* display, unsigned long game, void* context, bool egl)
     {
         if (!game || !active())
             return 0;
@@ -461,12 +489,8 @@ namespace
     // picture here: the game's window is smaller, if it isn't as large as the screen
     void setUpContext(const std::shared_ptr<Target>& target, void* context, offscreen::GetProcAddress get)
     {
-        Known& all = known();
-        {
-            std::lock_guard<std::mutex> lock(all.mutex);
-            if (!all.contexts.insert(context).second)
-                return;
-        }
+        if (!newContext(context))
+            return;
         x11screen::Size told, screen;
         if (!larger(*target, told, screen))
             return;
@@ -497,10 +521,7 @@ namespace
         if (!picture && !source)
         {
             if (context && draw)
-            {
-                std::lock_guard<std::mutex> lock(known().mutex);
-                known().contexts.insert(context); // it has its viewport now
-            }
+                newContext(context); // it has its viewport now
             return makeGlxCurrent(display, draw, read, context);
         }
         const int  result = makeGlxCurrent(display, picture ? picture : draw, source ? source : read, context);
@@ -677,6 +698,17 @@ namespace
         }
         return ownViewport && target.watch.likely();
     }
+    bool watchOwnSize(Target& target, const x11screen::Size& told, const x11screen::Size& own, offscreen::GetProcAddress get)
+    {
+        try
+        {
+            return drawnAtOwnSize(target, told, own, get);
+        }
+        catch (const std::bad_alloc&)
+        {
+            return false;
+        }
+    }
 
     // what is really shown for a window that the game names
     GLXDrawable shownFor(Display* display, GLXDrawable drawable)
@@ -709,7 +741,7 @@ namespace vkPost::gl::offscreen
         const bool      isLarger = larger(*target, told, screen, &own);
         const auto      lookAt   = [&]() {
             if (isLarger && own.width && own.height && told.width <= target->width && told.height <= target->height
-                && drawnAtOwnSize(*target, told, own, egl ? eglFunction : glxFunction))
+                && watchOwnSize(*target, told, own, egl ? eglFunction : glxFunction))
                 told = own;
         };
         if (egl)
@@ -970,6 +1002,7 @@ namespace vkPost::gl::offscreen
     }
 
     void windowGoes(unsigned long window)
+    try
     {
         std::vector<std::shared_ptr<Target>> gone;
         {
@@ -980,6 +1013,10 @@ namespace vkPost::gl::offscreen
         }
         for (const auto& target : gone)
             forget(false, target->display, target->game, true);
+    }
+    catch (const std::bad_alloc&)
+    {
+        // (then its picture stays until the program ends)
     }
 } // namespace vkPost::gl::offscreen
 
@@ -1219,10 +1256,7 @@ VKPOST_EXPORT EGLBoolean eglMakeCurrent(EGLDisplay display, EGLSurface draw, EGL
     if (!picture && !source)
     {
         if (draw)
-        {
-            std::lock_guard<std::mutex> lock(known().mutex);
-            known().contexts.insert(context); // it has its viewport now
-        }
+            newContext(context); // it has its viewport now
         return makeEglCurrent(display, draw, read, context);
     }
     const EGLBoolean result = makeEglCurrent(display, picture ? (EGLSurface) picture : draw, source ? (EGLSurface) source : read, context);

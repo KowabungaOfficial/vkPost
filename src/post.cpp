@@ -1359,6 +1359,57 @@ namespace vkPost
         notify(chainSummary("preset " + (next.empty() ? std::string("default") : next) + ": ", names, errors), !errors.empty());
     }
 
+    // what draws with this instance: DXVK, VKD3D-Proton or Mesa's Zink
+    void lookAtEngine(VkInstance instance, const char* engine)
+    {
+        if (engine)
+        {
+            Logger::debug(std::string("vkCreateInstance: engine ") + engine);
+        }
+        if (engine && (std::strcmp(engine, "DXVK") == 0 || std::strncmp(engine, "vkd3d", 5) == 0))
+        {
+            scoped_lock l(globalLock);
+            d3dInstances.insert(GetKey(instance));
+        }
+        if (engine && std::strcmp(engine, "mesa zink") == 0)
+        {
+            {
+                scoped_lock l(globalLock);
+                zinkInstances.insert(GetKey(instance));
+            }
+            // OpenGL on Vulkan with Mesa's Zink. When vkPost's OpenGL library is in the process too (the vkpost launcher
+            // loads it and enables this layer for every game), the effects have to be applied only once: here, to
+            // Zink's swapchains, and not in the OpenGL contexts. The library leaves contexts on Zink alone once told.
+            using Notify = void (*)();
+            if (auto notify = reinterpret_cast<Notify>(dlsym(RTLD_DEFAULT, "vkPostGlZinkUsesVulkanLayer")))
+            {
+                Logger::debug("vkPost's OpenGL library is loaded, the effects for Zink are applied by the Vulkan layer");
+                notify();
+            }
+        }
+    }
+
+    // What the game can't go on without: once more if it fails, with vkPost turned off. false: it failed again
+    template<typename F>
+    bool tryTwice(const char* where, F&& f)
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            const bool done = caught(
+                [&]() {
+                    f();
+                    return true;
+                },
+                [&](const std::string& what) {
+                    turnOff(where, what);
+                    return false;
+                });
+            if (done)
+                return true;
+        }
+        return false;
+    }
+
     VkResult VKAPI_CALL vkPost_CreateInstance(const VkInstanceCreateInfo*  pCreateInfo,
                                               const VkAllocationCallbacks* pAllocator,
                                               VkInstance*                  pInstance)
@@ -1381,6 +1432,8 @@ namespace vkPost
         }
 
         PFN_vkGetInstanceProcAddr gpa = layerCreateInfo->u.pLayerInfo->pfnNextGetInstanceProcAddr;
+        // an error before there's an instance: as before the call, for a second try
+        const OnException undo{[layerCreateInfo, link = layerCreateInfo->u.pLayerInfo]() { layerCreateInfo->u.pLayerInfo = link; }};
         // move chain on for next layer
         layerCreateInfo->u.pLayerInfo = layerCreateInfo->u.pLayerInfo->pNext;
 
@@ -1445,40 +1498,17 @@ namespace vkPost
         fillDispatchTableInstance(*pInstance, gpa, &dispatchTable);
 
         // store the table by key
-        {
+        const bool stored = tryTwice("creating the instance", [&]() {
             scoped_lock l(globalLock);
             instanceDispatchMap[GetKey(*pInstance)] = dispatchTable;
             instanceMap[GetKey(*pInstance)]         = *pInstance;
             instanceVersionMap[GetKey(*pInstance)]  = modifiedCreateInfo.pApplicationInfo->apiVersion;
-        }
+        });
+        if (!stored)
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
 
-        const char* engine = pCreateInfo->pApplicationInfo ? pCreateInfo->pApplicationInfo->pEngineName : nullptr;
-        if (engine)
-        {
-            Logger::debug(std::string("vkCreateInstance: engine ") + engine);
-        }
-        if (engine && (std::strcmp(engine, "DXVK") == 0 || std::strncmp(engine, "vkd3d", 5) == 0))
-        {
-            scoped_lock l(globalLock);
-            d3dInstances.insert(GetKey(*pInstance));
-        }
-        if (engine && std::strcmp(engine, "mesa zink") == 0)
-        {
-            {
-                scoped_lock l(globalLock);
-                zinkInstances.insert(GetKey(*pInstance));
-            }
-            // OpenGL on Vulkan with Mesa's Zink. When vkPost's OpenGL library is in the process too (the vkpost launcher
-            // loads it and enables this layer for every game), the effects have to be applied only once: here, to
-            // Zink's swapchains, and not in the OpenGL contexts. The library leaves contexts on Zink alone once told.
-            using Notify = void (*)();
-            if (auto notify = reinterpret_cast<Notify>(dlsym(RTLD_DEFAULT, "vkPostGlZinkUsesVulkanLayer")))
-            {
-                Logger::debug("vkPost's OpenGL library is loaded, the effects for Zink are applied by the Vulkan layer");
-                notify();
-            }
-        }
-
+        caught([&]() { lookAtEngine(*pInstance, pCreateInfo->pApplicationInfo ? pCreateInfo->pApplicationInfo->pEngineName : nullptr); },
+               [](const std::string& what) { turnOff("creating the instance", what); });
         return ret;
     }
 
@@ -1528,6 +1558,8 @@ namespace vkPost
 
         PFN_vkGetInstanceProcAddr gipa = layerCreateInfo->u.pLayerInfo->pfnNextGetInstanceProcAddr;
         PFN_vkGetDeviceProcAddr   gdpa = layerCreateInfo->u.pLayerInfo->pfnNextGetDeviceProcAddr;
+        // an error before there's a device: as before the call, for a second try
+        const OnException undo{[layerCreateInfo, link = layerCreateInfo->u.pLayerInfo]() { layerCreateInfo->u.pLayerInfo = link; }};
         // move chain on for next layer
         layerCreateInfo->u.pLayerInfo = layerCreateInfo->u.pLayerInfo->pNext;
 
@@ -1536,7 +1568,7 @@ namespace vkPost
         InstanceDispatch& vki = instanceDispatchMap[GetKey(physicalDevice)];
 
         // only what vkGetDeviceProcAddr and vkDestroyDevice need: without a queue vkPost does nothing on the device
-        auto keepPlainDevice = [&]() {
+        const auto plainDevice = [&]() {
             std::shared_ptr<LogicalDevice> pLogicalDevice(new LogicalDevice());
             pLogicalDevice->vki                   = vki;
             pLogicalDevice->device                = *pDevice;
@@ -1551,13 +1583,12 @@ namespace vkPost
             deviceMap[GetKey(*pDevice)] = pLogicalDevice;
             setHookDevice(GetKey(*pDevice), pLogicalDevice.get());
         };
+        const auto keepPlainDevice = [&]() { return tryTwice("setting up the device", plainDevice) ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY; };
         if (bypassEnabled || turnedOff)
         {
             // don't change anything about the device
             VkResult ret = createFunc(physicalDevice, pCreateInfo, pAllocator, pDevice);
-            if (ret == VK_SUCCESS)
-                keepPlainDevice();
-            return ret;
+            return ret == VK_SUCCESS ? keepPlainDevice() : ret;
         }
 
         // check and activate extentions
@@ -1708,24 +1739,21 @@ namespace vkPost
         }
 
         if (turnedOff)
-        {
-            keepPlainDevice();
-            return VK_SUCCESS;
-        }
-
-        // one that shows something: the record of this run says that vkPost is in it, also when no window comes
-        if (std::any_of(pCreateInfo->ppEnabledExtensionNames, pCreateInfo->ppEnabledExtensionNames + pCreateInfo->enabledExtensionCount, [](const char* e) {
-                return std::strcmp(e, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0;
-            }))
-        {
-            runRecord().set("gpu", deviceProps.deviceName);
-            runRecord().set("driver", driver);
-            runRecord().write();
-        }
+            return keepPlainDevice();
 
         // the device is there: an error of vkPost from here on leaves it to the game
         return contained(
             [&]() -> VkResult {
+                // one that shows something: the record of this run says that vkPost is in it, also when no window comes
+                if (std::any_of(pCreateInfo->ppEnabledExtensionNames, pCreateInfo->ppEnabledExtensionNames + pCreateInfo->enabledExtensionCount, [](const char* e) {
+                        return std::strcmp(e, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0;
+                    }))
+                {
+                    runRecord().set("gpu", deviceProps.deviceName);
+                    runRecord().set("driver", driver);
+                    runRecord().write();
+                }
+
                 std::shared_ptr<LogicalDevice> pLogicalDevice(new LogicalDevice());
                 pLogicalDevice->vki                   = vki;
                 pLogicalDevice->device                = *pDevice;
@@ -1806,8 +1834,7 @@ namespace vkPost
             },
             [&](const std::string& what) -> VkResult {
                 turnOff("setting up the device", what);
-                keepPlainDevice();
-                return VK_SUCCESS;
+                return keepPlainDevice();
             });
     }
 
@@ -2344,12 +2371,8 @@ namespace vkPost
     // The effects and their images are made when the game asks for its images. But when those can't be the swapchain's own (the
     // game renders at another size, or in SDR into an HDR swapchain) it's too late then to go on without them if that fails:
     // for these it's done right away, and if it fails the game gets a swapchain without what couldn't be set up.
-    VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateSwapchainKHR(VkDevice                        device,
-                                                             const VkSwapchainCreateInfoKHR* pCreateInfo,
-                                                             const VkAllocationCallbacks*    pAllocator,
-                                                             VkSwapchainKHR*                 pSwapchain)
+    VkResult createWorkingSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkSwapchainKHR* pSwapchain)
     {
-        scoped_lock       l(globalLock);
         VkResult          result            = createSwapchain(device, pCreateInfo, pAllocator, pSwapchain);
         LogicalSwapchain* pLogicalSwapchain = result == VK_SUCCESS ? findSwapchain(*pSwapchain) : nullptr;
         if (!pLogicalSwapchain || pLogicalSwapchain->plainImagesFit)
@@ -2390,6 +2413,7 @@ namespace vkPost
         swapchainMap.erase(*pSwapchain);
         LogicalDevice* pLogicalDevice = findDevice(GetKey(device));
         pLogicalDevice->vkd.DestroySwapchainKHR(device, *pSwapchain, pAllocator);
+        *pSwapchain = VK_NULL_HANDLE;
 
         // of the size the game asked for (it was told that it's the window's), until it makes one of the window's own size
         VkSwapchainCreateInfoKHR again = *pCreateInfo;
@@ -2404,6 +2428,40 @@ namespace vkPost
                 wayland->second.window = window;
         }
         return result;
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateSwapchainKHR(VkDevice                        device,
+                                                             const VkSwapchainCreateInfoKHR* pCreateInfo,
+                                                             const VkAllocationCallbacks*    pAllocator,
+                                                             VkSwapchainKHR*                 pSwapchain)
+    {
+        scoped_lock    l(globalLock);
+        VkSwapchainKHR made = VK_NULL_HANDLE;
+        return caught(
+            [&]() -> VkResult {
+                const VkResult result = createWorkingSwapchain(device, pCreateInfo, pAllocator, &made);
+                if (result == VK_SUCCESS)
+                    *pSwapchain = made;
+                return result;
+            },
+            [&](const std::string& what) -> VkResult {
+                // exactly as the game asked for it, without effects
+                turnOff("creating the swapchain", what);
+                LogicalDevice*           pLogicalDevice = findDevice(GetKey(device));
+                VkSwapchainCreateInfoKHR plain          = *pCreateInfo;
+                if (made)
+                {
+                    auto known = swapchainMap.find(made);
+                    if (known != swapchainMap.end())
+                    {
+                        discard(known->second);
+                        swapchainMap.erase(known);
+                    }
+                    pLogicalDevice->vkd.DestroySwapchainKHR(device, made, pAllocator);
+                    plain.oldSwapchain = VK_NULL_HANDLE; // the first try retired it
+                }
+                return pLogicalDevice->vkd.CreateSwapchainKHR(device, &plain, pAllocator, pSwapchain);
+            });
     }
 
     // the images the application gets
@@ -4179,6 +4237,19 @@ namespace vkPost
         return result;
     }
 
+    // The window of a surface that was made. false: no memory for it, vkPost doesn't know it then (the game has its surface)
+    template<typename F>
+    bool rememberWindow(F&& remember)
+    {
+        scoped_lock l(globalLock);
+        return caught(
+            [&]() {
+                remember();
+                return true;
+            },
+            [](const std::string&) { return false; });
+    }
+
     VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateWaylandSurfaceKHR(VkInstance                           instance,
                                                                   const VkWaylandSurfaceCreateInfoKHR* pCreateInfo,
                                                                   const VkAllocationCallbacks*         pAllocator,
@@ -4195,15 +4266,17 @@ namespace vkPost
         }
 
         VkResult result = dispatch.CreateWaylandSurfaceKHR(instance, pCreateInfo, pAllocator, pSurface);
+        [[maybe_unused]] bool known = false;
         if (result == VK_SUCCESS)
-            Logger::remember("window: native Wayland");
+            known = rememberWindow([&]() {
+                Logger::remember("window: native Wayland");
 #if VKPOST_WAYLAND
-        if (result == VK_SUCCESS)
-        {
-            {
-                scoped_lock l(globalLock);
                 waylandSurfaces[*pSurface] = pCreateInfo->display;
-            }
+#endif
+            });
+#if VKPOST_WAYLAND
+        if (known)
+        {
             // outside of the global lock, this does two round trips to the compositor
             if (!turnedOff)
                 contained([&]() { setWaylandDisplay(pCreateInfo->display); },
@@ -4243,11 +4316,10 @@ namespace vkPost
         leaveScreenToVulkan(instance);
         VkResult result = dispatch.CreateXlibSurfaceKHR(instance, pCreateInfo, pAllocator, pSurface);
         if (result == VK_SUCCESS)
-        {
-            Logger::remember("window: X11 (Xlib)");
-            scoped_lock l(globalLock);
-            x11Windows[*pSurface] = uint32_t(pCreateInfo->window);
-        }
+            rememberWindow([&]() {
+                Logger::remember("window: X11 (Xlib)");
+                x11Windows[*pSurface] = uint32_t(pCreateInfo->window);
+            });
         return result;
     }
 
@@ -4266,11 +4338,10 @@ namespace vkPost
         leaveScreenToVulkan(instance);
         VkResult result = dispatch.CreateXcbSurfaceKHR(instance, pCreateInfo, pAllocator, pSurface);
         if (result == VK_SUCCESS)
-        {
-            Logger::remember("window: X11 (xcb)");
-            scoped_lock l(globalLock);
-            x11Windows[*pSurface] = pCreateInfo->window;
-        }
+            rememberWindow([&]() {
+                Logger::remember("window: X11 (xcb)");
+                x11Windows[*pSurface] = pCreateInfo->window;
+            });
         return result;
     }
 
@@ -4393,6 +4464,13 @@ namespace vkPost
         }
         return VK_SUCCESS;
     }
+
+    template<>
+    constexpr bool runsAgain<&vkPost_CreateInstance> = true;
+    template<>
+    constexpr bool runsAgain<&vkPost_CreateDevice> = true;
+    template<>
+    constexpr bool runsAgain<&vkPost_GetSwapchainImagesKHR> = true;
 } // namespace vkPost
 
 extern "C"
