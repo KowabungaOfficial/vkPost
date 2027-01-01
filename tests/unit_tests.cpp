@@ -38,6 +38,7 @@
 #include "number_text.hpp"
 #include "test_locale.hpp"
 
+#include <array>
 #include <chrono>
 #include <clocale>
 #include <cstdio>
@@ -53,6 +54,7 @@
 #include <functional>
 #include <iostream>
 #include <optional>
+#include <random>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -2097,6 +2099,68 @@ namespace
             CHECK(keeper.see({2560, 1440}, screen, 2.0, is(Kind::Resizable), sizes, 4.0) == Do::Nothing);
             CHECK(keeper.see({200, 100}, screen, 2.0, is(Kind::Resizable), sizes, 5.0) == Do::Nothing);
             CHECK(keeper.see({1024, 768}, screen, 1.0, is(Kind::Resizable), sizes, 6.0) == Do::Nothing && asked == 0);
+        }
+
+        // games and players that do things by chance, over several starts: a window doesn't grow by itself, neither while the game
+        // runs nor from one start to the next
+        std::mt19937 random(4711);
+        const auto   chance = [&](int percent) { return int(random() % 100) < percent; };
+        for (int game = 0; game < 3000; game++)
+        {
+            static constexpr Size list[] = {{640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {1600, 900}, {1500, 800}, {900, 1000}};
+            // (in the game's settings one of the usual ones: another one could as well be from the player's mouse)
+            constexpr size_t chosen = 5;
+            const double times   = (std::array{1.25, 1.5, 2.0, 3.0})[random() % 4];
+            const bool   follows = chance(80), saves = chance(70);     // the game takes the window's size, and has it the next time
+            const double goesBack = chance(15) ? 0.2 + random() % 30 / 10.0 : 0.0; // it wants its own size back after a while
+            const Size   usual   = list[random() % 7];
+            Size         saved   = usual;
+            WindowSizes  sizes;
+            std::string  log;
+            for (int start = 0; start < 4; start++)
+            {
+                WindowKeeper keeper;
+                Size         window = saved, before = saved;
+                int          choices = 0, enlargements = 0;
+                double       changed = 0.0;
+                log += "start " + std::to_string(window.width) + "x" + std::to_string(window.height) + "; ";
+                for (double now = 1.0; now < 60.0; now += 0.25)
+                {
+                    if (changed > 0.0 && goesBack > 0.0 && now - changed > goesBack)
+                        window = before, changed = 0.0;
+                    switch (keeper.see(window, screen, times, is(Kind::Resizable), sizes, now))
+                    {
+                        case Do::Enlarge:
+                            enlargements++;
+                            log += "enlarged to " + std::to_string(keeper.target().width) + "; ";
+                            before = window;
+                            if (follows)
+                                window = keeper.target(), changed = now;
+                            break;
+                        case Do::Restore: window = keeper.before(); break;
+                        default: break;
+                    }
+                    if (now > 10.0 && chance(1))
+                    {
+                        // chosen in the game's settings
+                        window  = list[random() % chosen];
+                        changed = 0.0;
+                        choices++;
+                        log += "chosen " + std::to_string(window.width) + "; ";
+                    }
+                }
+                const bool fine = enlargements <= choices + 1 && window.width <= uint32_t(screen.width * times) + 2;
+                CHECK(fine);
+                if (!fine)
+                    std::cerr << "times " << times << ", " << log << std::endl;
+                // one that vkPost has made larger before, and nobody did anything: as it was at the start
+                int        width = 0, height = 0;
+                const bool same  = choices > 0 || !sizes.find(int(saved.width), int(saved.height), width, height) || window == saved;
+                CHECK(same);
+                if (!same)
+                    std::cerr << "times " << times << ", " << log << std::endl;
+                saved = saves ? window : usual;
+            }
         }
 
         // how large a picture is on the screen
