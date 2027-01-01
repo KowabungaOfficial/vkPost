@@ -3,6 +3,7 @@
 // window must be as large there as it should be, the whole picture in it, and the mouse where the game thinks it is.
 //
 // usage: vkpost-gl-random-windows-test <seed> <steps> <supersampling> [1: a window that can't be resized]     prints "ok" or what was wrong and the steps before it
+#define _GNU_SOURCE
 #define GL_GLEXT_PROTOTYPES
 #include <SDL.h>
 #include <SDL_opengl.h>
