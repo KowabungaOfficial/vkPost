@@ -8,6 +8,7 @@
 // the loader's functions, before the layer's headers declare Vulkan without prototypes
 #include <vulkan/vulkan.h>
 
+#include "number_text.hpp"
 #include "test_locale.hpp"
 #include "config.hpp"
 #include "effect_cas.hpp"
@@ -595,12 +596,14 @@ int main(int argc, char** argv)
     // LUTs: one that changes nothing and one that inverts the colors
     {
         std::ofstream identity(work + "/identity.cube");
+        identity.imbue(std::locale::classic());
         identity << "LUT_3D_SIZE 17\n";
         for (int b = 0; b < 17; b++)
             for (int g = 0; g < 17; g++)
                 for (int r = 0; r < 17; r++)
                     identity << r / 16.0 << " " << g / 16.0 << " " << b / 16.0 << "\n";
         std::ofstream invert(work + "/invert.cube");
+        invert.imbue(std::locale::classic());
         invert << "LUT_3D_SIZE 2\n";
         for (int b = 0; b < 2; b++)
             for (int g = 0; g < 2; g++)
@@ -610,15 +613,18 @@ int main(int argc, char** argv)
                 }
         // everything to 0.5, which is between two steps of 8 bits (127.5); and to 0
         std::ofstream half(work + "/half.cube");
+        half.imbue(std::locale::classic());
         half << "LUT_3D_SIZE 2\n";
         for (int i = 0; i < 8; i++)
             half << "0.5 0.5 0.5\n";
         std::ofstream black(work + "/black.cube");
+        black.imbue(std::locale::classic());
         black << "LUT_3D_SIZE 2\n";
         for (int i = 0; i < 8; i++)
             black << "0 0 0\n";
         // red = red * green, blue = blue: tetrahedral and trilinear interpolation differ in the cell
         std::ofstream product(work + "/product.cube");
+        product.imbue(std::locale::classic());
         product << "LUT_3D_SIZE 2\n";
         for (int b = 0; b < 2; b++)
             for (int g = 0; g < 2; g++)
@@ -901,7 +907,7 @@ int main(int argc, char** argv)
         };
         for (const float sharpness : {0.5f, 1.0f})
         {
-            auto        config = configWith("nisSharpness=" + std::to_string(sharpness));
+            auto        config = configWith("nisSharpness=" + numberText(sharpness, 6));
             const Image input  = stripes(0.3f, 0.6f);
             const Image output = gpu.run(effectNamed("nis").factory, sdr, input, config.get());
             float       lowest = 1.0f, highest = 0.0f;
