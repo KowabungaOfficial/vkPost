@@ -79,6 +79,10 @@ if vulkan_dep.found()
         dependencies : [vulkan_dep, dependency('dl')],
         gnu_symbol_visibility : 'hidden',
         install : false)
+    # lets vkPost's requests for memory fail, for the same script
+    shared_library('vkpost-test-no-memory', 'no_memory_library.cpp',
+        dependencies : [dependency('threads'), dependency('dl')],
+        install : false)
     if x11_dep.found()
         executable('vkpost-autohdr-switch-test', 'autohdr_switch_test.c',
             dependencies : [vulkan_dep, x11_dep],

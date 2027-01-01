@@ -1327,6 +1327,34 @@ int main(int argc, char** argv)
             check(low > 0.725f && high < 0.745f, std::string("supersampling averages light, sharpness ") + sharpness,
                   std::to_string(low) + " to " + std::to_string(high) + " instead of 0.735");
         }
+        // fine detail, waves of 2.5 pixels of the window: the default keeps nearly as much of it as the plain average of each
+        // pixel's 2x2 (DSR without its smoothness), the highest setting more, the lowest one is soft
+        {
+            auto light  = [](float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
+            auto signal = [](float v) { return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f; };
+            const Image waves = picture([](uint32_t x, uint32_t) { return 0.5f + 0.2f * std::sin(float(x) * 2.0f * 3.14159265f / 5.0f); });
+            auto        strength = [&](auto&& at) {
+                float sum = 0.0f, squares = 0.0f;
+                for (uint32_t x = 3; x < 28; x++) // (ten waves)
+                {
+                    const float v = at(x);
+                    sum += v;
+                    squares += v * v;
+                }
+                return std::sqrt(squares / 25.0f - sum * sum / 625.0f);
+            };
+            const float average = strength([&](uint32_t x) { return signal((light(waves[2 * x].r) + light(waves[2 * x + 1].r)) / 2.0f); });
+            float       kept[3];
+            int         n = 0;
+            for (const char* sharpness : {"0", "0.7", "1"})
+            {
+                auto        config = configWith(std::string("supersamplingSharpness=") + sharpness);
+                const Image output = gpu.run(scaled(32), sdr, waves, config.get());
+                kept[n++]          = strength([&](uint32_t x) { return output[16 * size + x].r; }) / average;
+            }
+            check(kept[0] < 0.6f && kept[1] > 0.88f && kept[1] < 1.05f && kept[2] > 1.1f, "supersampling's sharpness",
+                  std::to_string(kept[0]) + ", " + std::to_string(kept[1]) + " and " + std::to_string(kept[2]) + " of the average's detail");
+        }
         // thin lines that are between two of the window's pixels everywhere: all of them are there, as strong as each other
         auto        config = configWith("");
         const Image lines  = gpu.run(scaled(16), sdr, picture([](uint32_t x, uint32_t) { return x % 4 == 1 ? 1.0f : 0.0f; }), config.get());

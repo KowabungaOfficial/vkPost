@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // Supersampling in Windows games on X11: Proton scales the game's picture to the window itself, with a small compute shader,
 // before vkPost gets it. That shader takes one position of the picture for each pixel of the window, half a pixel beside the
 // right one, so that at two or four times the size it reads single pixels of the game and leaves out all others: edges are as
@@ -17,18 +18,7 @@ layout(push_constant) uniform Window
 } window;
 
 layout(constant_id = 0) const float sharpness = 0.7;
-
-float weightAt(float x)
-{
-    float b = 1.0 - sharpness;
-    float c = 0.5 * sharpness;
-    x       = abs(x);
-    if (x < 1.0)
-        return ((12.0 - 9.0 * b - 6.0 * c) * x * x * x + (-18.0 + 12.0 * b + 6.0 * c) * x * x + (6.0 - 2.0 * b)) / 6.0;
-    if (x < 2.0)
-        return ((-b - 6.0 * c) * x * x * x + (6.0 * b + 30.0 * c) * x * x + (-12.0 * b - 48.0 * c) * x + (8.0 * b + 24.0 * c)) / 6.0;
-    return 0.0;
-}
+#include "downscale.h"
 
 // one row of the picture, scaled down across
 vec4 rowAt(int y, ivec2 end, float ratio, float center)
@@ -43,7 +33,7 @@ vec4 rowAt(int y, ivec2 end, float ratio, float center)
     {
         vec4  texel = texelFetch(img, ivec2(clamp(i, 0, end.x), y), 0);
         float x     = (float(i) + 0.5 - center) / ratio;
-        float w     = weightAt(x);
+        float w     = weightOf(x, sharpness);
         sum += w * texel;
         total += w;
         // no brighter or darker than the pixels that it stands for: no halos around edges
@@ -80,7 +70,7 @@ void main()
         {
             vec4  row = rowAt(clamp(i, 0, end.y), end, ratio.x, center.x);
             float y   = (float(i) + 0.5 - center.y) / ratio.y;
-            float w   = weightAt(y);
+            float w   = weightOf(y, sharpness);
             sum += w * row;
             total += w;
             if (abs(y) <= 1.0)

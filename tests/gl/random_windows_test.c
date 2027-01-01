@@ -2,7 +2,7 @@
 // it again with the size it had ... After every step an observer in a process of its own, without vkPost, looks at the screen: the
 // window must be as large there as it should be, the whole picture in it, and the mouse where the game thinks it is.
 //
-// usage: vkpost-gl-random-windows-test <seed> <steps> <supersampling>     prints "ok" or what was wrong and the steps before it
+// usage: vkpost-gl-random-windows-test <seed> <steps> <supersampling> [1: a window that can't be resized]     prints "ok" or what was wrong and the steps before it
 #define GL_GLEXT_PROTOTYPES
 #include <SDL.h>
 #include <SDL_opengl.h>
@@ -184,7 +184,7 @@ int main(int argc, char** argv)
         const int action = rand() % 12;
         const int sizes[][2] = {{320, 200}, {640, 480}, {800, 600}, {500, 300}, {641, 361}, {1000, 650}, {333, 555}, {960, 540}};
         // (without a window manager SDL has no fullscreen, and a window that can't be resized doesn't always get its size back)
-        const int manager = getenv("WITH_MANAGER") != NULL && !fixed;
+        const int manager = getenv("WITH_MANAGER") && *getenv("WITH_MANAGER") && !fixed;
         if (action <= 2 && !fullscreen)
         {
             const int i = rand() % 8;

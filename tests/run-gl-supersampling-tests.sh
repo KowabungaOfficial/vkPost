@@ -429,6 +429,26 @@ else
     echo "== skipping games with Vulkan (needs the Vulkan layer built, SDL with Vulkan and a driver)"
 fi
 
+# A game that resizes, moves, hides and opens its window again and goes to fullscreen and back, by chance: after every step the
+# window must be as large on the screen as it should be, with the whole picture in it, and the mouse where the game thinks it is.
+# (RANDOM_WINDOWS=<sequences for each factor>; fullscreen needs a window manager, and fixed windows have none here)
+RANDOM_GAME="$BUILD_DIR/tests/vkpost-gl-random-windows-test"
+if [ -x "$RANDOM_GAME" ]; then
+    echo "== windows that change by chance"
+    for kind in "2 0" "1.5 0" "3 0" "2 1" "1 0"; do
+        read -r factor fixed <<<"$kind"
+        name="random-windows-$factor$([ "$fixed" = 1 ] && echo -fixed)"
+        problems=""
+        : >"$WORK/$name.log"
+        for seed in $(seq "${RANDOM_WINDOWS:-4}"); do
+            WITH_MANAGER="$([ "$MANAGER" = 1 ] && echo 1)" SDL_VIDEODRIVER=x11 VKPOST_CONFIG="effects=cas;supersampling=$factor;osd=off" VKPOST_LOG_LEVEL=warn \
+                LD_PRELOAD="$PRELOAD" timeout 300 "$RANDOM_GAME" "$seed" 25 "$factor" "$fixed" >"$WORK/$name-$seed.log" 2>&1 || problems+="sequence $seed (exit code $?); "
+            cat "$WORK/$name-$seed.log" >>"$WORK/$name.log"
+        done
+        finish_test "$name" "$problems"
+    done
+fi
+
 if command -v sway >/dev/null && command -v grim >/dev/null && command -v Xwayland >/dev/null; then
     echo "== Wayland sessions"
     RUNTIME="$WORK/runtime"
