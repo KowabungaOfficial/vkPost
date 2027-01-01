@@ -84,7 +84,7 @@ export XDG_RUNTIME_DIR="$WORK/runtime"
 mkdir -m 700 -p "$XDG_RUNTIME_DIR"
 
 echo "== $("$WINE" --version 2>/dev/null), DXVK $(basename "$DXVK_DIR"), VKD3D-Proton $(basename "$VKD3D_DIR")"
-x86_64-w64-mingw32-gcc -O2 -o "$WORK/dxtest.exe" "$SRC/tests/windows/dxtest.c" -ld3d9 -ld3d11 -ld3d12 -ldxgi ||
+x86_64-w64-mingw32-gcc -O2 -o "$WORK/dxtest.exe" "$SRC/tests/windows/dxtest.c" -ld3d9 -ld3d11 -ld3d12 -ldxgi -lopengl32 -lgdi32 ||
     { echo "can't build dxtest.exe"; exit 1; }
 cp "$DXVK_DIR"/x64/{d3d9,d3d10core,d3d11,dxgi}.dll "$VKD3D_DIR"/x64/{d3d12,d3d12core}.dll "$WORK/" ||
     { echo "DXVK_DIR or VKD3D_DIR doesn't have the 64-bit DLLs"; exit 1; }

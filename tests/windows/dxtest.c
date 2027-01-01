@@ -709,7 +709,7 @@ int main(int argc, char** argv)
         windowed          = 1;
         AdjustWindowRect(&rect, style, FALSE);
         const int width = rect.right - rect.left, height = rect.bottom - rect.top;
-        window = CreateWindowA("dxtest", "dxtest", style | WS_VISIBLE, max(0, (GetSystemMetrics(SM_CXSCREEN) - width) / 2), max(0, (GetSystemMetrics(SM_CYSCREEN) - height) / 2), width,
+        window = CreateWindowA("dxtest", "dxtest window", style | WS_VISIBLE, max(0, (GetSystemMetrics(SM_CXSCREEN) - width) / 2), max(0, (GetSystemMetrics(SM_CYSCREEN) - height) / 2), width,
                                height, NULL, NULL, windowClass.hInstance, NULL);
     }
     else
