@@ -1538,11 +1538,15 @@ PYEOF
         hdr_cube autohdr "effects=cas:autohdr" 5 7 450 1000
         hdr_cube autohdr-peak "effects=autohdr;autoHdrPeakBrightness=400" 5 7 200 400
         hdr_cube autohdr-paper-white "effects=autohdr;autoHdrPaperWhite=100" 2 4 300 1000
+        # 0.2 is 11 nits with a gamma of 1.8 (and 3 with 2.6), and 1000 / 200 = 5 times as bright when everything gets brighter
+        hdr_cube autohdr-gamma "effects=autohdr;autoHdrGamma=1.8" 10 13 450 1000
+        hdr_cube autohdr-gamma-high "effects=autohdr;autoHdrGamma=2.6" 2 4 400 1000
+        hdr_cube autohdr-highlights "effects=autohdr;autoHdrHighlights=1" 27 31 700 1000
         # upscaled after Auto HDR's pass, in the HDR10 format
         hdr_cube autohdr-upscale "effects=cas:autohdr;upscale=fsr;renderScale=0.5" 5 7 400 1000
         hdr_cube autohdr-supersampling "effects=cas:autohdr;supersampling=1.5" 5 7 400 1000
         hdr_cube autohdr-effects-off "effects=autohdr;enableOnLaunch=off" 5 7 100 200
-        hdr_cube autohdr-split "effects=taa:autohdr;splitView=on;screenshotAtFrame=20;screenshotOriginal=on;screenshotDir=$WORK/hdr-shots" 5 7 100 1000
+        hdr_cube autohdr-split "effects=taa:autohdr;splitViewOnLaunch=on;screenshotAtFrame=20;screenshotOriginal=on;screenshotDir=$WORK/hdr-shots" 5 7 100 1000
         ls "$WORK"/hdr-shots/*_original.png >/dev/null 2>&1 || { echo "FAIL  autohdr-screenshots: no screenshot"; FAILED=$((FAILED + 1)); FAILED_NAMES+=("autohdr-screenshots"); }
         # the HDR calibration's pattern, asked for while vkcube runs: black, a square at hdrScreenPeak with squares at the
         # brightest signal in it; then the paper white page

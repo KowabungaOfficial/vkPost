@@ -21,9 +21,13 @@ namespace vkPost
         {
             return !buttons.empty();
         }
+        // whether the other one has all of its buttons and more: RB of Back+RB
+        bool isPartOf(const GamepadBinding& other) const;
     };
 
     GamepadBinding parseGamepadBinding(const std::string& text);
+    // whether all of its buttons are ones that there are (parseGamepadBinding says so in the log if not)
+    bool isGamepadBinding(const std::string& text);
 
     // The controllers of the computer, read through their input devices (/dev/input/event*, which the logged in user
     // can read on most distributions). Devices are found again every two seconds, so controllers can be plugged in while

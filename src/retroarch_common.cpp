@@ -50,7 +50,9 @@ namespace vkPost
             return slash == std::string::npos ? "" : path.substr(0, slash);
         }
 
-        std::once_flag loadOnce;
+        std::mutex     loadMutex;
+        bool           tried = false;
+        std::string    triedLibrary; // the retroarchLibrary that was looked for
         Librashader    loaded;
         std::string    loadError;
 
@@ -178,7 +180,15 @@ namespace vkPost
 
     const Librashader& loadLibrashader(Config* config)
     {
-        std::call_once(loadOnce, [&] { load(config); });
+        // once, and again when it wasn't found and the config names another one; the library stays loaded while the game runs
+        std::lock_guard<std::mutex> lock(loadMutex);
+        const std::string           wanted = config->getOption<std::string>("retroarchLibrary", "");
+        if (!tried || (loaded.path.empty() && wanted != triedLibrary))
+        {
+            tried        = true;
+            triedLibrary = wanted;
+            load(config);
+        }
         if (loaded.path.empty())
             throw std::runtime_error(loadError);
         return loaded;

@@ -68,7 +68,8 @@ vkPost is a continuation of where vkBasalt left off.
 | Built-in effects in HDR games | Clip highlights to SDR white | **Every effect works in HDR10 and scRGB**, nothing clipped, checked in CI |
 | How expensive each effect is | | **GPU time of each effect on screen** (`showTimings`) |
 | When the game gets too slow | | **[The performance mode](#performance-mode)** leaves out the most expensive effects below a frame rate you choose, and brings them back |
-| Key bindings | One key, X11 only | Key combinations, e.g. `Control_L+F12`, and a reload key, on X11 **and native Wayland** |
+| Key bindings | One key, X11 only | Key combinations, e.g. `Ctrl+F12`, and a reload key, on X11 **and native Wayland** |
+| Mistakes in the config | Nothing happens | A message in the game: `casSharpnes isn't a setting, casSharpness is` |
 | Presets | One set of settings | `[sections]` in the config, **switched in game** with `presetKey` |
 | Per-game settings | A config in the game's folder | `~/.config/vkPost/apps/<game>.conf`, found by executable name, also for Proton/Wine games |
 | Comparing | Toggle on and off | **Before/after split view**, or hold the toggle key to see the original |
@@ -361,6 +362,8 @@ The config file is searched for in the following locations, the first one found 
 * `/usr/share/vkPost/vkPost.conf`
 * a system-wide vkBasalt config (`/etc/vkBasalt.conf`, ...)
 
+**Settings that do nothing are told**: a name that is none of vkPost's settings but nearly one (`casSharpnes`), or a value that a setting can't have (`casSharpness = 0,8`, `osdPosition = middle`), shows a message in the game when it starts and when the config is saved, with what was probably meant. `vkpost doctor "the game's name"` lists them afterwards, and `vkpost set` says it right away.
+
 Your own configs always come before the system-wide ones, so a `~/.config/vkPost/vkPost.conf` or a vkBasalt config of yours is used even when the AUR package's `/etc/vkPost.conf` is installed. To see which file is used, start the game with `VKPOST_LOG_LEVEL=info`, vkPost prints `config file: ...`.
 
 ### Per-Game Configs
@@ -511,7 +514,7 @@ vkPost reads the controllers' input devices (`/dev/input/event*`), which the use
 
 `upscale = fsr` makes Vulkan games render at a smaller size and upscales their picture to the window with AMD FidelityFX Super Resolution 1 (EASU, then the RCAS sharpening with `upscaleSharpness`, 0.0 to 1.0, default 0.8, 0 for none). The game is told that its window is `renderScale` times its size (0.25 to 1.0, default 0.75; FSR's "Quality" is 0.67, "Ultra Quality" 0.77), or `renderResolution = 1280x720`, so it renders fewer pixels and runs faster. `upscale = nis` uses the upscaler of NVIDIA Image Scaling instead (with its own sharpening, `upscaleSharpness` 0.5 is NIS's default). `upscale = temporal` is a temporal upscaler: each frame is upscaled and combined with the frames before it, moved along the motion vkPost estimates (the block matching of its [TAA](#anti-aliasing)), where they still fit what is in the frame now, then sharpened with `upscaleSharpness` (default 0.5). When the picture moves (the camera turns or pans) the earlier frames add detail between the pixels the game rendered, and the shimmer of edges calms down as it does with TAA. On a picture that doesn't move at all it is like a sharp spatial upscaler. It doesn't have the game's own motion vectors and depth like DLSS, FSR 2 and later or XeSS have, so fast motion and transparency can show some trails: for games that have one of those, theirs is better. The other upscalers are `sharp` (sharp bilinear: pixels stay sharp squares, only their edges are blended, for pixel art at any factor), `integer` (the largest whole factor that fits, centered with black borders, default `renderScale` 0.5) and `bilinear`. The effects run at the smaller size, before the upscaling; on-screen messages and screenshots are of the window's size. Turned on or off, or a new size: the game is asked to make its swapchain again.
 
-This works on X11 and XWayland, so in most games under Proton, and in **native Wayland windows**. There the game chooses the size of its window itself: vkPost learns it from the game's first picture and asks the game to go on at the smaller size, again whenever the window is resized. A game that keeps to its own size whatever it is told is left alone after three tries, and the log says so. In Proton's native Wayland mode (`PROTON_ENABLE_WAYLAND=1`), set the game to fullscreen at a lower resolution and `renderResolution` to the same: vkPost upscales it to the screen's size instead of the compositor (to the largest screen's; `outputResolution = 2560x1440` if it is another one).
+This works on X11 and XWayland, so in most games under Proton, and in **native Wayland windows**. There the game chooses the size of its window itself: vkPost learns it from the game's first picture and asks the game to go on at the smaller size, again whenever the window is resized. A game that keeps to its own size whatever it is told is left alone after three tries, and the log says so. In Proton's native Wayland mode (`PROTON_ENABLE_WAYLAND=1`), set the game to fullscreen at a lower resolution and `renderResolution` to the same: vkPost upscales it to the screen's size instead of Proton or the desktop (to the largest screen's; `outputResolution = 2560x1440` if it is another one). Start the game with [`vkpost %command%`](#-how-to-enable) for it: with `ENABLE_VKPOST=1` alone, new versions of GE-Proton upscale the picture themselves, before vkPost gets it.
 
 On X11 and XWayland, DXVK and VKD3D-Proton games render at the resolution set in the game and stretch it to their swapchain: set the game to fullscreen at a lower resolution and `renderResolution` to the same size, and vkPost upscales it with FSR instead of the plain stretch. The log says what it did: `upscale: the game renders at 1280x720, upscaled to 1920x1080`.
 
@@ -569,7 +572,16 @@ So that it can be turned on later, vkPost creates the game's depth buffers reada
 
 In OpenGL games vkPost takes the depth buffer of the framebuffer the game drew into last that has the window's aspect ratio (games draw the 3D scene into one and copy it into the window), or else the window's own depth buffer.
 
-Some games store depth reversed or upside down: `reshadeDefines = RESHADE_DEPTH_INPUT_IS_REVERSED=0` and the like, see [ReShade FX Shaders](#reshade-fx-shaders).
+Some games store depth reversed or upside down. For ReShade shaders: `reshadeDefines = RESHADE_DEPTH_INPUT_IS_REVERSED=0` and the like, see [ReShade FX Shaders](#reshade-fx-shaders). For SMAA's `smaaEdgeDetection = depth`:
+
+| Option | Does |
+|---|---|
+| `smaaDepthThreshold` | How far apart two pixels have to be for an edge, as a part of the distance to the far plane (default 0.01; lower finds more) |
+| `depthInputIsReverse` | `on`: near is 1 and far is 0, as in most newer games (default `off`) |
+| `depthInputIsUpsideDown` | `on`: the picture of the depth is upside down (default `off`) |
+| `depthInputIsLogarithmic` | `on`: the depth is stored on a logarithmic scale (default `off`) |
+| `depthMultiplier` | The depth is multiplied by this (default 1.0) |
+| `depthLinearizationFarPlane` | How much farther the far plane is than the near one (default 1000) |
 
 **Games that clear the depth buffer in the middle of a frame**: many draw the scene, clear its depth and then draw the weapon, the HUD or a 3D menu with new depth, so that at the end of the frame only that is left. vkPost notices it (it counts what is drawn between the clears) and copies the depth right before that clear, once per frame, so that ambient occlusion, depth of field and the like see the scene. This works with render passes, clears in the middle of a dynamic rendering (how DXVK does it) and `vkCmdClearDepthStencilImage` in Vulkan games, all Direct3D versions with DXVK and VKD3D-Proton, and in OpenGL games. The log says `the game clears its depth buffer before the end of the frame` then. It needs `depthCapture = on` when the game starts, since counting costs a few nanoseconds per draw call; `depthBeforeClear = off` turns it off.
 
@@ -791,7 +803,7 @@ reshadeIncludePath = /home/user/reshade-shaders/Shaders
 
 `reshadeIncludePath` and `reshadeTexturePath` are optional when the `Shaders` and `Textures` folders are next to each other, like in the reshade-shaders repo. Textures in subfolders of `Textures` are found too. With the AUR package and [reshade-shaders-git](https://aur.archlinux.org/packages/reshade-shaders-git), `/etc/vkPost.conf` already sets both to `/opt/reshade/shaders` and `/opt/reshade/textures`.
 
-A shader can also be given by its file name alone, e.g. `colorfulness = Colourfulness.fx`: vkPost looks for it in `reshadeIncludePath` and in the shaders downloaded with `vkpost shaders install`.
+A shader can also be given by its file name alone, e.g. `colorfulness = Colourfulness.fx`: vkPost looks for it in `reshadeIncludePath` and in the shaders downloaded with `vkpost shaders install`. Without a line for it, `effects = Colourfulness` is the `Colourfulness.fx` of those folders.
 
 A shader file can have several techniques. vkPost runs the first one (and says which others there are in its log), `Technique@File.fx` picks another one, like ReShade writes it:
 ```ini
@@ -839,15 +851,18 @@ librashader is looked for in the library path, next to vkPost's library, and in 
 
 #### In-Game Input
 
-The [HOME](https://en.wikipedia.org/wiki/Home_key) key toggles the effects on and off, change it with `toggleKey`. Combinations like `toggleKey = Control_L+F12` work too. The other keys are off until you set them:
+The [HOME](https://en.wikipedia.org/wiki/Home_key) key toggles the effects on and off, change it with `toggleKey`. Combinations like `toggleKey = Ctrl+F12` work too. The other keys are off until you set them:
 
 | Option | Does |
 |---|---|
-| `toggleKey` | Effects on/off (default `Home`), with `toggleMode = hold` only while held |
+| `toggleKey` | Effects on/off (default `Home`), with `toggleMode = hold` only while held. `enableOnLaunch = off` starts games with the effects off |
+| `menuKey` | The [settings menu](#settings-menu) (default `End`) |
 | `reloadKey` | Re-read the config |
 | `presetKey` | Next preset |
 | `splitKey` | Before/after view on/off |
 | `screenshotKey` | Save a screenshot |
+
+`none` is no key. A key that you set for something is that only: with `presetKey = End` the menu has no key until you set `menuKey` to another one. And with `splitKey = F9` and `screenshotKey = Ctrl+F9`, Ctrl+F9 takes a screenshot and nothing else.
 
 Each has a [controller button](#controller-buttons) setting too, e.g. `toggleButton = Back+RB`.
 
@@ -875,6 +890,8 @@ vkpost desktop on              # desktopEffects on the whole desktop (off, statu
 
 `vkpost set` takes any option of the config, also ones that aren't in `vkpost settings` (a changed `effects` or `lutFile` builds all effects again). A ReShade shader's uniform is `<effect>.<uniform>`, e.g. `vkpost set Vibrance.Vibrance=0.3`. Each game also writes its settings into `settings` in its control folder, a tab-separated line per setting (effect, key, type, components, value, min, max, step, label, choices), for tools.
 
+If something is wrong with a command (a setting that there isn't, a value it can't have, an unknown preset), `vkpost` prints it and ends with an error.
+
 A command goes to every game with vkPost, `--app NAME` sends it to one (the name `vkpost status` shows). Games take it with their next frame, Vulkan and OpenGL games, native and Proton games, also in Steam's container runtime and in Flatpak apps. Each game has a folder in `~/.cache/vkPost/control` for that, which it removes when it ends; `remoteControl = off` in the config turns it off.
 
 On the Steam Deck, the [Decky plugin](decky/README.md) does the same from the Quick Access menu, for the game that runs: sliders for sharpness, the frame rate limit, upscaling and the performance mode, adding and removing effects, presets, all settings, the before/after view, GPU times and screenshots. In Decky's developer settings, "Install Plugin From URL" with this address installs and updates it:
@@ -883,7 +900,7 @@ https://github.com/KowabungaOfficial/vkPost/releases/latest/download/vkPost-Deck
 ```
 
 ##### Key Names
-Keys use X11 names, for example `Home`, `End`, `Insert`, `Delete`, `Prior` (Page Up), `Next` (Page Down), `F1` to `F12`, `Scroll_Lock`, `Pause`, `Control_L`, `Shift_L`, `Alt_L`, letters (`a`) and digits (`1`). The full list is in `/usr/include/X11/keysymdef.h` (without the `XK_` prefix).
+`Home`, `End`, `Insert`, `Delete`, `PageUp`, `PageDown`, `F1` to `F12`, `Ctrl`, `Shift`, `Alt`, `Super`, `Esc`, `Enter`, `Space`, `Tab`, `Backspace`, `PrintScreen`, `Pause`, `ScrollLock`, `Numpad0` to `Numpad9`, letters (`a`) and digits (`1`), in any letter case. `Ctrl`, `Shift` and `Alt` are the left ones, the right ones are `RCtrl`, `RShift` and `RAlt`. All other keys have their X11 names, e.g. `KP_Add` or `minus`: the full list is in `/usr/include/X11/keysymdef.h` (without the `XK_` prefix).
 
 Keys work in X11 and XWayland games (all Proton/Wine games) and in native Wayland games. On Wayland, vkPost listens to the keyboard of the game's own window through the game's Wayland connection, so keys only work while the game has focus, like in the game itself.
 
@@ -973,6 +990,8 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bo
 
 `tests/picture_test.py builddir` puts every effect on a picture, in a Vulkan and in an OpenGL program: the built-in effects have to do what they are for, and they and every shader of the collections in `RESHADE_SHADERS` the same in both (needs numpy and Pillow, and an X display). `tests/settings_app_test.py builddir` tests the settings app.
 
+`tests/settings_test.py builddir` goes through every setting of every effect, in a Vulkan and in an OpenGL program: its lowest and highest value and each of its choices have to make a difference, its default written out must be the same as without it, a value that isn't one is the default, and changed while the program runs (`vkpost set`, a saved config) the picture has to be that of a fresh start. `tests/controls_test.py builddir` does the same for keys, controller buttons, messages, screenshots, reloading, the frame rate limit, the performance mode and the rest in games with a window, and `tests/check_settings.py builddir` compares the settings of the code with the config file and this README (all three need `-Dtests=true`).
+
 `tests/run-gl-tests.sh builddir` tests the OpenGL version (build with `-Dtests=true`; the test programs need the OpenGL, EGL and X11 development files, and SDL2 for the SDL tests): GLX and EGL contexts, core, compatibility and legacy profiles, OpenGL ES 3.2 (also as if the driver had none of the optional ES extensions, with `VKPOST_GL_HIDE_EXTENSIONS`), OpenGL loaded directly or with `dlopen` and `dlsym` like SDL does, multisampled windows, resizes and framebuffer objects left bound, with debug contexts that report every OpenGL error vkPost would cause and a check of the program's OpenGL state after every frame. It checks what the window shows for every built-in effect, ReShade shaders (also the image orientation and passes that write the back buffer), the keys, screenshots, the before/after view, messages, presets, the launcher with OpenGL and Vulkan programs, OpenGL on Zink with both the OpenGL library and the Vulkan layer (the effects must be applied once), `--zink`, another overlay like MangoHud before and after vkPost, and SDL programs on X11 and on native Wayland (with sway), also ones that are quit while they draw or that start their window system again with OpenGL at another place in memory. It also checks depth from the window and from framebuffer objects, multisampled ones too, the control from outside with the `vkpost` command and the Decky plugin's backend, and `vkpost shaders` (CI downloads the collections it tests with it). `RESHADE_SHADERS` works like for the runtime tests, and runs every shader in desktop OpenGL and in OpenGL ES (`tests/reshade-expected-skips-es.txt` lists the ones ES can't run).
 
 `tests/run-gl-supersampling-tests.sh builddir` tests supersampling for OpenGL games made for Linux: an SDL game says what it sees of its screen, its window and the mouse, and draws a pattern as fine as its pixels, which is an even grey on the screen if it was rendered larger and scaled down right. With GLX and EGL, core and old contexts, OpenGL ES, multisampled windows, several factors, clicks and mouse positions, windows that stay as large on the screen, that change their size, that the game saves and that it ignores, windows that the game resizes, moves, hides, opens again and puts into fullscreen by chance (`RANDOM_WINDOWS=50` for more of them), a program that asks the X server about everything in every way and has to see the same as on a screen that really is larger, threads with a window each, message boxes, crashes in vkPost, libraries that get between the game and vkPost, programs that use X11 in ways of their own (with xrandr installed), games that draw with Vulkan, Zink, and Wayland sessions with XWayland (with openbox, sway and Xwayland installed).
@@ -981,7 +1000,7 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/packages:/out" -w /src i386/debian:bo
 
 `tests/run-dx-tests.sh builddir` runs small Direct3D 9, 11 and 12 programs (`tests/windows/dxtest.c`, built with MinGW) under Wine with DXVK and VKD3D-Proton, the way Proton runs Windows games, and checks what their window shows without vkPost, with the layer, with the `vkpost` launcher, in a screenshot and with the toggle key, that the program doesn't get the settings menu's keys and clicks, and that it ends at once when it is quit while it draws (set `DXVK_DIR` and `VKD3D_DIR` to unpacked releases, `WINE` to the Wine binary).
 
-`tests/run-proton-wayland-tests.sh builddir [builddir32]` runs the same programs in GE-Proton's native Wayland mode (`PROTON_ENABLE_WAYLAND=1`) under a headless sway, 64 and 32-bit: what the screen shows without vkPost and with it, adaptive frame generation with the screen's refresh rate, a screenshot in the clipboard, upscaling of a game in fullscreen at a lower resolution, supersampling, which makes the program's desktop larger and has to turn lines as fine as its pixels into an even gray, in fullscreen, borderless and in windows, with Direct3D and OpenGL (also with Wine's X11 driver), what the game gets of the keys and the mouse while the settings menu is open (also one that has the mouse for itself), and crashes in vkPost while another thread of the program has Windows exceptions all the time (set `PROTON_DIR` to an unpacked GE-Proton release).
+`tests/run-proton-wayland-tests.sh builddir [builddir32]` runs the same programs in GE-Proton's native Wayland mode (`PROTON_ENABLE_WAYLAND=1`) under a headless sway, 64 and 32-bit: what the screen shows without vkPost and with it, adaptive frame generation with the screen's refresh rate, a screenshot in the clipboard, upscaling of a game in fullscreen at a lower resolution, supersampling, which makes the program's desktop larger and has to turn lines as fine as its pixels into an even gray, in fullscreen, borderless and in windows, with Direct3D and OpenGL (also with Wine's X11 driver), each picture scaled once, by vkPost or with its filter in Proton, what the game gets of the keys and the mouse while the settings menu is open (also one that has the mouse for itself), and crashes in vkPost while another thread of the program has Windows exceptions all the time (set `PROTON_DIR` to an unpacked GE-Proton release).
 
 `tests/run-wayland-menu-tests.sh builddir` checks which keys, clicks and movements of the mouse reach a program in a native Wayland window while the settings menu is open, under a headless sway with a keyboard and a mouse of its own (build with `-Dtests=true`, with wayland-protocols; needs sway, grim and ImageMagick): Vulkan programs that listen to their input in the two ways there are, with the mouse locked, reading their events late, drawing slowly or making new input objects while the menu is open, two vkPosts in one process, the pointer over the menu, screens with a scale, a crash in vkPost while the menu is open, and SDL with OpenGL. It also quits programs while they draw.
 

@@ -1,4 +1,5 @@
 #include "performance_mode.hpp"
+#include "number_text.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -93,7 +94,7 @@ namespace vkPost
 
     bool PerformanceMode::canLeaveOut(size_t i, double frameMs) const
     {
-        if (left[i] || essential(kinds[i]) || std::find(keep.begin(), keep.end(), names[i]) != keep.end())
+        if (left[i] || essential(kinds[i]) || std::any_of(keep.begin(), keep.end(), [&](const std::string& name) { return lowerCase(name) == lowerCase(names[i]); }))
             return false;
         // not known (the GPU can't measure it): it may be worth it
         return cost[i] <= 0.0 || cost[i] >= std::max(0.05, frameMs * 0.01);

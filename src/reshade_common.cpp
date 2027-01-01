@@ -36,10 +36,24 @@ namespace vkPost
     namespace
     {
         // true, 1, on and yes in any case, like Config::getOption<bool>
-        bool configBool(std::string value)
+        // a number for a shader: 0.5, also 0.5f, and switches as in the rest of the config (on, off, ...); nothing if it is
+        // something else
+        std::optional<double> uniformNumber(const std::string& text)
         {
-            value = lowerCase(value);
-            return value == "true" || value == "1" || value == "on" || value == "yes";
+            const std::string lower = lowerCase(text);
+            if (lower == "on" || lower == "true" || lower == "yes")
+                return 1.0;
+            if (lower == "off" || lower == "false" || lower == "no")
+                return 0.0;
+            std::istringstream stream(text);
+            stream.imbue(std::locale::classic());
+            double      value = 0.0;
+            std::string rest;
+            stream >> value;
+            if (stream.fail() || !std::isfinite(static_cast<float>(value)))
+                return std::nullopt;
+            stream >> rest;
+            return rest.empty() || rest == "f" ? std::optional(value) : std::nullopt;
         }
 
         // the index-th comma separated value of a setting, without surrounding spaces
@@ -331,6 +345,18 @@ namespace vkPost
         }
     } // namespace
 
+    namespace
+    {
+        // What the config says an effect is: Vibrance = /path/Vibrance.fx. Nothing if Vibrance is a number there: the shader's
+        // setting of that name, and effects = Vibrance is the Vibrance.fx of the shader folders
+        std::string effectDefinition(Config* config, const std::string& effectName)
+        {
+            std::string value = config->getOption<std::string>(effectName);
+            const auto  first = specConstantComponent(value, 0);
+            return first && uniformNumber(*first) ? std::string() : value;
+        }
+    } // namespace
+
     ReshadeEffectSource resolveReshadeEffect(Config* config, const std::string& effectName)
     {
         ReshadeEffectSource source;
@@ -388,9 +414,21 @@ namespace vkPost
             return source;
         }
 
-        const std::string value = config->getOption<std::string>(effectName);
+        const std::string value = effectDefinition(config, effectName);
         if (value.empty())
         {
+            // the name of a shader that is there
+            if (effectName.find('/') == std::string::npos)
+            {
+                const bool isFile = effectName.size() > 3 && lowerCase(effectName.substr(effectName.size() - 3)) == ".fx";
+                for (const auto& installed : installedReshadeShaders(config))
+                {
+                    if (lowerCase(installed) != lowerCase(effectName) + (isFile ? "" : ".fx"))
+                        continue;
+                    source.shaderFile = findShaderFile(config, installed, {}, effectName);
+                    return source;
+                }
+            }
             throw std::runtime_error("unknown effect \"" + effectName + "\": it is not a built-in effect and no shader file is set for it (add "
                                      + effectName + " = /path/to/Shader.fx to the config)");
         }
@@ -781,7 +819,8 @@ namespace vkPost
                     return "";
                 if (builtin.type == Setting::Type::Choice || builtin.type == Setting::Type::Bool)
                     return std::to_string(std::lround(builtin.values[0]));
-                return config->getOption<std::string>(uniform);
+                // within what the effect can do, and the default for what isn't a number
+                return numberText(std::clamp(builtin.values[0], builtin.min, builtin.max), 9);
             }
         }
         if (config->hasOption(effectName + "." + uniform))
@@ -790,7 +829,11 @@ namespace vkPost
             return *value;
         if (const std::string* value = source.preset ? source.preset->setting(source.presetFile, uniform) : nullptr)
             return *value;
-        return config->getOption<std::string>(uniform);
+        // (the name can also be an effect's: Vibrance = /path/Vibrance.fx, whose setting is called Vibrance, too)
+        const std::string value = config->getOption<std::string>(uniform);
+        const bool        file  = value.find('/') != std::string::npos || lowerCase(value).find(".fx") != std::string::npos
+                          || lowerCase(value).find(".ini") != std::string::npos || lowerCase(value).find(".slangp") != std::string::npos;
+        return file ? std::string() : value;
     }
 
     std::vector<Setting> reshadeSettings(const reshadefx::effect::effect_module& module, Config* config, const std::string& effectName)
@@ -932,6 +975,17 @@ namespace vkPost
             // the preset's value for this effect file, else the config's
             const std::string setting = opt.name.empty() ? std::string() : reshadeUniformSetting(config, source, effectName, opt.name);
             const uint32_t components = opt.type.components();
+            // a choice can be written by its name, as the menu shows it
+            std::optional<double> choice;
+            if (!setting.empty() && components == 1 && (opt.type.base == reshadefx::type::t_int || opt.type.base == reshadefx::type::t_uint) && !uniformNumber(setting))
+            {
+                for (const Setting& known : reshadeSettings(module, config, effectName))
+                {
+                    Setting parsed = known;
+                    if (known.key == effectName + "." + opt.name && parsed.type == Setting::Type::Choice && parsed.parse(setting))
+                        choice = parsed.values[0];
+                }
+            }
             for (uint32_t component = 0; component < components; component++, specId++)
             {
                 const std::optional<std::string> value = setting.empty() ? std::nullopt : specConstantComponent(setting, component);
@@ -939,24 +993,21 @@ namespace vkPost
                 {
                     continue;
                 }
-                std::istringstream stream(*value);
-                stream.imbue(std::locale::classic());
+                const std::optional<double> number = choice ? choice : uniformNumber(*value);
+                if (!number)
+                {
+                    Logger::warn(effectName + "." + opt.name + ": " + *value + " isn't a value for it, the shader's default is used");
+                    continue;
+                }
                 uint32_t bits = 0;
                 switch (opt.type.base)
                 {
-                    case reshadefx::type::t_bool: bits = configBool(*value) ? 1 : 0; break;
+                    case reshadefx::type::t_bool: bits = *number != 0.0 ? 1 : 0; break;
                     case reshadefx::type::t_int:
-                    case reshadefx::type::t_uint:
-                    {
-                        int64_t i = 0;
-                        stream >> i;
-                        bits = static_cast<uint32_t>(i);
-                        break;
-                    }
+                    case reshadefx::type::t_uint: bits = static_cast<uint32_t>(static_cast<int64_t>(std::clamp(*number, -2147483648.0, 4294967295.0))); break;
                     case reshadefx::type::t_float:
                     {
-                        float f = 0.0f;
-                        stream >> f;
+                        const float f = static_cast<float>(*number);
                         std::memcpy(&bits, &f, sizeof(bits));
                         break;
                     }

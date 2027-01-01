@@ -405,7 +405,7 @@ void main()
             std::vector<std::string> names;
             for (const auto& effect : state.effects)
                 names.push_back(effect.name);
-            record.setChain(config.get(), names, state.errors);
+            record.setChain(config.get(), names, state.errors, control.configProblems(config.get()));
         }
 
         void setPerformanceChain(ContextState& state)
@@ -707,7 +707,8 @@ void main()
                 std::vector<std::string> names;
                 for (const auto& effect : state.effects)
                     names.push_back(effect.name);
-                control.notify(chainSummary(prefix, names, state.errors), !state.errors.empty());
+                const std::vector<std::string> problems = control.configProblems(config.get());
+                control.notify(chainSummary(prefix, names, state.errors, problems), !state.errors.empty() || !problems.empty());
             }
             else if (action == RuntimeControl::Action::Apply)
             {

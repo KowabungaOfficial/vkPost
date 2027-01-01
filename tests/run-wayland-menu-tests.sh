@@ -226,6 +226,36 @@ round() {
 }
 
 compositor 640x480 1
+# keys by the names people use: a capital letter, one of the number pad (1 is there with Num Lock only, and the End of the
+# number pad isn't the menu's key), a combination, and F9 alone, which isn't pressed when Ctrl+F9 is
+echo "== names of keys"
+# says <text> <times> <when>: how often vkPost has said that
+says() {
+    for _ in $(seq 30); do
+        [ "$(grep -c "$1" "$WORK/$name.log")" -ge "$2" ] && break
+        sleep 0.1
+    done
+    [ "$(grep -c "$1" "$WORK/$name.log")" = "$2" ] || problems+="$3: \"$1\" $(grep -c "$1" "$WORK/$name.log") times, not $2; "
+}
+if start key-names "toggleKey=G;splitKey=KP_1;timingsKey=ctrl+f9;presetKey=F9;menuKey=PageUp" vulkan; then
+    send "key 34"
+    says "effects off" 1 "toggleKey = G"
+    send "down 42" "key 34" "up 42"
+    says "effects on" 1 "toggleKey = G, with Shift"
+    send "key 79"
+    says "before/after view on" 1 "splitKey = KP_1"
+    send "down 29" "key 67" "up 29"
+    says "GPU times on" 1 "timingsKey = ctrl+f9"
+    says "no presets" 0 "presetKey = F9 with Ctrl+F9"
+    send "key 67"
+    says "vkPost err:   no presets\|no presets: add" 1 "presetKey = F9"
+    send "key 104"
+    says "settings menu opened" 1 "menuKey = PageUp"
+fi
+# (that there are no presets is no error of vkPost's here)
+sed -i 's/vkPost err:   no presets/no presets/' "$WORK/$name.log"
+finish
+
 echo "== Vulkan programs in a native Wayland window: a table of functions for each object, or one function for all events"
 for dispatcher in 0 1; do
     kind="$([ "$dispatcher" = 1 ] && echo dispatcher || echo table)"

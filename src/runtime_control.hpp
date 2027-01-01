@@ -29,8 +29,9 @@ namespace vkPost
     // "cas, smaa" or "no effects"
     std::string effectList(const std::vector<std::string>& names);
 
-    // a short on-screen summary: the effects in use, and what failed
-    std::string chainSummary(const std::string& prefix, const std::vector<std::string>& names, const std::vector<std::string>& errors);
+    // a short on-screen summary: the effects in use, what failed, and what is wrong in the config (the first few)
+    std::string chainSummary(const std::string& prefix, const std::vector<std::string>& names, const std::vector<std::string>& errors,
+                             const std::vector<std::string>& problems = {});
 
     // bypass = on, or the application is in bypassApps
     bool isBypassed(Config* config);
@@ -60,6 +61,9 @@ namespace vkPost
     {
         KeyBinding     binding;
         GamepadBinding pad;
+        // combinations of other actions with these keys and more: F10 isn't pressed when Control_L+F10 is
+        std::vector<KeyBinding>     longer;
+        std::vector<GamepadBinding> longerPads;
         bool           held = false;
         uint64_t       downSinceNs = 0; // for repeated()
         uint64_t       lastRepeatNs = 0;
@@ -105,6 +109,8 @@ namespace vkPost
         uint64_t                       lastPublishNs = 0;
         bool                           publishNextFrame = false;
         uint64_t                       commandsDone     = 0; // in the state, so that the sender sees when it's current
+        bool                           inCommands       = false; // while commands are carried out
+        std::string                    commandErrors;            // what was wrong with the last ones, in the state for the sender
 
         // the GPU time of each effect, on screen below the messages (showTimings, timingsKey)
         bool        showTimings = false;
@@ -254,6 +260,10 @@ namespace vkPost
         uint64_t                 lastChangeNs    = 0;
 
         void setSettings(std::vector<Setting> newSettings);
+
+        // settings of the config that do nothing: names that are none, values they can't have (setting_check.hpp), but not the
+        // settings of the shaders in use
+        std::vector<std::string> configProblems(Config* config) const;
         // the effects of the changes to apply, cleared; all of them if the result is empty and all is true
         std::vector<std::string> takeRebuild(bool& all);
         // a setting's new value goes into the config's overrides, and its effect is rebuilt soon

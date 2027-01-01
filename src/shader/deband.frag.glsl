@@ -70,6 +70,13 @@ float hash(uvec3 v)
     return float(v.x) * (1.0 / 4294967296.0);
 }
 
+// 1 well below the limit, 0 from it on, smooth in between. Nothing is below a limit of 0 (smoothstep between two equal
+// edges is undefined: not a number on most drivers, a black or white screen)
+vec3 below(float limit, vec3 value)
+{
+    return limit > 0.0 ? 1.0 - smoothstep(vec3(0.5 * limit), vec3(limit), value) : vec3(0.0);
+}
+
 vec3 sampleAt(vec2 coord)
 {
     return toSignal(textureLod(img, coord, 0.0).rgb);
@@ -114,7 +121,7 @@ void main()
         sd = sqrt(sd * 0.25);
 
         // 1 well within the limits, 0 beyond them, smooth in between
-        vec3 flatness = (1.0 - smoothstep(vec3(0.5 * t1), vec3(t1), sd)) * (1.0 - smoothstep(vec3(0.5 * weberLimit), vec3(weberLimit), k));
+        vec3 flatness = below(t1, sd) * below(weberLimit, k);
         vec3 average  = (ref[0] + ref[1] + ref[2] + ref[3]) * 0.25;
         result  = mix(result, average, flatness);
         changed = max(changed, flatness);

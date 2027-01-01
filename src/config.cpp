@@ -11,7 +11,9 @@
 #include <iterator>
 #include <optional>
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fcntl.h>
 #include <sys/stat.h>
 
@@ -414,6 +416,17 @@ namespace vkPost
         return found == options.end() ? nullptr : &found->second;
     }
 
+    std::map<std::string, std::string> Config::activeOptions() const
+    {
+        std::map<std::string, std::string> active(options.begin(), options.end());
+        if (const auto preset = presetOptions.find(activePreset); !activePreset.empty() && preset != presetOptions.end())
+            for (const auto& [key, value] : preset->second)
+                active[key] = value;
+        for (const auto& [key, value] : overrides)
+            active[key] = value;
+        return active;
+    }
+
     void Config::reload()
     {
         Logger::info("reloading config");
@@ -589,20 +602,18 @@ namespace vkPost
         const std::string* found = findOption(option);
         if (found)
         {
-            try
-            {
-                size_t parsed = 0;
-                int32_t value  = std::stoi(*found, &parsed);
-                if (parsed != found->size())
-                {
-                    throw std::invalid_argument(*found);
-                }
-                result = value;
-            }
-            catch (...)
-            {
+            // also 32.0, and the nearest whole number of others, as the settings menu has them
+            std::istringstream stream(*found);
+            stream.imbue(std::locale::classic());
+            double      value = 0.0;
+            std::string rest;
+            stream >> value;
+            const bool failed = stream.fail() || !std::isfinite(value);
+            stream >> rest;
+            if (failed || !rest.empty())
                 Logger::warn("invalid integer value for " + option + ": " + *found);
-            }
+            else
+                result = static_cast<int32_t>(std::clamp(std::round(value), -2147483648.0, 2147483647.0));
         }
     }
 
@@ -654,12 +665,30 @@ namespace vkPost
         }
     }
 
+    // ~/ is the home folder, at the start, in a list of folders (a:~/b) and behind a technique (Name@~/Shader.fx)
+    static std::string withHome(std::string text)
+    {
+        if (text.find("~/") == std::string::npos)
+            return text;
+        const char* home = std::getenv("HOME");
+        if (!home || !*home)
+            return text;
+        for (size_t at = text.find("~/"); at != std::string::npos; at = text.find("~/", at + 1))
+        {
+            if (at > 0 && text[at - 1] != ':' && text[at - 1] != '@')
+                continue;
+            text.replace(at, 1, home);
+            at += std::strlen(home);
+        }
+        return text;
+    }
+
     void Config::parseOption(const std::string& option, std::string& result)
     {
         const std::string* found = findOption(option);
         if (found)
         {
-            result = *found;
+            result = withHome(*found);
         }
     }
 
@@ -815,7 +844,8 @@ namespace vkPost
         result.section = activePreset;
         for (const auto& [key, value] : values)
         {
-            if (std::find(envKeys.begin(), envKeys.end(), key) != envKeys.end())
+            // (the active preset wins over it)
+            if (activePreset.empty() && std::find(envKeys.begin(), envKeys.end(), key) != envKeys.end())
                 result.shadowed.push_back(key);
         }
 

@@ -45,6 +45,7 @@
 #define xkb_keymap_new_from_buffer (*vkpost_xkb_keymap_new_from_buffer)
 #define xkb_keymap_unref (*vkpost_xkb_keymap_unref)
 #define xkb_keymap_key_get_syms_by_level (*vkpost_xkb_keymap_key_get_syms_by_level)
+#define xkb_keymap_num_layouts (*vkpost_xkb_keymap_num_layouts)
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
@@ -191,6 +192,7 @@ namespace vkPost
             ok &= VKPOST_LOAD(xkb, xkb_keymap_new_from_buffer);
             ok &= VKPOST_LOAD(xkb, xkb_keymap_unref);
             ok &= VKPOST_LOAD(xkb, xkb_keymap_key_get_syms_by_level);
+            ok &= VKPOST_LOAD(xkb, xkb_keymap_num_layouts);
             if (!ok)
             {
                 Logger::warn("libwayland-client or libxkbcommon is too old, Wayland key bindings are not available");
@@ -232,6 +234,7 @@ namespace vkPost
             xkb_context*       context  = nullptr;
             xkb_keymap*        keymap   = nullptr;
             std::string        keymapText; // what keymap was made of
+            std::map<uint32_t, std::vector<uint32_t>> keyCodes; // of the symbols that were asked for (codesOfSymbol)
             std::set<uint32_t> pressedKeyCodes; // evdev key codes of the keys that are down
             // keys pressed between the last two polls, so that a tap shorter than a frame still counts as one press, and
             // since the last one
@@ -355,6 +358,7 @@ namespace vkPost
                 xkb_keymap_unref(wayland.keymap);
                 wayland.keymap = keymap;
                 wayland.keymaps++;
+                wayland.keyCodes.clear();
             }
         }
 
@@ -915,21 +919,40 @@ namespace vkPost
             return own;
         }
 
-        // the evdev codes of the keys that have one of the symbols (without Shift, as isKeySymPressedWayland())
+        // The evdev codes of the keys with a symbol: those that have it without Shift, so that F12 is F12 also while Shift is
+        // held; else (a digit of the number pad, a letter when the first of the layouts is a Russian one) those that have it in
+        // another layout, and then with Shift, as X11 finds them.
+        const std::vector<uint32_t>& codesOfSymbol(uint32_t keySym)
+        {
+            const auto known = wayland.keyCodes.find(keySym);
+            if (known != wayland.keyCodes.end())
+                return known->second;
+            std::vector<uint32_t> codes;
+            const uint32_t        layouts = wayland.keymap ? std::min(xkb_keymap_num_layouts(wayland.keymap), 8u) : 0;
+            for (uint32_t level = 0; level < 2 && codes.empty(); level++)
+            {
+                for (uint32_t layout = 0; layout < layouts && codes.empty(); layout++)
+                {
+                    for (uint32_t code = 0; code < 0x300; code++)
+                    {
+                        const xkb_keysym_t* syms  = nullptr;
+                        const int           count = xkb_keymap_key_get_syms_by_level(wayland.keymap, code + 8, layout, level, &syms);
+                        if (std::find(syms, syms + std::max(count, 0), keySym) != syms + std::max(count, 0))
+                            codes.push_back(code);
+                    }
+                }
+            }
+            return wayland.keyCodes[keySym] = std::move(codes);
+        }
+
+        // the codes of the keys that have one of the symbols
         std::vector<uint32_t> keyCodesOf(const std::vector<uint32_t>& keySyms)
         {
             std::vector<uint32_t> codes;
-            for (uint32_t code = 0; wayland.keymap && code < 0x300; code++)
-            {
-                const xkb_keysym_t* syms  = nullptr;
-                const int           count = xkb_keymap_key_get_syms_by_level(wayland.keymap, code + 8, 0, 0, &syms);
-                for (int i = 0; i < count; i++)
-                    if (std::find(keySyms.begin(), keySyms.end(), syms[i]) != keySyms.end())
-                    {
+            for (uint32_t keySym : keySyms)
+                for (uint32_t code : codesOfSymbol(keySym))
+                    if (std::find(codes.begin(), codes.end(), code) == codes.end())
                         codes.push_back(code);
-                        break;
-                    }
-            }
             return codes;
         }
 
@@ -1299,29 +1322,10 @@ namespace vkPost
         {
             return false;
         }
-        auto matches = [keySym](uint32_t keyCode) {
-            // compare with the symbol of the first shift level, so that e.g. F12 still matches while Shift is held
-            const xkb_keysym_t* syms  = nullptr;
-            int                 count = xkb_keymap_key_get_syms_by_level(wayland.keymap, keyCode + 8, 0, 0, &syms);
-            for (int i = 0; i < count; i++)
-            {
-                if (syms[i] == keySym)
-                {
-                    return true;
-                }
-            }
-            return false;
-        };
+        const std::vector<uint32_t>& codes = codesOfSymbol(keySym);
         for (const std::set<uint32_t>* keyCodes : {&wayland.pressedKeyCodes, &wayland.tappedKeyCodes})
-        {
-            for (uint32_t keyCode : *keyCodes)
-            {
-                if (matches(keyCode))
-                {
-                    return true;
-                }
-            }
-        }
+            if (std::any_of(codes.begin(), codes.end(), [&](uint32_t code) { return keyCodes->count(code) > 0; }))
+                return true;
         return false;
     }
 } // namespace vkPost

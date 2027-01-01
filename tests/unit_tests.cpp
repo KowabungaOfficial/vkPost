@@ -19,6 +19,7 @@
 #include "performance_mode.hpp"
 #include "run_record.hpp"
 #include "runtime_control.hpp"
+#include "setting_check.hpp"
 #include "settings.hpp"
 #include "larger_screen.hpp"
 #include "wine_window.hpp"
@@ -93,6 +94,18 @@ namespace
         { \
             failures++; \
             std::cerr << __FILE__ << ":" << __LINE__ << ": CHECK failed: " #cond << std::endl; \
+        } \
+    } while (false)
+
+// the same, and says what there was
+#define CHECK_MSG(cond, text) \
+    do \
+    { \
+        checks++; \
+        if (!(cond)) \
+        { \
+            failures++; \
+            std::cerr << __FILE__ << ":" << __LINE__ << ": CHECK failed: " #cond ": " << (text) << std::endl; \
         } \
     } while (false)
 
@@ -219,16 +232,22 @@ namespace
         CHECK(config.removeOverride("casSharpness") && !config.removeOverride("casSharpness"));
         CHECK(config.getOption<float>("casSharpness") == 1.0f);
 
-        // saved into the active preset's section of the file in use; VKPOST_CONFIG still wins for its options
+        // saved into the active preset's section of the file in use, which wins over VKPOST_CONFIG
         const Config::SaveResult saved = config.saveOptions({{"casSharpness", "1.2"}, {"grainSize", "2"}});
         CHECK(saved.saved && saved.section == "sharp" && saved.path == (sandbox.dir / "config/vkPost/vkPost.conf").string());
-        CHECK(saved.shadowed == std::vector<std::string>{"grainSize"});
+        CHECK(saved.shadowed.empty());
         const std::string written = readFile(sandbox.dir / "config/vkPost/vkPost.conf");
         CHECK(written.find("[sharp]\ncasSharpness = 1.2\ngrainSize = 2\n") != std::string::npos);
         CHECK(written.find("# vkPost config\neffects = cas\ncasSharpness = 0.4 # how sharp\n") == 0);
         CHECK(config.fileChanged());
         config.reload();
         CHECK(config.getOption<float>("casSharpness") == 1.2f);
+        config.removeOverride("grainSize");
+        CHECK(config.getOption<float>("grainSize") == 2.0f);
+        // outside of the presets VKPOST_CONFIG still wins for its options
+        CHECK(config.setActivePreset("") && config.getOption<float>("grainSize") == 3.0f);
+        const Config::SaveResult outside = config.saveOptions({{"grainSize", "2"}, {"grainIntensity", "0.5"}});
+        CHECK(outside.saved && outside.shadowed == std::vector<std::string>{"grainSize"});
         unsetenv("VKPOST_CONFIG");
 
         // a config that is a link (kept with other dotfiles): the file it points to gets the changes, the link stays
@@ -349,6 +368,42 @@ namespace
         vector.components = 3;
         vector.values     = {0, 0, 0};
         CHECK(vector.parse("0.5, 1,2") && vector.configValue() == "0.5,1,2");
+        {
+            auto setting = [&](const char* key) {
+                Setting found;
+                CHECK(findBuiltinSetting(&config, key, found));
+                return found;
+            };
+            // a value that the menu doesn't offer: one step further out stays there, a step back comes nearer
+            Setting soft = setting("casSharpness");
+            CHECK(soft.parse("-0.5"));
+            soft.nudge(0, -1, false);
+            CHECK(soft.configValue() == "-0.5");
+            soft.nudge(0, 1, false);
+            CHECK(soft.configValue() == "-0.45");
+            // between two steps
+            Setting fps = setting("fpsLimit"), edge = setting("fxaaQualityEdgeThresholdMin");
+            CHECK(fps.parse("59.94") && fps.configValue() == "59.94" && fps.shownValue(0) == "59.94" && fps.parse("60") && fps.shownValue(0) == "60");
+            CHECK(edge.shownValue(0) == "0.0312" && edge.parse("0.031") && edge.shownValue(0) == "0.031" && setting("casSharpness").parse("0.5f"));
+            // the words an effect takes, too
+            Setting upscale = setting("upscale"), frames = setting("frameGeneration"), type = setting("colorblindType");
+            CHECK(upscale.parse("TAAU") && upscale.configValue() == "temporal" && upscale.parse("on") && upscale.configValue() == "fsr" && !upscale.parse("dlss"));
+            CHECK(frames.parse("4x") && frames.configValue() == "4" && frames.parse("auto") && frames.configValue() == "adaptive");
+            CHECK(type.parse("protan") && type.configValue() == "protanopia");
+            // the sharpening of NIS and of temporal upscaling is less, and integer upscaling begins at half the size
+            CHECK(setting("upscaleSharpness").values[0] == 0.8 && setting("renderScale").values[0] == 0.75);
+            config.setOverride("upscale", "nis");
+            CHECK(setting("upscaleSharpness").values[0] == 0.5 && setting("upscaleSharpness").isDefault() && setting("renderScale").values[0] == 0.75);
+            config.setOverride("upscale", "nearest");
+            CHECK(setting("upscaleSharpness").values[0] == 0.8 && setting("renderScale").values[0] == 0.5);
+            config.removeOverride("upscale");
+            // whole numbers, also written as 32.0
+            config.setOverride("smaaMaxSearchSteps", "8.0");
+            config.setOverride("smaaCornerRounding", "x");
+            CHECK(config.getOption<int32_t>("smaaMaxSearchSteps", 32) == 8 && config.getOption<int32_t>("smaaCornerRounding", 25) == 25);
+            config.removeOverride("smaaMaxSearchSteps");
+            config.removeOverride("smaaCornerRounding");
+        }
         CHECK(!vector.parse("0.5,1") && !vector.parse("a,b,c"));
         Setting flag;
         flag.type   = Setting::Type::Bool;
@@ -746,6 +801,96 @@ namespace
         CHECK(!parseKeyBinding("none").valid());
         CHECK(!parseKeyBinding("NotAKey").valid());
         CHECK(!parseKeyBinding("Control_L+NotAKey").valid());
+        CHECK(!parseKeyBinding("NONE").valid() && !isKeyBinding("none") && !isKeyBinding("NotAKey") && !isKeyBinding("Control_L+NotAKey") && isKeyBinding("Home"));
+
+        // as people write them, in any letter case; a letter is its key with Shift and without
+        const std::pair<const char*, const char*> names[] = {
+            {"home", "Home"}, {"f12", "F12"}, {"ctrl+F12", "Control_L+F12"}, {"CTRL+shift+F1", "Control_L+Shift_L+F1"}, {"control_r", "Control_R"}, {"Right Ctrl", "Control_R"},
+            {"Alt", "Alt_L"}, {"PageUp", "Prior"}, {"Page_Down", "Next"}, {"pgdn", "Next"}, {"Del", "Delete"}, {"ins", "Insert"}, {"Esc", "Escape"}, {"enter", "Return"},
+            {"Space", "space"}, {"PrintScreen", "Print"}, {"scrolllock", "Scroll_Lock"}, {"Scroll_Lock", "Scroll_Lock"}, {"Numpad7", "KP_7"}, {"kp_0", "KP_0"}, {"G", "g"},
+            {"Backspace", "BackSpace"}, {"win", "Super_L"}, {"KP_Add", "KP_Add"}, {"5", "5"}, {"tab", "Tab"}, {"DOWN", "Down"}, {"minus", "minus"}};
+        for (const auto& [name, x11] : names)
+            CHECK_MSG(parseKeyBinding(name).valid() && parseKeyBinding(name).keySyms == parseKeyBinding(x11).keySyms, name);
+
+        CHECK(parseKeyBinding("F9").isPartOf(parseKeyBinding("Control_L+F9")) && !parseKeyBinding("Control_L+F9").isPartOf(parseKeyBinding("F9")));
+        CHECK(!parseKeyBinding("F9").isPartOf(parseKeyBinding("F9")) && !parseKeyBinding("F9").isPartOf(parseKeyBinding("Control_L+F8")));
+        CHECK(!parseKeyBinding("").isPartOf(parseKeyBinding("F9")));
+        CHECK(parseGamepadBinding("RB").isPartOf(parseGamepadBinding("Back+RB")) && !parseGamepadBinding("Back+RB").isPartOf(parseGamepadBinding("Back+LB")));
+        CHECK(isGamepadBinding("back + rb") && !isGamepadBinding("Back+Jump") && !isGamepadBinding(""));
+
+        // the key that somebody chose for something isn't the default one of something else
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf", "presetKey = End\n");
+        Config         config;
+        RuntimeControl control;
+        control.applyConfig(&config);
+        CHECK(!control.menuKey.binding.valid() && control.presetKey.binding.valid() && control.toggleKey.binding.valid());
+        config.setOverride("menuKey", "End");
+        control.applyConfig(&config);
+        CHECK(control.menuKey.binding.valid() && control.presetKey.binding.valid());
+        config.setOverride("menuKey", "Home");
+        control.applyConfig(&config);
+        CHECK(control.menuKey.binding.valid() && !control.toggleKey.binding.valid());
+        config.setOverride("splitKey", "Ctrl+F9");
+        config.setOverride("timingsKey", "F9");
+        control.applyConfig(&config);
+        CHECK(control.timingsKey.longer.size() == 1 && control.splitKey.longer.empty() && control.menuKey.longer.empty());
+    }
+
+    // names that are none and values that a setting can't have are found, and nothing else
+    void testSettingProblems()
+    {
+        Sandbox sandbox;
+        sandbox.write("vkPost.conf", "effects = cas:mine\nmine = Mine.fx\ncasSharpness = 0.5\n[warm]\ncolorTemprature = 0.5\n");
+        Config config;
+        auto   problem = [&](const char* key, const char* value) { return settingProblem(&config, key, value); };
+        // right ones
+        const std::pair<const char*, const char*> right[] = {
+            {"casSharpness", "0.5"}, {"casSharpness", "-2"}, {"casSharpness", "0.5f"}, {"casLumaOnly", "Yes"}, {"smaaEdgeDetection", "COLOUR"}, {"smaaEdgeDetection", "1"},
+            {"smaaMaxSearchSteps", "32.0"}, {"osd", "1"}, {"osdPosition", "Top-Right"}, {"osdPosition", "bottomleft"}, {"toggleKey", "ctrl+f1"}, {"menuKey", "none"},
+            {"toggleButton", "Back+RB"}, {"toggleButton", "off"}, {"toggleMode", "Hold"}, {"language", "de_AT"}, {"language", "pt-BR"}, {"language", "auto"},
+            {"renderResolution", "1280x720"}, {"supersampling", "2x"}, {"supersampling", "3840x2160"}, {"supersampling", "1.3"}, {"upscale", "taau"}, {"frameGeneration", "3x"},
+            {"frameGeneration", "true"}, {"colorblindType", "deuteranomaly"}, {"lutFile", "anything"}, {"effects", "cas"}, {"hdrCalibration", "peak"},
+            // not vkPost's: effects, shaders' settings, and names that only vkBasalt has
+            {"mine", "Mine.fx"}, {"Vibrance", "0.3"}, {"Vibrance.Vibrance", "0.3"}, {"crt", "crt/crt-royale.slangp"}, {"CRT_GAMMA", "2.4"}, {"debandAvgdiff", "3.4"},
+            {"Strength", "0.5"}, {"screenProfile.DP-1", "a.icc"}, {"desktop.colorSaturation", "1.1"}, {"preset", "warm"}, {"fx", "2"}};
+        for (const auto& [key, value] : right)
+            CHECK_MSG(problem(key, value).empty(), std::string(key) + " = " + value + ": " + problem(key, value));
+        // names that are nearly one
+        const std::pair<const char*, const char*> meant[] = {{"casSharpnes", "casSharpness"}, {"cassharpness", "casSharpness"}, {"cas_sharpness", "casSharpness"}, {"smaaTreshold", "smaaThreshold"},
+                                                             {"togglekey", "toggleKey"}, {"fpslimit", "fpsLimit"}, {"efects", "effects"}, {"osdPositoin", "osdPosition"},
+                                                             {"colorVibrence", "colorVibrance"}, {"frameGenaration", "frameGeneration"}, {"SuperSampling", "supersampling"}};
+        for (const auto& [key, other] : meant)
+            CHECK_MSG(problem(key, "1") == std::string(key) + " isn't a setting, " + other + " is", problem(key, "1"));
+        // values
+        CHECK(problem("casSharpness", "0,8") == "casSharpness = 0,8: not a number (0.8 is)");
+        const std::pair<const char*, const char*> wrong[] = {{"casSharpness", "strong"}, {"casSharpness", "1.2.3"}, {"casLumaOnly", "maybe"}, {"smaaEdgeDetection", "edges"}, {"osd", "2"},
+                                                             {"osdPosition", "middle"}, {"osdScale", "large"}, {"toggleKey", "Hom"}, {"toggleKey", "Ctrl+Nothing"}, {"menuButton", "Back+Jump"},
+                                                             {"toggleMode", "toggle"}, {"language", "klingon"}, {"renderResolution", "720p"}, {"supersampling", "a lot"},
+                                                             {"screenshotHdrFormat", "jpg"}, {"upscale", "dlss"}, {"fpsLimit", "sixty"}, {"crashGuard", "nope"}};
+        for (const auto& [key, value] : wrong)
+            CHECK_MSG(problem(key, value).rfind(std::string(key) + " = " + value + ": ", 0) == 0 || std::string(key) == "supersampling", std::string(key) + " = " + value + ": " + problem(key, value));
+
+        // what a game says: what is set now, without the settings of the shaders in use
+        RuntimeControl control;
+        CHECK(control.configProblems(&config).empty());
+        config.setActivePreset("warm");
+        CHECK(control.configProblems(&config) == std::vector<std::string>{"colorTemprature isn't a setting, colorTemperature is"});
+        Setting uniform;
+        uniform.key = "mine.colorTemprature";
+        control.settings.push_back(uniform);
+        CHECK(control.configProblems(&config).empty());
+        config.setOverride("casSharpness", "a lot");
+        CHECK(control.configProblems(&config) == std::vector<std::string>{"casSharpness = a lot: not a number"});
+        CHECK(config.activeOptions().at("casSharpness") == "a lot" && config.activeOptions().at("colorTemprature") == "0.5" && config.activeOptions().count("effects"));
+        // `vkpost set` doesn't take what does nothing
+        config.clearOverrides();
+        bool reload = false, preset = false;
+        control.runCommand("set casSharpnes=1 osdPosition=middle toggleKey=Hom fpsLimit=59.94 osdScale=2", reload, preset, &config);
+        CHECK(config.getOverrides().size() == 2 && *config.findOverride("fpsLimit") == "59.94" && *config.findOverride("osdScale") == "2");
+        // many of them: the first ones, and how many more
+        const std::string text = chainSummary("", {"cas"}, {}, {"one", "two", "three", "four", "five", "six"});
+        CHECK_MSG(text == "cas\none\ntwo\nthree\nfour\n... (2 more: vkpost doctor)", text);
     }
 
     void testAppNames()
@@ -937,15 +1082,16 @@ namespace
             CHECK(!fs::exists(folder + "/commands/100-1") && !fs::exists(folder + "/commands/200-1"));
             CHECK(fs::exists(folder + "/commands/.300-1"));
             CHECK(remote.poll(1400000000).empty());
-            // only files: a link isn't followed but removed, as is a pipe (reading it would block); a folder stays; lines
-            // longer than 512 characters aren't commands
+            // only files: a link isn't followed but removed, as is a pipe (reading it would block); a folder stays; files of
+            // more than 16 KiB aren't commands
             sandbox.write("secret.txt", "off\n");
             fs::create_symlink(sandbox.dir / "secret.txt", folder + "/commands/150-link");
             CHECK(mkfifo((folder + "/commands/160-fifo").c_str(), 0600) == 0);
             fs::create_directories(folder + "/commands/170-folder");
-            std::ofstream(folder + "/commands/180-long") << std::string(600, 'x') << "\ntoggle\n";
+            std::ofstream(folder + "/commands/180-long") << "set " << std::string(5000, 'x') << "=1\ntoggle\n";
+            std::ofstream(folder + "/commands/190-too-long") << std::string(20000, 'x') << "\noff\n";
             const auto odd = remote.poll(1600000000);
-            CHECK(odd.size() == 1 && odd[0] == "toggle");
+            CHECK(odd.size() == 2 && odd[0].size() == 5006 && odd[1] == "toggle" && !fs::exists(folder + "/commands/190-too-long"));
             CHECK(!fs::exists(fs::symlink_status(folder + "/commands/150-link")) && fs::exists(sandbox.dir / "secret.txt"));
             CHECK(!fs::exists(fs::symlink_status(folder + "/commands/160-fifo")));
             CHECK(fs::is_directory(folder + "/commands/170-folder"));
@@ -1620,6 +1766,87 @@ namespace
             found = found || std::fabs(f - 1.7f) < 1e-6f;
         }
         CHECK(found);
+
+        // what the shader gets for a value as it's written: numbers, switches, a choice by its name, and its own default for
+        // anything else (and nothing, not 0)
+        auto given = [&](const std::string& key, const std::string& text) {
+            config.setOverride(key, text);
+            std::map<uint32_t, uint32_t> constants;
+            for (const auto& [id, bits] : reshadeSpecConstants(module, &config, "Look"))
+                constants[id] = bits;
+            config.removeOverride(key);
+            return constants;
+        };
+        auto number = [](const std::map<uint32_t, uint32_t>& constants, uint32_t id) -> float {
+            float f = -999.0f;
+            if (const auto it = constants.find(id); it != constants.end())
+                std::memcpy(&f, &it->second, sizeof(f));
+            return f;
+        };
+        // (the constants in their order: Strength 0, Mode 1, Tint 2 to 4, Enabled 5, Hidden 6, Shared 7)
+        CHECK(number(given("Look.Strength", "0.5f"), 0) == 0.5f && number(given("Look.Strength", "on"), 0) == 1.0f);
+        for (const char* wrong : {"abc", "0.5x", "nan", "1e99", "/a/Strength.fx"})
+            CHECK_MSG(!given("Look.Strength", wrong).count(0), wrong);
+        CHECK(given("Look.Mode", "0").at(1) == 0 && given("Look.Mode", "1.0").at(1) == 1 && given("Look.Mode", "strong").at(1) == 2 && !given("Look.Mode", "strongest").count(1));
+        CHECK(given("Look.Enabled", "off").at(5) == 0 && given("Look.Enabled", "0").at(5) == 0 && given("Look.Enabled", "Yes").at(5) == 1 && !given("Look.Enabled", "perhaps").count(5));
+        const auto half = given("Look.Tint", "0.25,x,0.75");
+        CHECK(number(half, 2) == 0.25f && !half.count(3) && number(half, 4) == 0.75f);
+        CHECK(number(given("Look.Tint", "0.25"), 2) == 0.25f && !given("Look.Tint", "0.25").count(3));
+    }
+
+    // effects = Vibrance with Vibrance = /a/Vibrance.fx, whose strength is called Vibrance as well
+    void testReshadeNames()
+    {
+        Sandbox sandbox;
+        // ~/ is the home folder in every path of the config
+        {
+            const char*       was  = std::getenv("HOME");
+            const std::string home = was ? was : "";
+            setenv("HOME", "/home/u", 1);
+            sandbox.write("vkPost.conf", "lutFile = ~/a.cube\nreshadeIncludePath = ~/a:/b~/c:~/d/**\nmine = Name@~/My.fx\ntilde = a~/b\nother = ~u/x\n");
+            Config config;
+            CHECK(config.getOption<std::string>("lutFile") == "/home/u/a.cube" && config.getOption<std::string>("reshadeIncludePath") == "/home/u/a:/b~/c:/home/u/d/**");
+            CHECK(config.getOption<std::string>("mine") == "Name@/home/u/My.fx" && config.getOption<std::string>("tilde") == "a~/b" && config.getOption<std::string>("other") == "~u/x");
+            CHECK(*config.findConfiguredOption("lutFile") == "~/a.cube");
+            unsetenv("HOME");
+            CHECK(config.getOption<std::string>("lutFile") == "~/a.cube");
+            if (was)
+                setenv("HOME", home.c_str(), 1);
+        }
+        fs::create_directories(sandbox.dir / "Shaders");
+        sandbox.write("Shaders/Vibrance.fx", "// only looked for\n");
+        const auto module = compileReshade(R"(
+            uniform float Vibrance < ui_min = -1.0; ui_max = 1.0; > = 0.15;
+            void VS(uint id : SV_VertexID, out float4 p : SV_Position) { p = 0.0; }
+            float4 PS(float4 p : SV_Position) : SV_Target { return Vibrance; }
+            technique T { pass { VertexShader = VS; PixelShader = PS; } }
+        )");
+        const std::string file = (sandbox.dir / "Shaders/Vibrance.fx").string();
+        auto strength = [&](const std::string& text, const std::string& effect = "Vibrance") {
+            sandbox.write("vkPost.conf", "effects = " + effect + "\nreshadeIncludePath = " + (sandbox.dir / "Shaders").string() + "\n" + text);
+            Config config;
+            CHECK_MSG(reshadeShaderFile(&config, effect) == file, effect + ": " + reshadeShaderFile(&config, effect));
+            float f = 0.15f;
+            for (const auto& [id, bits] : reshadeSpecConstants(module, &config, effect))
+                std::memcpy(&f, &bits, sizeof(f));
+            return f;
+        };
+        CHECK(strength("Vibrance = " + file + "\n") == 0.15f); // the shader's own strength
+        CHECK(strength("Vibrance = Vibrance.fx\n") == 0.15f);
+        CHECK(strength("Vibrance = Vibrance.fx\nVibrance.Vibrance = 0.5\n") == 0.5f);
+        // the name of a shader in the folders is enough, in any letter case, and then it can have a strength of that name
+        CHECK(strength("") == 0.15f && strength("Vibrance = 0.75\n") == 0.75f && strength("", "vibrance") == 0.15f && strength("", "Vibrance.fx") == 0.15f);
+        sandbox.write("vkPost.conf", "effects = Nothing\nreshadeIncludePath = " + (sandbox.dir / "Shaders").string() + "\nOther = 0.5\n");
+        Config config;
+        CHECK(throws([&] { (void) reshadeShaderFile(&config, "Nothing"); }) && throws([&] { (void) reshadeShaderFile(&config, "Other"); }));
+
+        // the built-in effects that are ReShade shaders get numbers in their range, or their default
+        sandbox.write("vkPost.conf", "effects = taa\ntaaBlend = 7\ntaaSharpen = abc\ntaaMotionEstimation = no\n");
+        config.reload();
+        ReshadeEffectSource embedded;
+        embedded.embedded = "";
+        CHECK(reshadeUniformSetting(&config, embedded, "taa", "taaBlend") == "0.95" && reshadeUniformSetting(&config, embedded, "taa", "taaSharpen") == "0.25");
+        CHECK(reshadeUniformSetting(&config, embedded, "taa", "taaMotionEstimation") == "0" && reshadeUniformSetting(&config, embedded, "cmaa2", "cmaa2Quality").empty());
     }
 
     void testReshadeWindowsIncludes()
@@ -3412,6 +3639,42 @@ namespace
         CHECK(larger("2", settings(1920, 0, 1280, 720)) == settings(3840, 0, 2560, 1440)); // before the first one is known
         ScreenSettings nothing;
         CHECK(!nothing.read(settings(0, 0, 1920, 1080).data(), 147) && !nothing.read(settings(0, 0, 0, 1080).data(), 148) && !nothing.read(nullptr, 148));
+
+        // and what its monitor says about itself: 1920x1080 at 144 Hz, as GE-Proton makes it up (with a second block for HDR)
+        std::vector<unsigned char> edid = {
+            0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x1f, 0x01, 0x04, 0xf5, 0x00,
+            0x00, 0x78, 0x06, 0xee, 0x91, 0xa3, 0x54, 0x4c, 0x99, 0x26, 0x0f, 0x50, 0x54, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x93, 0x7f, 0x80, 0x50, 0x70, 0x38, 0x36, 0x40, 0x08, 0x20, 0x68, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x1e, 0x00, 0x00, 0x00, 0xfc, 0x00};
+        edid.resize(256);
+        auto monitor = [](const std::vector<unsigned char>& e) {
+            uint8_t sum = 0;
+            for (size_t i = 0; i < 128; i++)
+                sum = uint8_t(sum + e[i]);
+            const uint32_t w = e[56] | (e[58] & 0xF0) << 4, h = e[59] | (e[61] & 0xF0) << 4, blankW = e[57] | (e[58] & 15) << 8, blankH = e[60] | (e[61] & 15) << 8;
+            const long     rate = std::lround((e[54] | e[55] << 8) * 1e4 / (double(w + blankW) * (h + blankH)));
+            return std::to_string(w) + "x" + std::to_string(h) + "@" + std::to_string(rate) + (sum ? " wrong sum" : "");
+        };
+        auto       biggerMonitor = [&](const char* option, std::vector<unsigned char> e) {
+            const auto before = e;
+            if (!enlargeMonitor(parseSupersampling(option), e.data(), e.size()))
+                return std::string(e == before ? "no" : "changed");
+            // the rest is as it was
+            for (size_t i = 0; i < e.size(); i++)
+                if (e[i] != before[i] && (i < 54 || i > 61) && i != 127)
+                    return std::string("other bytes changed");
+            return monitor(e);
+        };
+        CHECK(monitor(edid).substr(0, 13) == "1920x1080@144");
+        CHECK(biggerMonitor("1.25", edid) == "2400x1350@144");
+        CHECK(biggerMonitor("2", edid).substr(0, 10) == "3840x2160@"); // (144 Hz don't fit into its 16 bits)
+        CHECK(biggerMonitor("3840x2160", edid).substr(0, 10) == "3840x2160@" && biggerMonitor("2", edid).find("wrong") == std::string::npos);
+        CHECK(biggerMonitor("4", edid) == "no" && biggerMonitor("off", edid) == "no" && biggerMonitor("1280x720", edid) == "no");
+        CHECK(!enlargeMonitor(parseSupersampling("2"), edid.data(), 127) && !enlargeMonitor(parseSupersampling("2"), nullptr, 128));
+        edid[1] = 0;
+        CHECK(biggerMonitor("2", edid) == "no");
+        edid[1] = 0xFF, edid[54] = edid[55] = 0; // no timing there
+        CHECK(biggerMonitor("2", edid) == "no");
     }
 
     void testHdrCalibration()
@@ -4109,6 +4372,22 @@ int main(int argc, char** argv)
         std::cout << settingsText(generalSettings(&config));
         return 0;
     }
+    // --setting-names: the names of all of vkPost's settings; --check FILE: what is wrong in a config (tests/check_settings.py)
+    if (argc > 1 && std::string(argv[1]) == "--setting-names")
+    {
+        for (const auto& name : settingNames())
+            std::cout << name << "\n";
+        return 0;
+    }
+    if (argc > 2 && std::string(argv[1]) == "--check")
+    {
+        setenv("VKPOST_CONFIG_FILE", argv[2], 1);
+        Config         config;
+        RuntimeControl control;
+        for (const auto& problem : control.configProblems(&config))
+            std::cout << problem << "\n";
+        return 0;
+    }
     testConfigParsing();
     testSupersampling();
     testCrashGuard();
@@ -4124,6 +4403,7 @@ int main(int argc, char** argv)
     testReload();
     testLutCube();
     testKeyBindings();
+    testSettingProblems();
     testAppNames();
     testPresets();
     testPresetSwitching();
@@ -4140,6 +4420,7 @@ int main(int argc, char** argv)
     testReshadeTechniques();
     testReshadeConstantCasts();
     testReshadeSettings();
+    testReshadeNames();
     testEarlyClear();
     testPerformanceMode();
     testRunRecord();

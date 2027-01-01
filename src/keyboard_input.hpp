@@ -7,7 +7,8 @@
 namespace vkPost
 {
     // A key or a key combination such as "Home" or "Control_L+F10".
-    // Key names are X11 keysym names (see /usr/include/X11/keysymdef.h without the XK_ prefix).
+    // Key names are X11 keysym names (see /usr/include/X11/keysymdef.h without the XK_ prefix), in any letter case, and the
+    // usual other ones: Ctrl, Shift, Alt, PageUp, PageDown, Del, Ins, Esc, Enter, PrintScreen, Numpad1, ...
     struct KeyBinding
     {
         std::string           name;
@@ -17,9 +18,13 @@ namespace vkPost
         {
             return !keySyms.empty();
         }
+        // whether the other one has all of its keys and more: F10 of Control_L+F10
+        bool isPartOf(const KeyBinding& other) const;
     };
 
     KeyBinding parseKeyBinding(const std::string& keys);
+    // whether all of its keys have names that there are (parseKeyBinding says so in the log if not)
+    bool isKeyBinding(const std::string& keys);
 
     // The mouse over the game's window, for the settings menu: where it is and what was clicked since the last poll
     struct PointerState

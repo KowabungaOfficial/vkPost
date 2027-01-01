@@ -32,6 +32,7 @@ namespace vkPost
         float    crtGamma    = 2.2f;
         bool     adaptive    = false; // frameGeneration = adaptive
 
+        // whether a swapchain made for one of them fits the other (crtGamma is only the shader's)
         bool operator==(const PresentationMode& other) const
         {
             return kind == other.kind && extraFrames == other.extraFrames && adaptive == other.adaptive;

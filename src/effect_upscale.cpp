@@ -53,7 +53,7 @@ namespace vkPost
             parseSupersampling(config->getOption<std::string>("supersampling", "off")).scale(size.width, size.height);
             return size;
         }
-        const std::string resolution = config->getOption<std::string>("renderResolution", "");
+        const std::string resolution = lowerCase(config->getOption<std::string>("renderResolution", ""));
         unsigned          width = 0, height = 0;
         char              rest = 0;
         if (!resolution.empty() && std::sscanf(resolution.c_str(), "%ux%u%c", &width, &height, &rest) == 2 && width > 0 && height > 0)

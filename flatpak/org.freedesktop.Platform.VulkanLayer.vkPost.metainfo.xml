@@ -20,6 +20,7 @@
   <project_license>Zlib</project_license>
   <metadata_license>CC0-1.0</metadata_license>
   <releases>
+    <release version="1.6.2" date="2027-01-01"/>
     <release version="1.6.1" date="2027-01-01"/>
     <release version="1.6.0" date="2026-12-31"/>
     <release version="1.5.3" date="2026-12-31"/>

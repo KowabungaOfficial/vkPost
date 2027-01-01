@@ -252,4 +252,42 @@ namespace vkPost
         std::memcpy(settings + settingsWidthAt, &width, sizeof(width));
         std::memcpy(settings + settingsHeightAt, &height, sizeof(height));
     }
+
+    bool enlargeMonitor(const Supersampling& supersampling, void* edid, size_t bytes)
+    {
+        // the first block, and in it the first of four descriptions of 18 bytes: the resolution that the monitor likes best
+        constexpr size_t        block = 128, timingAt = 54;
+        constexpr unsigned char start[8] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
+        unsigned char* const    all    = static_cast<unsigned char*>(edid);
+        if (!edid || bytes < block || bytes % block != 0 || std::memcmp(all, start, sizeof(start)) != 0)
+            return false;
+        // the pixel clock (10 kHz), then pixels and blank ones for both directions: the low 8 bits of each, then the high 4 of both
+        unsigned char* const timing = all + timingAt;
+        const uint32_t       clock  = timing[0] | timing[1] << 8;
+        const uint32_t       width = timing[2] | (timing[4] & 0xF0) << 4, blankWidth = timing[3] | (timing[4] & 0x0F) << 8;
+        const uint32_t       height = timing[5] | (timing[7] & 0xF0) << 4, blankHeight = timing[6] | (timing[7] & 0x0F) << 8;
+        uint32_t             newWidth = width, newHeight = height;
+        if (!clock || !width || !height)
+            return false;
+        supersampling.scale(newWidth, newHeight);
+        newWidth += newWidth & 1;
+        newHeight += newHeight & 1;
+        if ((newWidth <= width && newHeight <= height) || newWidth > 4095 || newHeight > 4095)
+            return false;
+        // the same number of pictures a second, if that fits
+        const double   more     = double(newWidth + blankWidth) * (newHeight + blankHeight) / (double(width + blankWidth) * (height + blankHeight));
+        const uint32_t newClock = uint32_t(std::min(65535.0, std::round(clock * more)));
+        timing[0]               = uint8_t(newClock);
+        timing[1]               = uint8_t(newClock >> 8);
+        timing[2]               = uint8_t(newWidth);
+        timing[4]               = uint8_t((newWidth >> 8) << 4 | (timing[4] & 0x0F));
+        timing[5]               = uint8_t(newHeight);
+        timing[7]               = uint8_t((newHeight >> 8) << 4 | (timing[7] & 0x0F));
+        // all bytes of a block add up to 0
+        uint8_t sum = 0;
+        for (size_t i = 0; i < block - 1; i++)
+            sum = uint8_t(sum + all[i]);
+        all[block - 1] = uint8_t(0x100 - sum);
+        return true;
+    }
 } // namespace vkPost
