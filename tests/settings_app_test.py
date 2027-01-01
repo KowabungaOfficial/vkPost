@@ -297,6 +297,8 @@ def window_test():
         entry.set_text("59.94")
         entry.emit("activate")
         check(window.page.config.get("fpsLimit") == "59.94" and entry.get_text() == "59.94 fps", "a number between two steps: %r %r" % (window.page.config.changes, entry.get_text()))
+        entry.set_text("144")
+        entry.emit("activate")
         next(widgets(row("Brightness only"), Gtk.Switch)).set_active(True)
         row("Method").set_selected(1)
         check(window.page.config.get("casLumaOnly") == "on" and window.page.config.get("upscale") == "fsr", "a switch and a list")

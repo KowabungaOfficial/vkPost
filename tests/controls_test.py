@@ -131,7 +131,8 @@ class Game:
         return subprocess.run(["sh", os.path.join(self.runner.build, "src/vkpost"), *arguments], env=self.environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, check=False, timeout=60).stdout
 
-    def press(self, *keys, held=0.06):
+    # (held longer than a frame takes on a busy machine: vkPost looks at the keys once a frame)
+    def press(self, *keys, held=0.2):
         for key in keys:
             xdo("keydown", key)
         time.sleep(held)
@@ -139,7 +140,7 @@ class Game:
             xdo("keyup", key)
         time.sleep(0.05)
 
-    def buttons(self, *codes, held=0.06):
+    def buttons(self, *codes, held=0.2):
         for value in (1, 0):
             for code in codes:
                 os.write(self.pipe, struct.pack("llHHi", 0, 0, 1, code, value) + struct.pack("llHHi", 0, 0, 0, 0, 0))
@@ -232,8 +233,9 @@ def combinations(runner, api, check):
         game.press("End")
         time.sleep(0.3)
         check("menuKey = none", game.state("menu") == "off", "the menu is open")
+    # (not Esc and the space bar, which vkcube has itself)
     for name, key in (("home", "Home"), ("PageUp", "Prior"), ("page_down", "Next"), ("Ctrl+F12", "Control_L+F12"), ("Shift+Alt+f3", "Shift_L+Alt_L+F3"),
-                      ("Del", "Delete"), ("Esc", "Escape"), ("Space", "space"), ("Enter", "Return"), ("A", "a"), ("PrintScreen", "Print")):
+                      ("Del", "Delete"), ("Backspace", "BackSpace"), ("Enter", "Return"), ("A", "a"), ("PrintScreen", "Print")):
         with Game(runner, api, GRAY + ";menuKey=none;toggleKey=" + name) as game:
             game.press(*key.split("+"))
             check("toggleKey = " + name, game.becomes("effects", "off", 1.5), "effects are on")
