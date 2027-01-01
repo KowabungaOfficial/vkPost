@@ -12,6 +12,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -111,6 +112,30 @@ namespace
         int  realWidth = 0, realHeight = 0;   // as far as it was seen
         bool real = false;                    // no OpenGL window: it is what it is
         bool drawn = false;                   // OpenGL draws into it
+        // A window that fits on the screen is as large there as the game made it, and the game sees that it has become that much
+        // larger, as if the window manager had done it
+        bool kept = false;
+        bool child = false; // in another window
+        bool fixed = false; // the game draws at the size it asked for, whatever it's told: this is its size, while it has it
+        int  again = 0;     // how often the game wanted its own size back
+        int  steadyWidth = 0, steadyHeight = 0, steady = 0; // what it was told, and for how many frames
+        int  frames = 0;                                    // it has drawn
+        int  lastWidth = 0, lastHeight = 0, lastRealWidth = 0, lastRealHeight = 0; // that it was told as a window, and didn't choose
+
+        bool ownSize() const
+        {
+            return realWidth == askedWidth && realHeight == askedHeight;
+        }
+        // the game sees what it is, and will
+        bool staysItself() const
+        {
+            return real || (fixed && ownSize());
+        }
+        // the same, or the game wasn't told yet that it's larger
+        bool itself() const
+        {
+            return staysItself() || (kept && ownSize() && toldWidth == askedWidth && toldHeight == askedHeight);
+        }
     };
 
     // A connection to the X server with a larger screen. Never freed: other threads may still be about to use it.
@@ -131,6 +156,8 @@ namespace
         LargerPointer                                               pointer;
         std::unordered_map<XID, std::pair<unsigned, unsigned>>      modes; // real sizes
         std::map<void*, std::vector<ScreenSize>>                    sizes; // of RandR 1.0's lists
+        WindowSizes                                                 windowSizes; // that only vkPost gave to windows
+        bool                                                        windowSizesChanged = false;
     };
     constexpr int            maxConnections = 32;
     std::atomic<Connection*> connections[maxConnections];
@@ -345,7 +372,7 @@ namespace
     bool isLarger(Connection& c, Window window)
     {
         const WindowInfo* info = infoOf(c, window);
-        return !info || !info->real;
+        return !info || !info->itself();
     }
 
     void sizeToLarger(Connection& c, Window window, int& width, int& height)
@@ -364,8 +391,12 @@ namespace
         }
         if (info && info->real)
             return;
-        width  = c.screen.largerWidth(width, info ? info->askedWidth : 0);
-        height = c.screen.largerHeight(height, info ? info->askedHeight : 0);
+        if (!info || !info->staysItself())
+        {
+            const bool kept = info && info->kept;
+            width           = c.screen.largerWidth(width, info && !kept ? info->askedWidth : 0);
+            height          = c.screen.largerHeight(height, info && !kept ? info->askedHeight : 0);
+        }
         if (info)
         {
             info->toldWidth  = width;
@@ -382,7 +413,7 @@ namespace
     void mouseToLarger(Connection& c, Window window, double& x, double& y)
     {
         const WindowInfo* info = infoOf(c, window);
-        if (info && info->real)
+        if (info && info->itself())
             return;
         const bool root = c.roots.count(window);
         c.pointer.position(c.screen, root ? 0 : window, x, y, root ? c.rootWidth : info ? info->realWidth : 0, root ? c.rootHeight : info ? info->realHeight : 0,
@@ -489,6 +520,28 @@ namespace
         }
     }
 
+    // How large a window of this size really is, with the lock. kept: it stays as large as the game made it, if there's room for
+    // it. (tiny ones are for trying out things, and a window in another one is a part of that one)
+    x11screen::Size realSize(Connection& c, const WindowInfo* info, int width, int height, bool child, bool parentKept, bool& kept)
+    {
+        const LargerScreen& s    = c.screen;
+        x11screen::Size     real = {s.realWidth(width), s.realHeight(height)};
+        kept                     = false;
+        // back from fullscreen
+        if (info && width == info->lastWidth && height == info->lastHeight)
+            return {info->lastRealWidth, info->lastRealHeight};
+        // what a game asks for while it starts may be what it was told the last time. Later the player has chosen it
+        const bool chosen = info && info->frames > 300;
+        if (!chosen && c.windowSizes.find(width, height, real.width, real.height))
+            return real;
+        kept = child ? parentKept : s.fits(width, height) && (width > 256 || height > 256);
+        if (!kept)
+            return real;
+        if (chosen && c.windowSizes.remove(width, height))
+            c.windowSizesChanged = true;
+        return {width, height};
+    }
+
     // events that the game sends or puts back
     void eventToReal(Connection& c, XEvent& e)
     {
@@ -551,8 +604,18 @@ namespace
                 {
                     e.xclient.data.l[1] = s.realX(int(e.xclient.data.l[1]));
                     e.xclient.data.l[2] = s.realY(int(e.xclient.data.l[2]));
-                    e.xclient.data.l[3] = s.realWidth(int(e.xclient.data.l[3]));
-                    e.xclient.data.l[4] = s.realHeight(int(e.xclient.data.l[4]));
+                    // (the flags of the two sizes: 1 << 10 and 1 << 11)
+                    WindowInfo* info = (e.xclient.data.l[0] & 0xC00) == 0xC00 ? infoOf(c, e.xclient.window) : nullptr;
+                    const int   width = int(e.xclient.data.l[3]), height = int(e.xclient.data.l[4]);
+                    auto        size = x11screen::Size{s.realWidth(width), s.realHeight(height)};
+                    if (info && !info->real)
+                    {
+                        size              = realSize(c, info, width, height, info->child, info->kept, info->kept);
+                        info->askedWidth  = width;
+                        info->askedHeight = height;
+                    }
+                    e.xclient.data.l[3] = size.width;
+                    e.xclient.data.l[4] = size.height;
                 }
                 else if (e.xclient.message_type == c.dndPosition)
                 {
@@ -565,9 +628,10 @@ namespace
     }
 
     // the sizes a window manager keeps a window to
-    XSizeHints hintsToReal(const LargerScreen& s, const XSizeHints& from)
+    XSizeHints hintsToReal(Connection& c, Window window, const XSizeHints& from)
     {
-        XSizeHints hints  = from;
+        const LargerScreen& s     = c.screen;
+        XSizeHints          hints = from;
         hints.x           = s.realX(from.x);
         hints.y           = s.realY(from.y);
         hints.width       = s.realWidth(from.width);
@@ -580,6 +644,23 @@ namespace
         hints.height_inc  = s.realHeight(from.height_inc);
         hints.base_width  = s.realWidth(from.base_width);
         hints.base_height = s.realHeight(from.base_height);
+        std::lock_guard<std::mutex> lock(c.mutex);
+        const WindowInfo*           info = infoOf(c, window);
+        if ((from.flags & PMinSize) && (from.flags & PMaxSize) && from.min_width == from.max_width && from.min_height == from.max_height)
+        {
+            // a window that can't be resized: this is its size (the game resizes it after it said so)
+            bool       kept = false;
+            const auto real = realSize(c, info, from.max_width, from.max_height, info && info->child, info && info->kept, kept);
+            hints.min_width = hints.max_width = real.width;
+            hints.min_height = hints.max_height = real.height;
+            if (kept)
+                hints.width_inc = hints.height_inc = 1;
+        }
+        else if (info && info->kept)
+        {
+            hints.max_width  = std::max(hints.max_width, std::min(from.max_width, info->askedWidth));
+            hints.max_height = std::max(hints.max_height, std::min(from.max_height, info->askedHeight));
+        }
         return hints;
     }
     void hintsToLarger(const LargerScreen& s, XSizeHints& hints)
@@ -596,6 +677,30 @@ namespace
         hints.height_inc  = s.largerHeight(hints.height_inc);
         hints.base_width  = s.largerWidth(hints.base_width);
         hints.base_height = s.largerHeight(hints.base_height);
+    }
+
+    // The game sees that its window was resized, although the X server has nothing to say about it
+    void tellGame(Display* display, Window window, const XWindowAttributes& now)
+    {
+        XEvent told                       = {};
+        told.xconfigure.type              = ConfigureNotify;
+        told.xconfigure.display           = display;
+        told.xconfigure.event             = window;
+        told.xconfigure.window            = window;
+        told.xconfigure.x                 = now.x;
+        told.xconfigure.y                 = now.y;
+        told.xconfigure.width             = now.width;
+        told.xconfigure.height            = now.height;
+        told.xconfigure.border_width      = now.border_width;
+        told.xconfigure.override_redirect = now.override_redirect;
+        VKPOST_CALL(XSendEvent)(display, window, False, StructureNotifyMask, &told);
+    }
+    void tellGame(Display* display, Window window)
+    {
+        Inside            in;
+        XWindowAttributes now = {};
+        if (VKPOST_CALL(XGetWindowAttributes)(display, window, &now))
+            tellGame(display, window, now);
     }
 
     // This window (0: all of them, and the screen) is what it is from now on: as large as the game made it, unless the window
@@ -626,7 +731,15 @@ namespace
             long       supplied = 0;
             if (change.width > 0 && VKPOST_CALL(XGetWMNormalHints)(display, change.window, &hints, &supplied))
             {
-                hintsToLarger(c.screen, hints);
+                if (hints.min_width == hints.max_width && hints.min_height == hints.max_height)
+                {
+                    hints.min_width = hints.max_width = change.width;
+                    hints.min_height = hints.max_height = change.height;
+                }
+                else
+                {
+                    hintsToLarger(c.screen, hints);
+                }
                 VKPOST_CALL(XSetWMNormalHints)(display, change.window, &hints);
             }
             XWindowAttributes now = {};
@@ -638,18 +751,7 @@ namespace
             // in fullscreen it stays as large as it was, and nobody would tell the game
             if (resized && (now.width < c.screen.realWidth(c.screen.width()) || now.height < c.screen.realHeight(c.screen.height())))
                 continue;
-            XEvent told                   = {};
-            told.xconfigure.type          = ConfigureNotify;
-            told.xconfigure.display       = display;
-            told.xconfigure.event         = change.window;
-            told.xconfigure.window        = change.window;
-            told.xconfigure.x             = now.x;
-            told.xconfigure.y             = now.y;
-            told.xconfigure.width         = now.width;
-            told.xconfigure.height        = now.height;
-            told.xconfigure.border_width  = now.border_width;
-            told.xconfigure.override_redirect = now.override_redirect;
-            VKPOST_CALL(XSendEvent)(display, change.window, False, StructureNotifyMask, &told);
+            tellGame(display, change.window, now);
         }
         if (!window)
         {
@@ -722,6 +824,13 @@ namespace
         return folder.empty() ? "" : folder.substr(0, folder.rfind('/')) + "/no-x11-" + RunRecord::fileName(currentAppName());
     }
 
+    // the sizes of a game's windows that it got to see and didn't choose, see WindowSizes
+    std::string windowSizesFile()
+    {
+        const std::string folder = RunRecord::folder();
+        return folder.empty() ? "" : folder.substr(0, folder.rfind('/')) + "/windows-" + RunRecord::fileName(currentAppName());
+    }
+
     // a program connects to the X server: with a larger screen?
     void connected(Display* display, const std::string& caller)
     {
@@ -762,6 +871,12 @@ namespace
         added->screen     = numbers;
         added->rootWidth  = screen->width;
         added->rootHeight = screen->height;
+        if (std::ifstream sizes(windowSizesFile()); sizes && !games.on())
+        {
+            std::stringstream text;
+            text << sizes.rdbuf();
+            added->windowSizes.parse(text.str());
+        }
         for (int i = 0; i < ScreenCount(display); i++)
             added->roots.insert(ScreenOfDisplay(display, i)->root);
         int opcode = 0, events = 0, errors = 0;
@@ -808,7 +923,36 @@ namespace
         });
     }
 
-    void created(Connection& c, Window window, unsigned width, unsigned height)
+    // where and how large a new window really is
+    struct Place
+    {
+        int  x = 0, y = 0, width = 0, height = 0;
+        bool kept = false, child = false;
+    };
+    // The game thinks of a window with this place and size on its larger screen. One that keeps its size is around the same point
+    // of the real screen, as far as there's room
+    void aroundTheSamePoint(const Connection& c, int x, int y, Place& place)
+    {
+        if (place.child)
+            return;
+        place.x = std::clamp(c.screen.realX(x + place.width / 2) - place.width / 2, 0, std::max(0, c.rootWidth - place.width));
+        place.y = std::clamp(c.screen.realY(y + place.height / 2) - place.height / 2, 0, std::max(0, c.rootHeight - place.height));
+    }
+    Place placeOf(Connection& c, Window parent, int x, int y, int width, int height)
+    {
+        std::lock_guard<std::mutex> lock(c.mutex);
+        const WindowInfo*           in    = infoOf(c, parent);
+        Place                       place = {c.screen.realX(x), c.screen.realY(y), 0, 0};
+        place.child                       = !c.roots.count(parent);
+        const auto size                   = realSize(c, nullptr, width, height, place.child, in && in->kept, place.kept);
+        place.width                       = size.width;
+        place.height                      = size.height;
+        if (place.kept)
+            aroundTheSamePoint(c, x, y, place);
+        return place;
+    }
+
+    void created(Connection& c, Window window, unsigned width, unsigned height, const Place& place)
     {
         if (!window)
             return;
@@ -817,23 +961,54 @@ namespace
         info                             = WindowInfo();
         info.askedWidth = info.toldWidth = int(width);
         info.askedHeight = info.toldHeight = int(height);
-        info.realWidth                     = c.screen.realWidth(int(width));
-        info.realHeight                    = c.screen.realHeight(int(height));
+        info.realWidth                     = place.width;
+        info.realHeight                    = place.height;
+        info.kept                          = place.kept;
+        info.child                         = place.child;
     }
 
-    // the game sizes its window; false if it's one that is what it is
-    bool asked(Connection& c, Window window, int width, int height)
+    // The game sizes its window (0: it doesn't say): how large it really gets. place: where the game puts it, if it does
+    struct Asked
+    {
+        int  width, height;
+        bool tell = false; // the window has that size already, so nobody will tell the game that it sees another one
+    };
+    Asked asked(Connection& c, Window window, int width, int height, Place* place = nullptr)
     {
         std::lock_guard<std::mutex> lock(c.mutex);
         WindowInfo*                 info = infoOf(c, window);
-        if (!info)
-            return true;
+        Place                       from;
+        if (place)
+        {
+            from     = *place;
+            place->x = c.screen.realX(from.x);
+            place->y = c.screen.realY(from.y);
+        }
+        if (!info || (width <= 0 && height <= 0))
+            return {c.screen.realWidth(width), c.screen.realHeight(height)};
         // (a game that doesn't listen to its window's events draws at the size it asked for, right away)
         if (width > 0)
             info->askedWidth = info->toldWidth = width;
         if (height > 0)
             info->askedHeight = info->toldHeight = height;
-        return !info->real;
+        if (info->real)
+            return {width, height};
+        const auto real = realSize(c, info, info->askedWidth, info->askedHeight, info->child, info->kept, info->kept);
+        Asked      size = {width > 0 ? real.width : width, height > 0 ? real.height : height};
+        if (info->kept && place)
+        {
+            *place = {place->x, place->y, real.width, real.height, true, info->child};
+            aroundTheSamePoint(c, from.x, from.y, *place);
+        }
+        if (info->kept && !info->staysItself() && real.width == info->realWidth && real.height == info->realHeight)
+        {
+            // it wants this size, and no other
+            if (++info->again > 3)
+                info->fixed = true;
+            else
+                size.tell = true;
+        }
+        return size;
     }
 
     bool largerWindow(Connection& c, Window window)
@@ -985,14 +1160,22 @@ namespace vkPost::gl::x11screen
         return reason.load();
     }
 
-    bool larger(void* display, unsigned long window, Size& told, Size& screen)
+    static void tellOwnSize(int width, int height)
+    {
+        Logger::warn("supersampling: not in this window, the game draws it at " + std::to_string(width) + "x" + std::to_string(height)
+                     + " whatever size it has. It works in fullscreen, and in a window with a resolution that is larger than the screen's");
+    }
+
+    bool larger(void* display, unsigned long window, Size& told, Size& screen, Size* own)
     {
         if (!active())
             return false;
+        std::string sizes;
+        bool        found = false;
         // (a game can have one connection for its windows and another one for OpenGL: Allegro 5 does)
         for (const bool any : {false, true})
         {
-            if (any && !display)
+            if (found || (any && !display))
                 break;
             for (auto& slot : connections)
             {
@@ -1008,10 +1191,75 @@ namespace vkPost::gl::x11screen
                 info->drawn = true;
                 told        = {info->toldWidth, info->toldHeight};
                 screen      = {c->screen.width(), c->screen.height()};
-                return told.width > 0 && told.height > 0;
+                if (own) // (once per frame)
+                {
+                    const bool others = told.width != info->askedWidth || told.height != info->askedHeight;
+                    *own = others && info->kept && info->realWidth == info->askedWidth && info->realHeight == info->askedHeight ? Size{info->askedWidth, info->askedHeight} : Size{};
+                    if (++info->frames == 300 && !others && info->kept && !info->fixed && info->ownSize())
+                    {
+                        // (it looks at no event, and asks for no size)
+                        info->fixed = true;
+                        tellOwnSize(told.width, told.height);
+                    }
+                    const bool window = others && !info->child && c->screen.fits(info->realWidth, info->realHeight)
+                                        && (info->realWidth < c->screen.realWidth(screen.width) || info->realHeight < c->screen.realHeight(screen.height));
+                    if (window)
+                    {
+                        info->lastWidth      = told.width;
+                        info->lastHeight     = told.height;
+                        info->lastRealWidth  = info->realWidth;
+                        info->lastRealHeight = info->realHeight;
+                    }
+                    // a size that stays may be one that the game saves
+                    if (told.width != info->steadyWidth || told.height != info->steadyHeight)
+                    {
+                        info->steadyWidth  = told.width;
+                        info->steadyHeight = told.height;
+                        info->steady       = 0;
+                    }
+                    else if (++info->steady == 60 && ((window && c->windowSizes.add(told.width, told.height, info->realWidth, info->realHeight)) || c->windowSizesChanged))
+                    {
+                        c->windowSizesChanged = false;
+                        sizes                 = c->windowSizes.text();
+                    }
+                }
+                found = told.width > 0 && told.height > 0;
+                break;
             }
         }
-        return false;
+        if (!sizes.empty())
+        {
+            if (const std::string file = windowSizesFile(); !file.empty())
+            {
+                std::error_code error;
+                std::filesystem::create_directories(std::filesystem::path(file).parent_path(), error);
+                std::ofstream(file, std::ios::trunc) << sizes;
+            }
+        }
+        return found;
+    }
+
+    void drawsAtItsOwnSize(unsigned long window)
+    {
+        for (auto& slot : connections)
+        {
+            Connection* c = slot.load(std::memory_order_acquire);
+            if (!c || !c->display.load() || c->off)
+                continue;
+            {
+                std::lock_guard<std::mutex> lock(c->mutex);
+                WindowInfo*                 info = infoOf(*c, window);
+                if (!info || info->real || info->fixed)
+                    continue;
+                info->fixed = true;
+                if (!info->staysItself())
+                    continue;
+                info->toldWidth  = info->askedWidth;
+                info->toldHeight = info->askedHeight;
+                tellOwnSize(info->askedWidth, info->askedHeight);
+            }
+            tellGame(c->display, window);
+        }
     }
 
     void* askAbout(void* display, unsigned long drawable)
@@ -1136,11 +1384,10 @@ VKPOST_EXPORT Window XCreateWindow(Display* display, Window parent, int x, int y
     Connection* c    = connectionOf(display);
     if (!c || fromDriver(__builtin_return_address(0)))
         return real(display, parent, x, y, width, height, border, depth, type, visual, mask, attributes);
-    const LargerScreen& s = c->screen;
-    Inside              in;
-    const Window        window = real(display, parent, s.realX(x), s.realY(y), unsigned(s.realWidth(int(width))), unsigned(s.realHeight(int(height))), border, depth, type,
-                               visual, mask, attributes);
-    created(*c, window, width, height);
+    const Place  place = placeOf(*c, parent, x, y, int(width), int(height));
+    Inside       in;
+    const Window window = real(display, parent, place.x, place.y, unsigned(place.width), unsigned(place.height), border, depth, type, visual, mask, attributes);
+    created(*c, window, width, height, place);
     return window;
 }
 
@@ -1151,10 +1398,10 @@ VKPOST_EXPORT Window XCreateSimpleWindow(Display* display, Window parent, int x,
     Connection* c    = connectionOf(display);
     if (!c || fromDriver(__builtin_return_address(0)))
         return real(display, parent, x, y, width, height, border, color, background);
-    const LargerScreen& s = c->screen;
-    Inside              in;
-    const Window        window = real(display, parent, s.realX(x), s.realY(y), unsigned(s.realWidth(int(width))), unsigned(s.realHeight(int(height))), border, color, background);
-    created(*c, window, width, height);
+    const Place  place = placeOf(*c, parent, x, y, int(width), int(height));
+    Inside       in;
+    const Window window = real(display, parent, place.x, place.y, unsigned(place.width), unsigned(place.height), border, color, background);
+    created(*c, window, width, height, place);
     return window;
 }
 
@@ -1182,41 +1429,41 @@ VKPOST_EXPORT int XMoveWindow(Display* display, Window window, int x, int y)
 VKPOST_EXPORT int XResizeWindow(Display* display, Window window, unsigned width, unsigned height)
 {
     Connection* c = connectionOf(display);
-    if (c && asked(*c, window, int(width), int(height)))
-    {
-        width  = unsigned(c->screen.realWidth(int(width)));
-        height = unsigned(c->screen.realHeight(int(height)));
-    }
-    return VKPOST_CALL(XResizeWindow)(display, window, width, height);
+    if (!c)
+        return VKPOST_CALL(XResizeWindow)(display, window, width, height);
+    const Asked size   = asked(*c, window, int(width), int(height));
+    const int   result = VKPOST_CALL(XResizeWindow)(display, window, unsigned(size.width), unsigned(size.height));
+    if (size.tell)
+        tellGame(display, window);
+    return result;
 }
 
 VKPOST_EXPORT int XMoveResizeWindow(Display* display, Window window, int x, int y, unsigned width, unsigned height)
 {
-    if (Connection* c = connectionOf(display))
-    {
-        x = c->screen.realX(x);
-        y = c->screen.realY(y);
-        if (asked(*c, window, int(width), int(height)))
-        {
-            width  = unsigned(c->screen.realWidth(int(width)));
-            height = unsigned(c->screen.realHeight(int(height)));
-        }
-    }
-    return VKPOST_CALL(XMoveResizeWindow)(display, window, x, y, width, height);
+    Connection* c = connectionOf(display);
+    if (!c)
+        return VKPOST_CALL(XMoveResizeWindow)(display, window, x, y, width, height);
+    Place       place  = {x, y, 0, 0};
+    const Asked size   = asked(*c, window, int(width), int(height), &place);
+    const int   result = VKPOST_CALL(XMoveResizeWindow)(display, window, place.x, place.y, unsigned(size.width), unsigned(size.height));
+    if (size.tell)
+        tellGame(display, window);
+    return result;
 }
 
 namespace
 {
-    XWindowChanges changesToReal(Connection& c, Window window, unsigned mask, const XWindowChanges& from)
+    XWindowChanges changesToReal(Connection& c, Window window, unsigned mask, const XWindowChanges& from, bool& tell)
     {
         XWindowChanges changes = from;
-        changes.x              = c.screen.realX(from.x);
-        changes.y              = c.screen.realY(from.y);
-        if (asked(c, window, mask & CWWidth ? from.width : 0, mask & CWHeight ? from.height : 0))
-        {
-            changes.width  = c.screen.realWidth(from.width);
-            changes.height = c.screen.realHeight(from.height);
-        }
+        Place          place   = {from.x, from.y, 0, 0};
+        const bool     sized   = mask & (CWWidth | CWHeight);
+        const Asked    size    = asked(c, window, mask & CWWidth ? from.width : 0, mask & CWHeight ? from.height : 0, sized && (mask & CWX) && (mask & CWY) ? &place : nullptr);
+        changes.x              = sized && (mask & CWX) && (mask & CWY) ? place.x : c.screen.realX(from.x);
+        changes.y              = sized && (mask & CWX) && (mask & CWY) ? place.y : c.screen.realY(from.y);
+        changes.width          = size.width;
+        changes.height         = size.height;
+        tell                   = sized && size.tell;
         return changes;
     }
 } // namespace
@@ -1226,8 +1473,12 @@ VKPOST_EXPORT int XConfigureWindow(Display* display, Window window, unsigned mas
     Connection* c = connectionOf(display);
     if (!c || !changes)
         return VKPOST_CALL(XConfigureWindow)(display, window, mask, changes);
-    XWindowChanges own = changesToReal(*c, window, mask, *changes);
-    return VKPOST_CALL(XConfigureWindow)(display, window, mask, &own);
+    bool           tell   = false;
+    XWindowChanges own    = changesToReal(*c, window, mask, *changes, tell);
+    const int      result = VKPOST_CALL(XConfigureWindow)(display, window, mask, &own);
+    if (tell)
+        tellGame(display, window);
+    return result;
 }
 
 VKPOST_EXPORT Status XReconfigureWMWindow(Display* display, Window window, int screen, unsigned mask, XWindowChanges* changes)
@@ -1235,9 +1486,13 @@ VKPOST_EXPORT Status XReconfigureWMWindow(Display* display, Window window, int s
     Connection* c = connectionOf(display);
     if (!c || !changes)
         return VKPOST_CALL(XReconfigureWMWindow)(display, window, screen, mask, changes);
-    XWindowChanges own = changesToReal(*c, window, mask, *changes);
+    bool           tell = false;
+    XWindowChanges own  = changesToReal(*c, window, mask, *changes, tell);
     Inside         in;
-    return VKPOST_CALL(XReconfigureWMWindow)(display, window, screen, mask, &own);
+    const Status   result = VKPOST_CALL(XReconfigureWMWindow)(display, window, screen, mask, &own);
+    if (tell)
+        tellGame(display, window);
+    return result;
 }
 
 VKPOST_EXPORT int XReparentWindow(Display* display, Window window, Window parent, int x, int y)
@@ -1350,7 +1605,7 @@ VKPOST_EXPORT int XWarpPointer(Display* display, Window from, Window to, int fro
     Inside      in; \
     if (c && hints && largerWindow(*c, window)) \
     { \
-        XSizeHints own = hintsToReal(c->screen, *hints); \
+        XSizeHints own = hintsToReal(*c, window, *hints); \
         hints          = &own; \
         call; \
         return; \
@@ -1641,7 +1896,7 @@ namespace
     {
         std::lock_guard<std::mutex> lock(c.mutex);
         const WindowInfo*           info = infoOf(c, drawable);
-        return info ? !info->real : c.roots.count(drawable) != 0;
+        return info ? !info->itself() : c.roots.count(drawable) != 0;
     }
 
     // The part of the window that the game asks for, from as many pixels as it really has, as large as the game thinks it is.

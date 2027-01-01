@@ -21,6 +21,7 @@
 #include "runtime_control.hpp"
 #include "settings.hpp"
 #include "larger_screen.hpp"
+#include "gl/own_size.hpp"
 #include "supersampling.hpp"
 #include "effect_params.hpp"
 #include "frame_limiter.hpp"
@@ -1854,6 +1855,92 @@ namespace
             }
             CHECK(x == 550 + 20);
         }
+    }
+
+    // Supersampling in windows: sizes that a game was told, and whether it draws the larger picture
+    void testWindowSizes()
+    {
+        const LargerScreen twice(parseSupersampling("2"), 1920, 1080);
+        CHECK(twice.fits(1280, 720) && twice.fits(1920, 1080) && !twice.fits(1921, 1080) && !twice.fits(1280, 1081) && !twice.fits(0, 10));
+
+        WindowSizes sizes;
+        int         width = 0, height = 0;
+        CHECK(!sizes.find(2560, 1440, width, height) && sizes.text().empty());
+        CHECK(sizes.add(2560, 1440, 1280, 720) && !sizes.add(2560, 1440, 1280, 720) && !sizes.add(0, 1440, 1280, 720));
+        CHECK(sizes.add(1600, 1200, 800, 600));
+        CHECK(sizes.find(2560, 1440, width, height) && width == 1280 && height == 720);
+        CHECK(!sizes.find(2560, 1441, width, height));
+        CHECK(sizes.text() == "1600x1200 800x600\n2560x1440 1280x720\n");
+        // with another factor the same size is another window's
+        CHECK(sizes.add(2560, 1440, 1707, 960) && sizes.find(2560, 1440, width, height) && width == 1707);
+        CHECK(sizes.text() == "2560x1440 1707x960\n1600x1200 800x600\n");
+        WindowSizes read;
+        read.parse(sizes.text() + "nonsense\n-5x10 20x30\n12 13\n");
+        CHECK(read.text() == sizes.text());
+        CHECK(read.remove(2560, 1440) && !read.remove(2560, 1440) && !read.find(2560, 1440, width, height));
+        for (int i = 0; i < 100; i++)
+            sizes.add(1000 + 2 * i, 800, 500 + i, 400);
+        CHECK(!sizes.find(1000, 800, width, height) && sizes.find(1198, 800, width, height) && width == 599);
+        const std::string text = sizes.text();
+        CHECK(size_t(std::count(text.begin(), text.end(), '\n')) == WindowSizes::most);
+        read.parse(text);
+        CHECK(read.text() == text);
+
+        // where the game draws: 16 lines of a picture of 200x120, the window was made 100x60
+        using gl::Drawn;
+        std::vector<int> heights;
+        for (int i = 0; i < 16; i++)
+            heights.push_back((2 * i + 1) * 120 / 32);
+        const auto drawn = [&](auto color) {
+            std::vector<uint8_t> lines;
+            for (int y : heights)
+                for (int x = 0; x < 200; x++)
+                {
+                    const uint8_t value = uint8_t(color(x, y));
+                    lines.insert(lines.end(), {value, value, value, 255});
+                }
+            return gl::whereDrawn(lines, heights, 200, 120, 100, 60);
+        };
+        CHECK(drawn([](int, int) { return 0; }) == Drawn::Unknown);
+        CHECK(drawn([](int x, int y) { return x + y; }) == Drawn::Everywhere);
+        CHECK(drawn([](int x, int y) { return x < 100 && y < 60 ? 90 + x : 0; }) == Drawn::LowerLeft);
+        CHECK(drawn([](int x, int y) { return x < 100 && y >= 60 ? 90 + x : 0; }) == Drawn::UpperLeft);
+        CHECK(drawn([](int x, int y) { return x < 101 && y < 60 ? 200 : 0; }) == Drawn::Everywhere);
+        // (a clear that reaches everywhere, in another color than black, and one that is a little uneven)
+        CHECK(drawn([](int x, int y) { return x < 100 && y < 60 ? 10 : 200 + (x + y) % 3; }) == Drawn::LowerLeft);
+        // words in a corner while it loads, a logo in the middle
+        CHECK(drawn([](int x, int y) { return x < 40 && y < 20 ? 255 : 0; }) == Drawn::Unknown);
+        CHECK(drawn([](int x, int y) { return x > 70 && x < 130 && y > 40 && y < 80 ? 255 : 0; }) == Drawn::Everywhere);
+        CHECK(gl::whereDrawn({}, heights, 200, 120, 100, 60) == Drawn::Unknown);
+        CHECK(gl::whereDrawn(std::vector<uint8_t>(100 * 60 * 4 * 16), heights, 100, 60, 100, 60) == Drawn::Unknown);
+
+        using Answer = gl::OwnSizeWatch::Answer;
+        // frames at 60 per second: what it is after so many of them, and when it's known
+        const auto watch = [](int frames, bool viewport, auto at, int& knownAt) {
+            gl::OwnSizeWatch watch;
+            watch.begin(200, 120);
+            knownAt = -1;
+            for (int i = 0; i < frames; i++)
+                if (watch.due() && watch.see(at(i), viewport, 5.0 + i / 60.0) != Answer::Unknown && knownAt < 0)
+                    knownAt = i;
+            return watch.answer();
+        };
+        int knownAt = 0;
+        CHECK(watch(100, true, [](int) { return Drawn::LowerLeft; }, knownAt) == Answer::OwnSize && knownAt >= 15 && knownAt <= 30);
+        CHECK(watch(200, false, [](int) { return Drawn::UpperLeft; }, knownAt) == Answer::OwnSize && knownAt >= 90 && knownAt <= 110);
+        CHECK(watch(50, false, [](int) { return Drawn::UpperLeft; }, knownAt) == Answer::Unknown);
+        CHECK(watch(100, false, [](int) { return Drawn::Everywhere; }, knownAt) == Answer::Follows && knownAt <= 30);
+        CHECK(watch(3000, true, [](int i) { return i < 2000 ? Drawn::Unknown : Drawn::Everywhere; }, knownAt) == Answer::Follows && knownAt < 2200);
+        CHECK(watch(100, false, [](int i) { return i < 50 ? Drawn::LowerLeft : Drawn::Everywhere; }, knownAt) == Answer::Follows);
+        // another size: again from the start
+        gl::OwnSizeWatch again;
+        again.begin(200, 120);
+        again.see(Drawn::Everywhere, false, 1.0);
+        again.see(Drawn::Everywhere, false, 1.1);
+        again.begin(200, 120);
+        CHECK(again.answer() == Answer::Follows && !again.due());
+        again.begin(220, 120);
+        CHECK(again.answer() == Answer::Unknown && !again.likely());
     }
 
     void testLargerScreen()
@@ -3771,6 +3858,7 @@ int main(int argc, char** argv)
     testPerformanceMode();
     testRunRecord();
     testLargerScreen();
+    testWindowSizes();
     testTimings();
     testFrameLimiter();
     testShaderHotReload();

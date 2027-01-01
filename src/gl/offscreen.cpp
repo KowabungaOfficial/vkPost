@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "logger.hpp"
+#include "own_size.hpp"
 #include "real_function.hpp"
 #include "x11_screen.hpp"
 
@@ -113,6 +115,7 @@ namespace
         void*         setInterval = nullptr; // not done yet
         bool          failed      = false;
         int           missed      = 0;       // frames that were drawn into the window itself, see adopt()
+        OwnSizeWatch  watch;                 // a window that the game made smaller than it's told
     };
 
     // Never freed: games draw until the very end of the program
@@ -560,6 +563,75 @@ namespace
         }
     }
 
+    // A game that was told that its window is larger than it made it: whether it draws a larger picture. Its picture is current.
+    // True: this frame is as large as the game made the window
+    bool drawnAtOwnSize(Target& target, const x11screen::Size& told, const x11screen::Size& own, offscreen::GetProcAddress get)
+    {
+        target.watch.begin(told.width, told.height);
+        if (target.watch.answer() == OwnSizeWatch::Answer::Follows)
+            return false;
+#define VKPOST_GL(result, name, parameters) auto name = as<result(*) parameters>(get(#name))
+        VKPOST_GL(void, glGetIntegerv, (unsigned, int*));
+        VKPOST_GL(const char*, glGetString, (unsigned));
+        VKPOST_GL(void, glReadPixels, (int, int, int, int, unsigned, unsigned, void*));
+        VKPOST_GL(void, glPixelStorei, (unsigned, int));
+        VKPOST_GL(void, glReadBuffer, (unsigned));
+        VKPOST_GL(void, glBindFramebuffer, (unsigned, unsigned));
+        VKPOST_GL(void, glBindBuffer, (unsigned, unsigned));
+#undef VKPOST_GL
+        if (!glGetIntegerv || !glGetString || !glReadPixels || !glPixelStorei || !glReadBuffer || !glBindFramebuffer || !glBindBuffer)
+            return false;
+        int viewport[4] = {};
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        const bool ownViewport = viewport[0] == 0 && viewport[1] == 0 && viewport[2] == own.width && viewport[3] == own.height;
+        if (target.watch.due())
+        {
+            constexpr int        count = 16;
+            std::vector<int>     heights(count);
+            std::vector<uint8_t> lines(size_t(count) * size_t(told.width) * 4);
+
+            const char* version     = glGetString(GL_VERSION);
+            const bool  es          = version && std::strstr(version, "OpenGL ES");
+            int         framebuffer = 0, buffer = 0, readBuffer = int(GL_BACK);
+            // (row length, rows and pixels to skip, alignment, and the two that only OpenGL has)
+            constexpr unsigned stores[]     = {0x0D02, 0x0D03, 0x0D04, 0x0D05, 0x0D00, 0x0D01};
+            int                kept[6]      = {};
+            const int          storeCount   = es ? 4 : 6;
+            constexpr unsigned packBuffer   = 0x88EB, packBinding = 0x88ED;
+            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &framebuffer);
+            glGetIntegerv(packBinding, &buffer);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            glGetIntegerv(GL_READ_BUFFER, &readBuffer);
+            glReadBuffer(GL_BACK);
+            if (buffer)
+                glBindBuffer(packBuffer, 0);
+            for (int i = 0; i < storeCount; i++)
+            {
+                glGetIntegerv(stores[i], &kept[i]);
+                glPixelStorei(stores[i], i == 3 ? 4 : 0);
+            }
+            for (int i = 0; i < count; i++)
+            {
+                heights[size_t(i)] = (2 * i + 1) * told.height / (2 * count);
+                glReadPixels(0, heights[size_t(i)], told.width, 1, 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, &lines[size_t(i) * size_t(told.width) * 4]);
+            }
+            for (int i = 0; i < storeCount; i++)
+                glPixelStorei(stores[i], kept[i]);
+            if (buffer)
+                glBindBuffer(packBuffer, unsigned(buffer));
+            glReadBuffer(es && readBuffer ? GL_BACK : unsigned(readBuffer));
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, unsigned(framebuffer));
+
+            const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            if (target.watch.see(whereDrawn(lines, heights, told.width, told.height, own.width, own.height), ownViewport, now) == OwnSizeWatch::Answer::OwnSize)
+            {
+                x11screen::drawsAtItsOwnSize(target.window);
+                return true;
+            }
+        }
+        return ownViewport && target.watch.likely();
+    }
+
     // what is really shown for a window that the game names
     GLXDrawable shownFor(Display* display, GLXDrawable drawable)
     {
@@ -582,6 +654,13 @@ namespace vkPost::gl::offscreen
         frame.picture = target->picture;
         frame.egl     = egl;
         const Switching now;
+        x11screen::Size told, screen, own;
+        const bool      larger = x11screen::larger(egl ? nullptr : display, target->window, told, screen, &own);
+        const auto      lookAt = [&]() {
+            if (larger && own.width && own.height && told.width <= target->width && told.height <= target->height
+                && drawnAtOwnSize(*target, told, own, egl ? eglFunction : glxFunction))
+                told = own;
+        };
         if (egl)
         {
             auto context = as<EGLContext (*)()>(real_eglGetCurrentContext.get());
@@ -590,6 +669,7 @@ namespace vkPost::gl::offscreen
             if (!context || !surface || !query || !(frame.context = context()) || (unsigned long) (uintptr_t) surface(EGL_DRAW) != frame.picture)
                 return false;
             frame.read   = (unsigned long) (uintptr_t) surface(EGL_READ);
+            lookAt();
             EGLint width = 0, height = 0;
             query(display, (EGLSurface) frame.window, EGL_WIDTH, &width);
             query(display, (EGLSurface) frame.window, EGL_HEIGHT, &height);
@@ -612,6 +692,7 @@ namespace vkPost::gl::offscreen
             if (!context || !current || !query || !(frame.context = context()) || current() != frame.picture)
                 return false;
             frame.read = readFrom ? readFrom() : frame.picture;
+            lookAt();
             query(x, frame.window, GLX_WIDTH, &frame.width);
             query(x, frame.window, GLX_HEIGHT, &frame.height);
             if (!makeGlxCurrent(x, frame.window, frame.picture, frame.context))
@@ -621,8 +702,7 @@ namespace vkPost::gl::offscreen
                 return false;
             }
         }
-        x11screen::Size told, screen;
-        if (x11screen::larger(egl ? nullptr : display, target->window, told, screen))
+        if (larger)
         {
             frame.gameWidth  = uint32_t(std::min(told.width, target->width));
             frame.gameHeight = uint32_t(std::min(told.height, target->height));

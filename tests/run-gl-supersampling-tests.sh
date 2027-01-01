@@ -181,10 +181,62 @@ for factor in 2 1.25 1.5 1.7 3; do
 done
 
 echo "== windows"
+geometry() { xdotool getwindowgeometry "$1" 2>/dev/null | sed -n 's/ *Geometry: //p'; }
+# window <name> <size that the game asks for> <real size> <size the game sees> <columns> [options]: a game in a window, its
+# picture and the mouse in two corners of it
+window() {
+    local name="$1" asked="$2" real="$3" size="$4" columns="$5" problems="" id w="${3%x*}" h="${3#*x}"
+    shift 5
+    start "$name" "effects=;supersampling=${FACTOR:-2}" --window "$asked" "$@"
+    for _ in $(seq "${WAIT:-0}"); do
+        grep -q "${UNTIL:-^}" "$LOG" && break
+        sleep 0.1
+    done
+    sleep 0.5
+    problems+="$(expect desktop "${DESKTOP:-2560x1440}")"
+    id="$(xdotool search --name 'larger screen test' | tail -n1)"
+    [ "$(geometry "$id")" = "$real" ] || problems+="the real window is $(geometry "$id"), not $real; "
+    shot "$id" "$WORK/$name.png"
+    near "$(pixel "$WORK/$name.png" 100 100)" "$columns" "${OFF:-4}" && near "$(pixel "$WORK/$name.png" $((w - 10)) 10)" 255,0,0 && near "$(pixel "$WORK/$name.png" $((w - 10)) $((h - 10)))" 0,255,0 \
+        || problems+="its picture: $(pixel "$WORK/$name.png" 100 100) $(pixel "$WORK/$name.png" $((w - 10)) 10) $(pixel "$WORK/$name.png" $((w - 10)) $((h - 10))); "
+    xdotool mousemove --window "$id" 0 0; sleep 0.3; xdotool click 1; sleep 0.3
+    xdotool mousemove --window "$id" $((w - 1)) $((h - 1)); sleep 0.3; xdotool click 3
+    for _ in $(seq 100); do kill -0 "$GAME_PID" 2>/dev/null || break; sleep 0.1; done
+    kill "$GAME_PID" 2>/dev/null
+    wait "$GAME_PID" 2>/dev/null
+    local clicks
+    clicks="$(sed -n 's/^click: //p' "$LOG" | tr '\n' ' ')"
+    [ "$clicks" = "0,0 $((${size%x*} - 1)),$((${size#*x} - 1)) " ] || problems+="clicks at $clicks; "
+    problems+="$(expect wrong 0)$(expect 'gl error' 0x0)"
+    grep -qE 'ERROR: AddressSanitizer|runtime error:|X Error|vkPost err' "$LOG" && problems+="$(grep -m1 -E 'ERROR: AddressSanitizer|runtime error:|X Error|vkPost err' "$LOG"); "
+    finish_test "$name" "$problems"
+}
+# as large on the screen as the game wants it, drawn with more pixels
+window window-resizable 1000x600 1000x600 2000x1200 "$GREY" --resizable
+window window-fixed 1000x600 1000x600 2000x1200 "$GREY"
+window window-core 800x600 800x600 1600x1200 "$GREY" --core
+SDL_VIDEO_X11_FORCE_EGL=1 window window-egl 800x600 800x600 1600x1200 "$GREY" --es
+window window-own-framebuffer 800x600 800x600 1600x1200 "$GREY" --own-framebuffer
+FACTOR=1.5 OFF=12 DESKTOP=1920x1080 window window-x1.5 800x600 800x600 1200x900 "$GREY"
+FACTOR=4 DESKTOP=5120x2880 window window-x4 640x480 640x480 2560x1920 "$GREY"
+# one that the game makes larger than the screen has room for: these are the pixels that it wants
+window window-larger-than-the-screen 1600x1200 800x600 1600x1200 "$GREY"
+# a game that draws at the size that it asked for, whatever it's told: its window is what it is, and the mouse fits
+OWN='not in this window'
+rm -rf "$XDG_CACHE_HOME/vkPost"
+UNTIL="$OWN" WAIT=300 window window-own-size 800x500 800x500 800x500 255,255,255 --ignore-size
+UNTIL="$OWN" WAIT=300 window window-upper-left 800x500 800x500 800x500 255,255,255 --upper-left
+# a size that the game was told and saved is the same window with the next start, not one that is larger still
+UNTIL=nothing WAIT=60 window window-saves 400x300 400x300 800x600 "$GREY"
+if grep -qs '^800x600 400x300$' "$XDG_CACHE_HOME"/vkPost/windows-*; then
+    window window-saved 800x600 400x300 800x600 "$GREY"
+else
+    fail window-saved "its size isn't in $(ls "$XDG_CACHE_HOME/vkPost" | tr '\n' ' ')"
+fi
+rm -rf "$XDG_CACHE_HOME/vkPost"
 start window "effects=;supersampling=2" --window 1000x600 --resizable
-problems="$(expect window 1000x600)$(expect drawable 1000x600)"
+problems="$(expect window 2000x1200)$(expect drawable 2000x1200)"
 id="$(xdotool search --name 'larger screen test' | tail -n1)"
-[ "$(xdotool getwindowgeometry "$id" | sed -n 's/ *Geometry: //p')" = 500x300 ] || problems+="the real window is $(xdotool getwindowgeometry "$id" | sed -n 's/ *Geometry: //p'); "
 xdotool windowsize "$id" 700 500
 sleep 1
 grep -q '^size: 1400x1000' "$LOG" || problems+="the new size didn't reach the game; "
@@ -194,12 +246,21 @@ NO_CLICK=1 stop
 problems+="$STOPPED"
 finish_test window-resized "$problems"
 if [ "$MANAGER" = 1 ]; then
-    log="$WORK/toggle.log"
-    VKPOST_CONFIG="effects=;supersampling=2" LD_PRELOAD="$PRELOAD" timeout 200 "$GAME" --window 800x600 --resizable --toggle --frames 30 >"$log" 2>&1
-    LOG="$log"
-    problems="$(expect window 800x600)$(expect 'wrong' 0)"
-    grep -q '^size: 2560x1440' "$log" || problems+="no fullscreen; "
-    finish_test fullscreen-and-back "$problems"
+    for options in --resizable ""; do
+        name="fullscreen-and-back$options"
+        LOG="$WORK/$name.log"
+        # shellcheck disable=SC2086
+        VKPOST_CONFIG="effects=;supersampling=2" LD_PRELOAD="$PRELOAD" timeout 200 "$GAME" --window 600x400 $options --toggle --frames 30 --hold >"$LOG" 2>&1 &
+        GAME_PID=$!
+        for _ in $(seq 600); do grep -q '^ready' "$LOG" && break; sleep 0.1; done
+        problems="$(expect window 1200x800)$(expect 'wrong' 0)"
+        id="$(xdotool search --name 'larger screen test' | tail -n1)"
+        [ "$(geometry "$id")" = 600x400 ] || problems+="the real window is $(geometry "$id"); "
+        grep -q '^size: 2560x1440' "$LOG" || problems+="no fullscreen; "
+        kill "$GAME_PID" 2>/dev/null
+        wait "$GAME_PID" 2>/dev/null
+        finish_test "$name" "$problems"
+    done
 fi
 # (in the C locale: SDL finds no fonts for UTF-8 ones on a screen without any, with and without vkPost)
 LC_ALL=C start message-box "effects=;supersampling=2" --message-box &
@@ -234,17 +295,21 @@ for options in "--api glx --profile core" "--api glx --profile legacy" "--api gl
     name="x11 ${options//--/}"
     name="$(echo "$name" | tr -s ' ' '-')"
     log="$WORK/$name.log"
-    VKPOST_CONFIG="effects=color;colorSaturation=0;supersampling=2" LD_PRELOAD="$PRELOAD" timeout 200 "$APP" --size 640x480 --frames 6 --debug $options >"$log" 2>&1
+    VKPOST_CONFIG="effects=color;colorSaturation=0;supersampling=2" LD_PRELOAD="$PRELOAD" timeout 200 "$APP" --size 1400x1000 --frames 6 --debug $options >"$log" 2>&1
     code=$?
     problems=""
     [ "$code" -eq 0 ] || problems+="exit code $code; "
     grep -q '^state ok' "$log" || problems+="$(grep -m1 '^state' "$log" || echo 'no state report'); "
     grep -q '^gl errors: 0' "$log" || problems+="OpenGL errors; "
     grep -q 'GL DEBUG ERROR' "$log" && problems+="$(grep -m1 'GL DEBUG ERROR' "$log"); "
-    grep -q 'the game renders at 640x480, the window is 320x240\|the game renders at 960x720\|the game renders at 6' "$log" || problems+="not supersampled; "
+    grep -q 'the game renders at 1400x1000, the window is 700x500' "$log" || problems+="not supersampled; "
     near "$(awk '/^pixel top/ { print $3 }' "$log")" 84,84,84 && near "$(awk '/^pixel bottom/ { print $3 }' "$log")" 62,62,62 || problems+="$(grep '^pixel' "$log" | head -n2 | tr '\n' ' '); "
     finish_test "$name" "$problems"
 done
+# one that doesn't care for its window's size: the window is what it is
+log="$WORK/ignores-events.log"
+VKPOST_CONFIG="effects=color;colorSaturation=0;supersampling=2" LD_PRELOAD="$PRELOAD" timeout 200 "$APP" --size 320x300 --frames 310 >"$log" 2>&1
+grep -q "$OWN" "$log" && near "$(awk '/^pixel top/ { print $3 }' "$log")" 84,84,84 && near "$(awk '/^pixel bottom/ { print $3 }' "$log")" 62,62,62 && pass ignores-events || fail ignores-events "$(tail -n 5 "$log" | tr '\n' ' ')"
 if [ -f "$STRESS" ]; then
     for options in "--threads 6" "--threads 6 --resize --context-churn" "--threads 4 --churn --context-churn --profile es"; do
         name="threads$(echo " ${options#--threads ?}" | tr -d ' ' | tr -s '-' '-')"
@@ -326,10 +391,10 @@ fi
 ERRORS=1 MESA_GL_VERSION_OVERRIDE=3.3 full opengl-3.3 "effects=cas;supersampling=2" 2560x1440 128,128,128 --version 3.3 --core
 # another library that gets glXMakeCurrent: vkPost makes its picture current after the frame, or the window is what it is
 log="$WORK/between.log"
-VKPOST_CONFIG="effects=;supersampling=2" LD_PRELOAD="${SANITIZER_PRELOAD:+$SANITIZER_PRELOAD:}$BETWEEN_LIB:$LIB" timeout 200 "$APP" --size 640x480 --frames 10 >"$log" 2>&1
-near "$(awk '/^pixel top/ { print $3 }' "$log")" 204,51,51 && grep -q 'the game renders at 640x480' "$log" && pass between || fail between "$(grep '^pixel top\|vkPost err' "$log" | tr '\n' ' ')"
+VKPOST_CONFIG="effects=;supersampling=2" LD_PRELOAD="${SANITIZER_PRELOAD:+$SANITIZER_PRELOAD:}$BETWEEN_LIB:$LIB" timeout 200 "$APP" --size 1400x1000 --frames 10 >"$log" 2>&1
+near "$(awk '/^pixel top/ { print $3 }' "$log")" 204,51,51 && grep -q 'the game renders at 1400x1000' "$log" && pass between || fail between "$(grep '^pixel top\|vkPost err' "$log" | tr '\n' ' ')"
 log="$WORK/between-each.log"
-BETWEEN=each VKPOST_CONFIG="effects=;supersampling=2" LD_PRELOAD="${SANITIZER_PRELOAD:+$SANITIZER_PRELOAD:}$BETWEEN_LIB:$LIB" timeout 200 "$APP" --size 640x480 --frames 12 >"$log" 2>&1
+BETWEEN=each VKPOST_CONFIG="effects=;supersampling=2" LD_PRELOAD="${SANITIZER_PRELOAD:+$SANITIZER_PRELOAD:}$BETWEEN_LIB:$LIB" timeout 200 "$APP" --size 1400x1000 --frames 12 >"$log" 2>&1
 near "$(awk '/^pixel top/ { print $3 }' "$log")" 204,51,51 && grep -q "another library, loaded before vkPost's" "$log" && pass between-each || fail between-each "$(grep '^pixel top\|vkPost err' "$log" | tr '\n' ' ')"
 
 if [ -f "$LAYER" ] && [ -f "$VULKAN_GAME" ] && command -v vulkaninfo >/dev/null && vulkaninfo --summary >/dev/null 2>&1; then

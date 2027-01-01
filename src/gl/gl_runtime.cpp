@@ -1058,6 +1058,8 @@ void main()
         void scaleGamePicture(ContextState& state, GLenum colorBuffer, GLint samples)
         {
             const Image& target     = state.images[0];
+            if (state.gameWidth == target.width && state.gameHeight == target.height) // (a window that is what it is)
+                return copyBackBuffer(state, target, colorBuffer, samples);
             Downscaler&  downscaler = state.downscaler;
             const float  sharpness  = config->getOption<float>("supersamplingSharpness", 0.7f);
             if (!downscaler.fits(state.gameWidth, state.gameHeight, target.width, target.height, target.format) || downscaler.sharpness != sharpness)

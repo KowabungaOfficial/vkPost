@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <sstream>
 
 namespace vkPost
 {
@@ -74,6 +76,66 @@ namespace vkPost
         const bool turned = upright != (height > width) && timesX != timesY;
         width             = unsigned(std::lround(width * (turned ? timesY : timesX)));
         height            = unsigned(std::lround(height * (turned ? timesX : timesY)));
+    }
+
+    bool LargerScreen::fits(int width, int height) const
+    {
+        return width > 0 && height > 0 && width <= realWidth(monitorWidth) && height <= realHeight(monitorHeight);
+    }
+
+    bool WindowSizes::add(int width, int height, int realWidth, int realHeight)
+    {
+        if (width <= 0 || height <= 0 || realWidth <= 0 || realHeight <= 0)
+            return false;
+        const Entry entry = {width, height, realWidth, realHeight};
+        const auto  same  = [&](const Entry& other) { return other.width == width && other.height == height; };
+        if (!entries.empty() && same(entries[0]) && entries[0].realWidth == realWidth && entries[0].realHeight == realHeight)
+            return false;
+        entries.erase(std::remove_if(entries.begin(), entries.end(), same), entries.end());
+        entries.insert(entries.begin(), entry);
+        if (entries.size() > most)
+            entries.resize(most);
+        return true;
+    }
+    bool WindowSizes::remove(int width, int height)
+    {
+        const size_t before = entries.size();
+        entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const Entry& entry) { return entry.width == width && entry.height == height; }), entries.end());
+        return entries.size() != before;
+    }
+    bool WindowSizes::find(int width, int height, int& realWidth, int& realHeight) const
+    {
+        for (const Entry& entry : entries)
+        {
+            if (entry.width != width || entry.height != height)
+                continue;
+            realWidth  = entry.realWidth;
+            realHeight = entry.realHeight;
+            return true;
+        }
+        return false;
+    }
+    std::string WindowSizes::text() const
+    {
+        std::string text;
+        for (const Entry& entry : entries)
+            text += std::to_string(entry.width) + "x" + std::to_string(entry.height) + " " + std::to_string(entry.realWidth) + "x" + std::to_string(entry.realHeight) + "\n";
+        return text;
+    }
+    void WindowSizes::parse(const std::string& text)
+    {
+        entries.clear();
+        std::istringstream lines(text);
+        std::string        line;
+        std::vector<Entry> read;
+        while (std::getline(lines, line) && read.size() < most)
+        {
+            Entry entry = {};
+            if (std::sscanf(line.c_str(), "%5dx%5d %5dx%5d", &entry.width, &entry.height, &entry.realWidth, &entry.realHeight) == 4)
+                read.push_back(entry);
+        }
+        for (size_t i = read.size(); i-- > 0;)
+            add(read[i].width, read[i].height, read[i].realWidth, read[i].realHeight);
     }
 
     void LargerPointer::warp(const LargerScreen& screen, uint64_t window, int largerX, int largerY, int& realX, int& realY, double now)
