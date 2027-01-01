@@ -429,6 +429,54 @@ else
     echo "== skipping games with Vulkan (needs the Vulkan layer built, SDL with Vulkan and a driver)"
 fi
 
+# A program that asks the X server about everything that vkPost answers for it, in every way there is: on this screen with
+# supersampling it must see what it sees on one that really is as large, by a pixel or two that are lost in rounding
+SAME="$BUILD_DIR/tests/vkpost-gl-x11-same-screen-test"
+if [ -x "$SAME" ]; then
+    echo "== the same as on a screen that is as large"
+    for kind in "2 2560x1440" "1.5 1920x1080" "3 3840x2160"; do
+        read -r factor size <<<"$kind"
+        name="same-screen-$factor"
+        problems=""
+        for n in $(seq 121 140); do
+            [ -e "/tmp/.X11-unix/X$n" ] && continue
+            Xvfb ":$n" -noreset -screen 0 "${size}x24" >"$WORK/xvfb-large.log" 2>&1 &
+            large=$!
+            PIDS+=("$large")
+            for _ in $(seq 50); do DISPLAY=":$n" xdpyinfo >/dev/null 2>&1 && break; sleep 0.1; done
+            DISPLAY=":$n" timeout 60 "$SAME" >"$WORK/$name-real.txt" 2>&1 || problems+="exit code $? on the large screen; "
+            kill "$large"
+            break
+        done
+        # (a screen without a window manager, like the large one)
+        for n in $(seq 121 140); do
+            [ -e "/tmp/.X11-unix/X$n" ] && continue
+            Xvfb ":$n" -noreset -screen 0 1280x720x24 >"$WORK/xvfb-small.log" 2>&1 &
+            small=$!
+            PIDS+=("$small")
+            for _ in $(seq 50); do DISPLAY=":$n" xdpyinfo >/dev/null 2>&1 && break; sleep 0.1; done
+            DISPLAY=":$n" VKPOST_CONFIG="effects=;supersampling=$factor" LD_PRELOAD="$PRELOAD" timeout 60 "$SAME" >"$WORK/$name.log" 2>&1 || problems+="exit code $?; "
+            kill "$small"
+            break
+        done
+        grep -v '^vkPost' "$WORK/$name.log" >"$WORK/$name.txt"
+        [ "$(wc -l <"$WORK/$name-real.txt")" -gt 60 ] || problems+="only $(wc -l <"$WORK/$name-real.txt") answers; "
+        problems+="$(awk '
+            function read(file, lines,   n) { n = 0; while ((getline lines[n + 1] < file) > 0) n++; return n }
+            BEGIN {
+                n = read(ARGV[1], real); m = read(ARGV[2], seen)
+                if (n != m) printf "%d answers instead of %d; ", m, n
+                for (i = 1; i <= n && i <= m; i++) {
+                    k = split(real[i], x, /[ ,:]+/); l = split(seen[i], y, /[ ,:]+/); wrong = k != l
+                    for (j = 1; j <= k && !wrong; j++)
+                        if (x[j] != y[j] && (x[j] !~ /^-?[0-9]+$/ || y[j] !~ /^-?[0-9]+$/ || x[j] - y[j] > 3 || y[j] - x[j] > 3)) wrong = 1
+                    if (wrong) printf "\"%s\" instead of \"%s\"; ", seen[i], real[i]
+                }
+            }' "$WORK/$name-real.txt" "$WORK/$name.txt")"
+        finish_test "$name" "$problems"
+    done
+fi
+
 # A game that resizes, moves, hides and opens its window again and goes to fullscreen and back, by chance: after every step the
 # window must be as large on the screen as it should be, with the whole picture in it, and the mouse where the game thinks it is.
 # (RANDOM_WINDOWS=<sequences for each factor>; fullscreen needs a window manager, and fixed windows have none here)

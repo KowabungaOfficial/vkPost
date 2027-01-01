@@ -141,6 +141,19 @@ if get_option('opengl') and gl_dep.found() and egl_dep.found()
             dependencies : [x11_dep, gl_dep, xcb_dep, dependency('dl')],
             install : false)
     endif
+    # asks the X server about everything in every way, for tests/run-gl-supersampling-tests.sh
+    same_screen_deps  = [gl_dep]
+    same_screen_found = true
+    foreach name : ['x11', 'xext', 'xi', 'xfixes', 'xinerama', 'xrandr']
+        library = dependency(name, required : false)
+        same_screen_deps += library
+        same_screen_found = same_screen_found and library.found()
+    endforeach
+    if same_screen_found
+        executable('vkpost-gl-x11-same-screen-test', 'gl/x11_same_screen_test.c',
+            dependencies : same_screen_deps,
+            install : false)
+    endif
     sdl_dep = dependency('sdl2', required: false)
     if sdl_dep.found()
         executable('vkpost-gl-larger-screen-test',

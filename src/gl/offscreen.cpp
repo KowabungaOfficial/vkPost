@@ -106,6 +106,7 @@ namespace
         void*         display = nullptr;
         bool          egl     = false;
         unsigned long game    = 0;       // as the game names it: an X window or a GLXWindow, an EGLSurface
+        std::atomic<unsigned long> named{0}; // or both, one after the other: the name that it used last
         unsigned long window  = 0;       // the X window, or the wl_egl_window
         bool          wine    = false;   // that one, see wine_wayland.hpp
         unsigned long show    = 0;       // what is shown: a GLXWindow, the EGLSurface
@@ -526,6 +527,8 @@ namespace
         }
         const int  result = makeGlxCurrent(display, picture ? picture : draw, source ? source : read, context);
         const auto target = targetOfPicture(picture, false);
+        if (target)
+            target->named = draw;
         if (!result || !target)
             return result;
         if (!canScale(glxFunction))
@@ -1057,7 +1060,7 @@ VKPOST_EXPORT GLXDrawable glXGetCurrentDrawable()
     auto              real     = as<GLXDrawable (*)()>(real_glXGetCurrentDrawable.get());
     const GLXDrawable drawable = real ? real() : 0;
     const auto        target   = drawable && !switching && active() ? targetOfPicture(drawable, false) : nullptr;
-    return target ? target->game : drawable;
+    return !target ? drawable : target->named ? target->named.load() : target->game;
 }
 
 VKPOST_EXPORT GLXDrawable glXGetCurrentReadDrawable()
@@ -1065,7 +1068,7 @@ VKPOST_EXPORT GLXDrawable glXGetCurrentReadDrawable()
     auto              real     = as<GLXDrawable (*)()>(real_glXGetCurrentReadDrawable.get());
     const GLXDrawable drawable = real ? real() : 0;
     const auto        target   = drawable && !switching && active() ? targetOfPicture(drawable, false) : nullptr;
-    return target ? target->game : drawable;
+    return !target ? drawable : target->named ? target->named.load() : target->game;
 }
 
 VKPOST_EXPORT GLXDrawable glXCreateWindow(Display* display, GLXFBConfig config, Window window, const int* attributes)
