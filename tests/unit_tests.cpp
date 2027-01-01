@@ -21,6 +21,7 @@
 #include "runtime_control.hpp"
 #include "settings.hpp"
 #include "larger_screen.hpp"
+#include "wine_window.hpp"
 #include "gl/own_size.hpp"
 #include "supersampling.hpp"
 #include "effect_params.hpp"
@@ -1943,6 +1944,72 @@ namespace
         CHECK(again.answer() == Answer::Unknown && !again.likely());
     }
 
+    // Supersampling in the windows of Windows games
+    void testWindowKeeper()
+    {
+        using Do   = WindowKeeper::Do;
+        using Kind = WindowKeeper::Kind;
+        using Size = WindowKeeper::Size;
+        const Size screen = {1920, 1080};
+        int        asked  = 0;
+        const auto is     = [&](Kind kind) { return [&asked, kind]() { return asked++, kind; }; };
+        {
+            WindowKeeper keeper;
+            WindowSizes  sizes;
+            // it isn't in front yet, then it is: once larger
+            CHECK(keeper.see({1280, 720}, screen, 2.0, is(Kind::Unknown), sizes, 1.0) == Do::Nothing && asked == 1);
+            CHECK(keeper.see({1280, 720}, screen, 2.0, is(Kind::Resizable), sizes, 2.0) == Do::Enlarge && keeper.target() == (Size{2560, 1440}));
+            CHECK(keeper.see({1280, 720}, screen, 2.0, is(Kind::Resizable), sizes, 2.5) == Do::Nothing && asked == 2);
+            CHECK(keeper.see({2560, 1440}, screen, 2.0, is(Kind::Resizable), sizes, 3.0) == Do::Nothing);
+            CHECK(sizes.text() == "2560x1440 1280x720\n");
+            // the player makes it smaller with the mouse: that's the size it has; one of the usual ones was chosen in the game
+            CHECK(keeper.see({1311, 805}, screen, 2.0, is(Kind::Resizable), sizes, 30.0) == Do::Nothing && asked == 2);
+            CHECK(keeper.see({1600, 900}, screen, 2.0, is(Kind::Resizable), sizes, 40.0) == Do::Enlarge && keeper.target() == (Size{3200, 1800}));
+            CHECK(keeper.see({3200, 1744}, screen, 2.0, is(Kind::Resizable), sizes, 40.5) == Do::Nothing); // no room for all of it
+            CHECK(sizes.text() == "3200x1744 1600x900\n2560x1440 1280x720\n");
+            // one that goes back right away wants no other size
+            CHECK(keeper.see({1600, 900}, screen, 2.0, is(Kind::Resizable), sizes, 41.0) == Do::Nothing);
+            CHECK(keeper.see({1600, 900}, screen, 2.0, is(Kind::Resizable), sizes, 400.0) == Do::Nothing);
+
+            // the next start: the game has saved the size
+            WindowKeeper next;
+            CHECK(next.see({1500, 900}, screen, 1.5, is(Kind::Resizable), sizes, 1.0) == Do::Enlarge && next.target() == (Size{2250, 1350}));
+            WindowKeeper saved;
+            sizes.add(1800, 1000, 900, 500);
+            CHECK(saved.see({1800, 1000}, screen, 2.0, is(Kind::Resizable), sizes, 1.0) == Do::Nothing);
+            CHECK(saved.see({1800, 1000}, screen, 2.0, is(Kind::Resizable), sizes, 100.0) == Do::Nothing);
+        }
+        {
+            // a game that goes on drawing what it drew: back to what it was, and that's it
+            WindowKeeper keeper;
+            WindowSizes  sizes;
+            CHECK(keeper.see({1280, 720}, screen, 2.0, is(Kind::Resizable), sizes, 2.0) == Do::Enlarge);
+            CHECK(keeper.see({1280, 720}, screen, 2.0, is(Kind::Resizable), sizes, 4.0) == Do::Nothing);
+            CHECK(keeper.see({1280, 720}, screen, 2.0, is(Kind::Resizable), sizes, 5.1) == Do::Restore && keeper.before() == (Size{1280, 720}));
+            CHECK(keeper.see({1280, 720}, screen, 2.0, is(Kind::Resizable), sizes, 50.0) == Do::Nothing && sizes.text().empty());
+        }
+        {
+            // a window that can't be resized, one that has the size already, a tiny one, and without supersampling
+            WindowKeeper keeper;
+            WindowSizes  sizes;
+            CHECK(keeper.see({1280, 720}, screen, 2.0, is(Kind::Fixed), sizes, 2.0) == Do::TellPlayer && keeper.target() == (Size{2560, 1440}));
+            asked = 0;
+            CHECK(keeper.see({1280, 720}, screen, 2.0, is(Kind::Fixed), sizes, 3.0) == Do::Nothing);
+            CHECK(keeper.see({2560, 1440}, screen, 2.0, is(Kind::Resizable), sizes, 4.0) == Do::Nothing);
+            CHECK(keeper.see({200, 100}, screen, 2.0, is(Kind::Resizable), sizes, 5.0) == Do::Nothing);
+            CHECK(keeper.see({1024, 768}, screen, 1.0, is(Kind::Resizable), sizes, 6.0) == Do::Nothing && asked == 0);
+        }
+
+        // how large a picture is on the screen
+        const auto shown = [](const char* option, uint32_t modeWidth, uint32_t modeHeight, uint32_t w, uint32_t h) {
+            return supersampledOnScreen(parseSupersampling(option), 1920, 1080, modeWidth, modeHeight, w, h) ? std::to_string(w) + "x" + std::to_string(h) : "";
+        };
+        CHECK(shown("2", 0, 0, 3840, 2160) == "1920x1080" && shown("2", 0, 0, 1280, 720) == "640x360" && shown("1.5", 0, 0, 800, 500) == "533x333");
+        // the game has chosen another resolution in fullscreen: that's the whole screen then, and one that is smaller than it isn't for us
+        CHECK(shown("2", 2560, 1440, 2560, 1440) == "1920x1080" && shown("2", 1280, 720, 1280, 720).empty() && shown("2", 1920, 1080, 1920, 1080).empty());
+        CHECK(shown("2560x2160", 0, 0, 2560, 2160) == "1280x1080" && shown("off", 0, 0, 2560, 2160).empty() && shown("2", 0, 0, 0, 5).empty());
+    }
+
     void testLargerScreen()
     {
         // off: nothing changes
@@ -3117,7 +3184,12 @@ namespace
         auto                                             list = modes(proton);
         CHECK(addSupersampledMode(list.data(), list.size() / 220, 220, parseSupersampling("2"), w, h) && w == 3840 && h == 2160);
         for (uint32_t depth : {8u, 16u, 32u})
-            CHECK(sizes(list, depth) == "800x600 1024x768 1280x720 1440x960 3840x2160 1280x1024 960x540 1920x1080 ");
+            CHECK(sizes(list, depth) == "800x600 1024x768 1280x720 2560x1440 3840x2160 1280x1024 960x540 1920x1080 ");
+        // Proton's list for a 1080p screen: larger ones for windows, too, and every size of 16:9 stays
+        list = modes({{640, 480}, {960, 540}, {800, 600}, {1024, 768}, {1600, 1200}, {1280, 720}, {1600, 900}, {1440, 900}, {1680, 1050}, {1440, 960}, {1920, 800}, {1280, 1024}, {1920, 1080}});
+        uint32_t screenW = 0, screenH = 0;
+        CHECK(addSupersampledMode(list.data(), list.size() / 220, 220, parseSupersampling("2"), w, h, &screenW, &screenH) && w == 3840 && screenW == 1920 && screenH == 1080);
+        CHECK(sizes(list, 32) == "640x480 960x540 800x600 1024x768 1600x1200 1280x720 1600x900 1440x900 1680x1050 3200x1800 3840x2160 2560x1440 1920x1080 ");
         // a small screen: the only size to do without has the screen's shape
         list = modes({{1280, 720}, {800, 600}, {640, 480}, {960, 540}});
         CHECK(addSupersampledMode(list.data(), list.size() / 220, 220, parseSupersampling("2"), w, h) && sizes(list, 32) == "1280x720 800x600 640x480 2560x1440 ");
@@ -3859,6 +3931,7 @@ int main(int argc, char** argv)
     testRunRecord();
     testLargerScreen();
     testWindowSizes();
+    testWindowKeeper();
     testTimings();
     testFrameLimiter();
     testShaderHotReload();

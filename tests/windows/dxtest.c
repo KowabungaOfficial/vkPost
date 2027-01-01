@@ -1,10 +1,13 @@
-// A small Direct3D 9, 11 or 12 program like a game: a borderless 320x240 window at 0,0, the top half cleared red
+// A small Direct3D 9, 11 or 12 (or OpenGL) program like a game: a borderless 320x240 window at 0,0, the top half cleared red
 // (204,51,51), the bottom half blue (51,51,204), presented every frame without vsync. Run under Wine with DXVK (D3D9,
 // D3D11) or VKD3D-Proton (D3D12), it presents with Vulkan, so vkPost's layer applies its effects to it.
 //
-//   x86_64-w64-mingw32-gcc -O2 -o dxtest.exe dxtest.c -ld3d9 -ld3d11 -ld3d12 -ldxgi
-//   dxtest.exe --api d3d9|d3d11|d3d12 [--frames N] [--faults 1] [--input 1|2|3] [--depth 1] [--lines 1]
+//   x86_64-w64-mingw32-gcc -O2 -o dxtest.exe dxtest.c -ld3d9 -ld3d11 -ld3d12 -ldxgi -lopengl32 -lgdi32
+//   dxtest.exe --api d3d9|d3d11|d3d12|opengl [--frames N] [--faults 1] [--input 1|2|3] [--depth 1] [--lines 1]
 //             [--size WxH|desktop] [--fullscreen 1] (the display mode changes to that size)
+//             [--window fixed|resizable] (a window with a title instead; --size is its content's. With D3D9, D3D11 and OpenGL
+//             the picture gets another size when the window does, --follow 0: it doesn't)
+//             [--samples N] (OpenGL: a multisampled window) [--gamma 1] (OpenGL: a brighter screen) [--resolutions 1] (lists them)
 //             [--exit MILLISECONDS] (another thread ends the program then, while this one draws)
 //
 // --faults 1: another thread makes invalid memory accesses all the time and handles them, as games and their copy
@@ -23,11 +26,15 @@
 #include <d3d12.h>
 #include <d3dcompiler.h>
 #include <dxgi1_4.h>
+#include <GL/gl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 static int WIDTH = 320, HEIGHT = 240; // --size 640x480
+
+// --window: the size that the window got meanwhile
+static int windowed, follow = 1, newWidth, newHeight;
 
 static const float RED[4]  = {0.8f, 0.2f, 0.2f, 1.0f};
 static const float BLUE[4] = {0.2f, 0.2f, 0.8f, 1.0f};
@@ -128,6 +135,13 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPA
         PostQuitMessage(0);
         return 0;
     }
+    if (message == WM_SIZE && windowed && wParam != SIZE_MINIMIZED && LOWORD(lParam) && HIWORD(lParam))
+    {
+        newWidth  = LOWORD(lParam);
+        newHeight = HIWORD(lParam);
+        printf("client: %dx%d\n", newWidth, newHeight);
+        fflush(stdout);
+    }
     return DefWindowProcA(window, message, wParam, lParam);
 }
 
@@ -140,6 +154,17 @@ static int pumpMessages(void)
             return 0;
         DispatchMessageA(&message);
     }
+    return 1;
+}
+
+// whether the window has another size than the picture
+static int resized(void)
+{
+    if (!windowed || !follow || !newWidth || (newWidth == WIDTH && newHeight == HEIGHT))
+        return 0;
+    WIDTH  = newWidth;
+    HEIGHT = newHeight;
+    printf("picture: %dx%d\n", WIDTH, HEIGHT);
     return 1;
 }
 
@@ -180,10 +205,16 @@ static void runD3D9(HWND window, int frames)
     if (SUCCEEDED(IDirect3D9_GetAdapterIdentifier(d3d, D3DADAPTER_DEFAULT, 0, &adapter)))
         printf("adapter: %s\n", adapter.Description);
 
-    const D3DRECT top    = {0, 0, WIDTH, HEIGHT / 2};
-    const D3DRECT bottom = {0, HEIGHT / 2, WIDTH, HEIGHT};
     for (int frame = 0; frame < frames && pumpMessages(); frame++)
     {
+        if (resized())
+        {
+            parameters.BackBufferWidth  = WIDTH;
+            parameters.BackBufferHeight = HEIGHT;
+            CHECK(IDirect3DDevice9_Reset(device, &parameters));
+        }
+        const D3DRECT top    = {0, 0, WIDTH, HEIGHT / 2};
+        const D3DRECT bottom = {0, HEIGHT / 2, WIDTH, HEIGHT};
         CHECK(IDirect3DDevice9_Clear(device, 1, &top, D3DCLEAR_TARGET, D3DCOLOR_XRGB(204, 51, 51), 1.0f, 0));
         CHECK(IDirect3DDevice9_Clear(device, 1, &bottom, D3DCLEAR_TARGET, D3DCOLOR_XRGB(51, 51, 204), 1.0f, 0));
         if (drawLines)
@@ -266,10 +297,12 @@ static void runD3D11(HWND window, int frames)
         ID3D10Blob_Release(code);
     }
 
-    const D3D11_RECT top    = {0, 0, WIDTH, HEIGHT / 2};
-    const D3D11_RECT bottom = {0, HEIGHT / 2, WIDTH, HEIGHT};
     for (int frame = 0; frame < frames && pumpMessages(); frame++)
     {
+        if (resized())
+            CHECK(IDXGISwapChain_ResizeBuffers(swapchain, 0, WIDTH, HEIGHT, DXGI_FORMAT_UNKNOWN, 0));
+        const D3D11_RECT top    = {0, 0, WIDTH, HEIGHT / 2};
+        const D3D11_RECT bottom = {0, HEIGHT / 2, WIDTH, HEIGHT};
         // with the flip model, buffer 0 is always the current back buffer
         ID3D11Texture2D*        backBuffer = NULL;
         ID3D11RenderTargetView* view       = NULL;
@@ -277,6 +310,21 @@ static void runD3D11(HWND window, int frames)
         CHECK(ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource*) backBuffer, NULL, &view));
         ID3D11DeviceContext1_ClearView(context1, (ID3D11View*) view, RED, &top, 1);
         ID3D11DeviceContext1_ClearView(context1, (ID3D11View*) view, BLUE, &bottom, 1);
+        if (drawLines)
+        {
+            static const float BLACK[4] = {0, 0, 0, 1}, WHITE[4] = {1, 1, 1, 1};
+            D3D11_RECT         lines[256];
+            ID3D11DeviceContext1_ClearView(context1, (ID3D11View*) view, BLACK, &bottom, 1);
+            for (int x = 0, count = 0; x + 1 < WIDTH; x += 2)
+            {
+                lines[count++] = (D3D11_RECT) {x, HEIGHT / 2, x + 1, HEIGHT};
+                if (count == 256 || x + 3 >= WIDTH)
+                {
+                    ID3D11DeviceContext1_ClearView(context1, (ID3D11View*) view, WHITE, lines, count);
+                    count = 0;
+                }
+            }
+        }
         if (drawDepth)
         {
             const D3D11_VIEWPORT viewport = {0, 0, WIDTH, HEIGHT, 0, 1};
@@ -463,6 +511,84 @@ static void runD3D12(HWND window, int frames)
     ID3D12Device_Release(device);
 }
 
+static void fill(int x, int y, int width, int height, float r, float g, float b)
+{
+    glScissor(x, y, width, height);
+    glClearColor(r, g, b, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+}
+
+static int samples, gammaRamp;
+
+static void runOpenGL(HWND window, int frames)
+{
+    HDC                   dc     = GetDC(window);
+    PIXELFORMATDESCRIPTOR format = {sizeof(format), 1, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER, PFD_TYPE_RGBA, 32};
+    int                   number = ChoosePixelFormat(dc, &format);
+    if (samples)
+    {
+        // the function for it comes from a context of another window
+        HWND other   = CreateWindowA("dxtest", "other", WS_POPUP, 0, 0, 8, 8, NULL, NULL, GetModuleHandleA(NULL), NULL);
+        HDC  otherDC = GetDC(other);
+        SetPixelFormat(otherDC, number, &format);
+        HGLRC otherContext = wglCreateContext(otherDC);
+        wglMakeCurrent(otherDC, otherContext);
+        BOOL(WINAPI * choose)(HDC, const int*, const FLOAT*, UINT, int*, UINT*) = (void*) wglGetProcAddress("wglChoosePixelFormatARB");
+        const int wanted[] = {0x2001, 1, 0x2010, 1, 0x2011, 1, 0x2013, 0x202B, 0x2014, 32, 0x2041, 1, 0x2042, samples, 0};
+        UINT      count    = 0;
+        if (!choose || !choose(dc, wanted, NULL, 1, &number, &count) || !count)
+            printf("no multisampled window\n");
+        wglMakeCurrent(NULL, NULL);
+        wglDeleteContext(otherContext);
+        DestroyWindow(other);
+    }
+    SetPixelFormat(dc, number, &format);
+    HGLRC context = wglCreateContext(dc);
+    if (!context || !wglMakeCurrent(dc, context))
+    {
+        printf("no OpenGL context: %lu\n", GetLastError());
+        exit(1);
+    }
+    printf("adapter: %s\n", (const char*) glGetString(GL_RENDERER));
+    if (gammaRamp)
+    {
+        static WORD ramp[3][256];
+        for (int i = 0; i < 256; i++)
+            ramp[0][i] = ramp[1][i] = ramp[2][i] = (WORD) min(65535, i * 257 * 5 / 4);
+        printf("gamma: %d\n", SetDeviceGammaRamp(dc, ramp));
+    }
+    int    viewport[4] = {0};
+    GLenum error       = 0;
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    printf("viewport: %d,%d %dx%d\n", viewport[0], viewport[1], viewport[2], viewport[3]);
+    for (int frame = 0; frame < frames && pumpMessages(); frame++)
+    {
+        resized();
+        glViewport(0, 0, WIDTH, HEIGHT);
+        glEnable(GL_SCISSOR_TEST);
+        fill(0, HEIGHT - HEIGHT / 2, WIDTH, HEIGHT / 2, 0.8f, 0.2f, 0.2f);
+        fill(0, 0, WIDTH, HEIGHT - HEIGHT / 2, 0.2f, 0.2f, 0.8f);
+        for (int x = 0; drawLines && x < WIDTH; x++)
+            fill(x, 0, 1, HEIGHT - HEIGHT / 2, x % 2 ? 0.0f : 1.0f, x % 2 ? 0.0f : 1.0f, x % 2 ? 0.0f : 1.0f);
+        glDisable(GL_SCISSOR_TEST);
+        // the picture is what was drawn
+        unsigned char pixel[4] = {0};
+        if (!samples)
+        {
+            glReadPixels(WIDTH - 1, HEIGHT - 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+            if (pixel[0] != 204 || pixel[1] != 51)
+                printf("wrong: %d,%d,%d\n", pixel[0], pixel[1], pixel[2]);
+        }
+        if (!error && (error = glGetError()) != 0)
+            printf("error: 0x%x\n", error);
+        SwapBuffers(dc);
+        frameDone(frame);
+    }
+    wglMakeCurrent(NULL, NULL);
+    wglDeleteContext(context);
+    ReleaseDC(window, dc);
+}
+
 static volatile LONG faultsStop, faultsHandled, faultsWrong;
 static DWORD WINAPI faultThread(void* unused)
 {
@@ -506,6 +632,7 @@ int main(int argc, char** argv)
     int         frames = 300;
     int         faults = 0;
     int         fullscreen = 0;
+    const char* windowKind = "";
     for (int i = 1; i + 1 < argc; i += 2)
     {
         if (!strcmp(argv[i], "--api"))
@@ -534,6 +661,28 @@ int main(int argc, char** argv)
             exitAfter = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--fullscreen"))
             fullscreen = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--window"))
+            windowKind = argv[i + 1];
+        else if (!strcmp(argv[i], "--follow"))
+            follow = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--samples"))
+            samples = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--gamma"))
+            gammaRamp = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--resolutions") && atoi(argv[i + 1]))
+        {
+            DEVMODEA mode = {0};
+            mode.dmSize   = sizeof(mode);
+            printf("resolutions:");
+            for (DWORD number = 0, width = 0, height = 0; EnumDisplaySettingsA(NULL, number, &mode); number++)
+            {
+                if (mode.dmPelsWidth != width || mode.dmPelsHeight != height)
+                    printf(" %lux%lu", mode.dmPelsWidth, mode.dmPelsHeight);
+                width  = mode.dmPelsWidth;
+                height = mode.dmPelsHeight;
+            }
+            printf("\n");
+        }
     }
 
     if (fullscreen)
@@ -552,7 +701,21 @@ int main(int argc, char** argv)
     windowClass.hInstance     = GetModuleHandleA(NULL);
     windowClass.lpszClassName = "dxtest";
     RegisterClassA(&windowClass);
-    HWND window = CreateWindowA("dxtest", "dxtest", WS_POPUP | WS_VISIBLE, 0, 0, WIDTH, HEIGHT, NULL, NULL, windowClass.hInstance, NULL);
+    HWND window = NULL;
+    if (!strcmp(windowKind, "fixed") || !strcmp(windowKind, "resizable"))
+    {
+        const DWORD style = strcmp(windowKind, "fixed") ? WS_OVERLAPPEDWINDOW : WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        RECT        rect  = {0, 0, WIDTH, HEIGHT};
+        windowed          = 1;
+        AdjustWindowRect(&rect, style, FALSE);
+        const int width = rect.right - rect.left, height = rect.bottom - rect.top;
+        window = CreateWindowA("dxtest", "dxtest", style | WS_VISIBLE, max(0, (GetSystemMetrics(SM_CXSCREEN) - width) / 2), max(0, (GetSystemMetrics(SM_CYSCREEN) - height) / 2), width,
+                               height, NULL, NULL, windowClass.hInstance, NULL);
+    }
+    else
+    {
+        window = CreateWindowA("dxtest", "dxtest", WS_POPUP | WS_VISIBLE, 0, 0, WIDTH, HEIGHT, NULL, NULL, windowClass.hInstance, NULL);
+    }
     gameWindow = window;
     printf("api: %s\n", api);
     fflush(stdout);
@@ -566,6 +729,8 @@ int main(int argc, char** argv)
         runD3D11(window, frames);
     else if (!strcmp(api, "d3d12"))
         runD3D12(window, frames);
+    else if (!strcmp(api, "opengl"))
+        runOpenGL(window, frames);
     else
     {
         printf("unknown api %s\n", api);
@@ -580,6 +745,11 @@ int main(int argc, char** argv)
         else
             printf("faults handled: %ld\n", (long) faultsHandled);
     }
+    RECT  client = {0};
+    POINT origin = {0, 0};
+    GetClientRect(window, &client);
+    ClientToScreen(window, &origin);
+    printf("last: %ldx%ld at %ld,%ld, picture %dx%d\n", client.right, client.bottom, origin.x, origin.y, WIDTH, HEIGHT);
     DestroyWindow(window);
     printf("frames done\n");
     return 0;

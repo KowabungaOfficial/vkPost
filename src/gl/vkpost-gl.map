@@ -24,6 +24,8 @@
         qsort;
         NtSetValueKey;
         vkPostAddsModes;
+        vkPostWindowsMode;
+        vkPostWindowsScreen;
         vkPostGlZinkUsesVulkanLayer;
         XOpenDisplay;
         XCloseDisplay;

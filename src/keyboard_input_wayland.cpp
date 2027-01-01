@@ -1165,13 +1165,13 @@ namespace vkPost
         return width > 0 && height > 0;
     }
 
-    std::vector<std::pair<uint32_t, uint32_t>> waylandScreenSizes()
+    std::vector<WaylandScreenSize> waylandScreenSizes()
     {
-        std::lock_guard<std::mutex>                lock(waylandMutex);
-        std::vector<std::pair<uint32_t, uint32_t>> sizes;
+        std::lock_guard<std::mutex>    lock(waylandMutex);
+        std::vector<WaylandScreenSize> sizes;
         if (wayland.display && updateScreens())
             for (const Screens::Screen& screen : screens.screens)
-                sizes.emplace_back(screen.shownWidth(), screen.shownHeight());
+                sizes.push_back({screen.shownWidth(), screen.shownHeight(), screen.unit()});
         return sizes;
     }
 

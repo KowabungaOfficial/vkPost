@@ -12,7 +12,6 @@
 #include <map>
 #include <mutex>
 #include <set>
-#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -824,13 +823,6 @@ namespace
         return folder.empty() ? "" : folder.substr(0, folder.rfind('/')) + "/no-x11-" + RunRecord::fileName(currentAppName());
     }
 
-    // the sizes of a game's windows that it got to see and didn't choose, see WindowSizes
-    std::string windowSizesFile()
-    {
-        const std::string folder = RunRecord::folder();
-        return folder.empty() ? "" : folder.substr(0, folder.rfind('/')) + "/windows-" + RunRecord::fileName(currentAppName());
-    }
-
     // a program connects to the X server: with a larger screen?
     void connected(Display* display, const std::string& caller)
     {
@@ -871,12 +863,8 @@ namespace
         added->screen     = numbers;
         added->rootWidth  = screen->width;
         added->rootHeight = screen->height;
-        if (std::ifstream sizes(windowSizesFile()); sizes && !games.on())
-        {
-            std::stringstream text;
-            text << sizes.rdbuf();
-            added->windowSizes.parse(text.str());
-        }
+        if (!games.on())
+            added->windowSizes = WindowSizes::load();
         for (int i = 0; i < ScreenCount(display); i++)
             added->roots.insert(ScreenOfDisplay(display, i)->root);
         int opcode = 0, events = 0, errors = 0;
@@ -1170,8 +1158,8 @@ namespace vkPost::gl::x11screen
     {
         if (!active())
             return false;
-        std::string sizes;
-        bool        found = false;
+        WindowSizes sizes;
+        bool        save = false, found = false;
         // (a game can have one connection for its windows and another one for OpenGL: Allegro 5 does)
         for (const bool any : {false, true})
         {
@@ -1220,22 +1208,16 @@ namespace vkPost::gl::x11screen
                     else if (++info->steady == 60 && ((window && c->windowSizes.add(told.width, told.height, info->realWidth, info->realHeight)) || c->windowSizesChanged))
                     {
                         c->windowSizesChanged = false;
-                        sizes                 = c->windowSizes.text();
+                        sizes                 = c->windowSizes;
+                        save                  = true;
                     }
                 }
                 found = told.width > 0 && told.height > 0;
                 break;
             }
         }
-        if (!sizes.empty())
-        {
-            if (const std::string file = windowSizesFile(); !file.empty())
-            {
-                std::error_code error;
-                std::filesystem::create_directories(std::filesystem::path(file).parent_path(), error);
-                std::ofstream(file, std::ios::trunc) << sizes;
-            }
-        }
+        if (save)
+            sizes.save();
         return found;
     }
 

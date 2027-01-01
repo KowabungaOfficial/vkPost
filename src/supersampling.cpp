@@ -9,6 +9,7 @@
 #include <locale>
 #include <sstream>
 #include <utility>
+#include <vector>
 
 namespace vkPost
 {
@@ -100,7 +101,8 @@ namespace vkPost
         }
     } // namespace
 
-    bool addSupersampledMode(void* modes, size_t count, size_t size, const Supersampling& supersampling, uint32_t& width, uint32_t& height)
+    bool addSupersampledMode(void* modes, size_t count, size_t size, const Supersampling& supersampling, uint32_t& width, uint32_t& height,
+                             uint32_t* screenWidth, uint32_t* screenHeight)
     {
         if (!modes || size != modeBytes || count < 2 || count > 10000 || !supersampling.on())
             return false;
@@ -127,32 +129,81 @@ namespace vkPost
         if (width <= screenW && height <= screenH)
             return false;
 
+        if (screenWidth && screenHeight)
+        {
+            *screenWidth  = screenW;
+            *screenHeight = screenH;
+        }
+
+        const auto shapeOfScreen = [&](uint32_t w, uint32_t h) { return uint64_t(w) * screenH == uint64_t(h) * screenW; };
+        const auto has           = [&](uint32_t w, uint32_t h) {
+            for (size_t i = 0; i < count; i++)
+                if (valueAt<uint32_t>(bytes + i * size, modeWidthAt) == w && valueAt<uint32_t>(bytes + i * size, modeHeightAt) == h)
+                    return true;
+            return false;
+        };
         // Proton's sizes that hardly any screen has, in the order they are missed least
         static const std::pair<uint32_t, uint32_t> odd[] = {{1920, 800}, {3840, 1600}, {1440, 960}, {1920, 1280}, {2560, 1080}, {1280, 1024}, {960, 540}, {1440, 900}};
-        // first one of another shape than the screen's, which would have black bars; a small screen may only have one of its own
-        for (const bool sameShape : {false, true})
-        {
+        // one of them (every entry of it) becomes this one
+        const auto change = [&](uint32_t newW, uint32_t newH, bool sameShape) {
             for (const auto& [oddW, oddH] : odd)
             {
                 // (a screen that stands upright has them turned)
                 const uint32_t w = screenW >= screenH ? oddW : oddH, h = screenW >= screenH ? oddH : oddW;
-                if ((w == screenW && h == screenH) || (uint64_t(w) * screenH == uint64_t(h) * screenW) != sameShape)
+                if ((w == screenW && h == screenH) || shapeOfScreen(w, h) != sameShape || !has(w, h))
                     continue;
-                bool changed = false;
                 for (size_t i = 0; i < count; i++)
                 {
                     unsigned char* mode = bytes + i * size;
                     if (valueAt<uint32_t>(mode, modeWidthAt) != w || valueAt<uint32_t>(mode, modeHeightAt) != h)
                         continue;
-                    std::memcpy(mode + modeWidthAt, &width, sizeof(width));
-                    std::memcpy(mode + modeHeightAt, &height, sizeof(height));
-                    changed = true;
+                    std::memcpy(mode + modeWidthAt, &newW, sizeof(newW));
+                    std::memcpy(mode + modeHeightAt, &newH, sizeof(newH));
                 }
-                if (changed)
-                    return true;
+                return true;
             }
+            return false;
+        };
+        // the sizes that windows mostly have: the largest two of the screen's shape in the list, but for the screen's own
+        std::vector<std::pair<uint32_t, uint32_t>> windows;
+        for (size_t i = 0; i < count; i++)
+        {
+            const uint32_t w = valueAt<uint32_t>(bytes + i * size, modeWidthAt), h = valueAt<uint32_t>(bytes + i * size, modeHeightAt);
+            if (shapeOfScreen(w, h) && w < screenW && std::find(windows.begin(), windows.end(), std::pair(w, h)) == windows.end())
+                windows.emplace_back(w, h);
         }
-        return false;
+        std::sort(windows.rbegin(), windows.rend());
+        // first one of another shape than the screen's, which would have black bars; a small screen may only have one of its own
+        if (!change(width, height, false) && !change(width, height, true))
+            return false;
+        for (size_t i = 0, added = 0; i < windows.size() && added < 2; i++)
+        {
+            const uint32_t w = uint32_t(std::lround(double(windows[i].first) * width / screenW / 2)) * 2, h = uint32_t(std::lround(double(windows[i].second) * height / screenH / 2)) * 2;
+            if (!has(w, h) && uint64_t(w) * h > uint64_t(screenW) * screenH && change(w, h, false))
+                added++;
+        }
+        return true;
+    }
+
+    bool supersampledOnScreen(const Supersampling& supersampling, uint32_t screenWidth, uint32_t screenHeight, uint32_t modeWidth, uint32_t modeHeight,
+                              uint32_t& width, uint32_t& height)
+    {
+        if (!supersampling.on() || !screenWidth || !screenHeight || !width || !height)
+            return false;
+        if (!modeWidth || !modeHeight)
+        {
+            modeWidth  = screenWidth;
+            modeHeight = screenHeight;
+            supersampling.scale(modeWidth, modeHeight);
+            modeWidth += modeWidth & 1;
+            modeHeight += modeHeight & 1;
+        }
+        const double times = std::min(double(screenWidth) / modeWidth, double(screenHeight) / modeHeight);
+        if (times > 0.999)
+            return false;
+        width  = std::max(1u, uint32_t(std::lround(width * times)));
+        height = std::max(1u, uint32_t(std::lround(height * times)));
+        return true;
     }
 
     namespace

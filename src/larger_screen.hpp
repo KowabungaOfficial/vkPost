@@ -73,6 +73,9 @@ namespace vkPost
         // a line for each: "2000x1200 1000x600"
         std::string text() const;
         void        parse(const std::string& text);
+        // this program's, <cache folder>/vkPost/windows-<name>
+        static WindowSizes load();
+        void               save() const;
 
         static constexpr size_t most = 32;
 

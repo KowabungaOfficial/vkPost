@@ -18,6 +18,11 @@ namespace vkPost::gl
     // resolutions larger than the desktop's. Resolutions that a game chooses later stay as they are.
     // True if value (bytes of it, at most 256) was filled with what has to be written instead of data
     bool largerDesktop(const void* key, const char16_t* name, size_t nameBytes, const void* data, size_t bytes, void* value, const void* caller) noexcept;
+    // How large the screen and the Windows desktop are, for the program that looks at the list of resolutions. False before it
+    // did, and if the desktop isn't larger
+    bool windowsScreen(uint32_t& width, uint32_t& height, uint32_t& desktopWidth, uint32_t& desktopHeight) noexcept;
+    // the resolution that this program gave the Windows desktop the last time, 0x0 if it didn't
+    void windowsMode(uint32_t& width, uint32_t& height) noexcept;
 } // namespace vkPost::gl
 
 #endif // SUPERSAMPLED_MODES_HPP_INCLUDED

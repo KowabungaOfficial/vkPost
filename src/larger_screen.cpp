@@ -4,7 +4,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
+
+#include "app_info.hpp"
+#include "run_record.hpp"
 
 namespace vkPost
 {
@@ -136,6 +141,37 @@ namespace vkPost
         }
         for (size_t i = read.size(); i-- > 0;)
             add(read[i].width, read[i].height, read[i].realWidth, read[i].realHeight);
+    }
+
+    namespace
+    {
+        std::string windowSizesFile()
+        {
+            const std::string folder = RunRecord::folder();
+            return folder.empty() ? "" : folder.substr(0, folder.rfind('/')) + "/windows-" + RunRecord::fileName(currentAppName());
+        }
+    } // namespace
+
+    WindowSizes WindowSizes::load()
+    {
+        WindowSizes   sizes;
+        std::ifstream file(windowSizesFile());
+        if (file)
+        {
+            std::stringstream text;
+            text << file.rdbuf();
+            sizes.parse(text.str());
+        }
+        return sizes;
+    }
+    void WindowSizes::save() const
+    {
+        const std::string file = windowSizesFile();
+        if (file.empty())
+            return;
+        std::error_code error;
+        std::filesystem::create_directories(std::filesystem::path(file).parent_path(), error);
+        std::ofstream(file, std::ios::trunc) << text();
     }
 
     void LargerPointer::warp(const LargerScreen& screen, uint64_t window, int largerX, int largerY, int& realX, int& realY, double now)

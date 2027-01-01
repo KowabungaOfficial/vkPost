@@ -542,6 +542,17 @@ VKPOST_EXPORT int32_t NtSetValueKey(void* key, const WindowsString* name, uint32
     return real(key, name, index, type, data, bytes);
 }
 
+// for the Vulkan layer: the size of the Windows desktop, see supersampled_modes.hpp
+VKPOST_EXPORT void vkPostWindowsMode(uint32_t* width, uint32_t* height)
+{
+    windowsMode(*width, *height);
+}
+
+VKPOST_EXPORT int vkPostWindowsScreen(uint32_t* width, uint32_t* height, uint32_t* desktopWidth, uint32_t* desktopHeight)
+{
+    return windowsScreen(*width, *height, *desktopWidth, *desktopHeight);
+}
+
 // how the Vulkan layer knows that this library is here
 VKPOST_EXPORT int vkPostAddsModes()
 {
