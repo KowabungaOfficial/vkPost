@@ -26,6 +26,7 @@ unit_tests = executable('vkpost-unit-tests',
     '../src/screenshot.cpp',
     '../src/avif_writer.cpp',
     '../src/settings.cpp',
+    '../src/setting_check.cpp',
     '../src/supersampling.cpp',
     '../src/larger_screen.cpp',
     '../src/wine_window.cpp',
@@ -89,6 +90,11 @@ if vulkan_dep.found()
             install : false)
     endif
 endif
+
+# a controller for tests/controls_test.py, on computers without one
+shared_library('vkpost-test-controller', 'controller_library.c',
+    dependencies : [dependency('dl')],
+    install : false)
 
 # the built-in effects on images of SDR and HDR swapchains, with the layer's own objects (needs a Vulkan device)
 if vulkan_dep.found()

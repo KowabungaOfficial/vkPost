@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.6.2
+
+Every setting was tested in Vulkan and OpenGL programs: at the start, changed with the config and with `vkpost set` while the program runs, at its lowest and highest value, with values that are wrong, and in SDR, HDR10 and scRGB.
+
+### New
+- Settings that do nothing are told: a name that is nearly one of vkPost's (`casSharpnes`) or a value that a setting can't have (`casSharpness = 0,8`) shows a message in the game, with what was probably meant. `vkpost doctor` lists them, and `vkpost set` ends with an error
+- Keys by the names people use, in any letter case: `Ctrl+F12`, `PageUp`, `Esc`, `Enter`, `Numpad1`, `home`. Before, only X11's names worked (`Control_L`, `Prior`, `Escape`), and any other name turned the key off
+- `effects = Colourfulness` finds the `Colourfulness.fx` of `reshadeIncludePath` and of the downloaded shaders without a line for it
+
+### Fixed
+- `debandThreshold = 0` and `debandWeber = 0`, which the settings menu offers, filled the screen with garbage
+- SMAA with `smaaEdgeDetection = depth` looked at the depth between the pixels: it missed edges and found others half a pixel beside them
+- `~/` works in every path: `lutFile`, shader files, ReShade presets, `reshadeIncludePath` and `reshadeTexturePath`. Before, only in some
+- A ReShade shader whose setting has the name of its effect (`effects = Vibrance` with `Vibrance = /path/Vibrance.fx`) got 0 for it and did nothing
+- A value that isn't a number gave ReShade shaders and TAA a 0. Now their default is used. The values of TAA, CMAA2 and the HUD protection stay within their range, and the choices of a ReShade shader can be written by their names, as the menu shows them
+- F10 was pressed, too, when the key of another action was Ctrl+F10. The same for controller buttons
+- `presetKey = End`, the example of the config file, also opened the settings menu, whose key it is unless you set another one. A key that you choose for something is only that now
+- In native Wayland games, keys written as capital letters and the digits of the number pad never worked, and letters not with a first keyboard layout without them
+- A `vkpost set` of more than 512 characters was thrown away without a word
+- `vkpost set supersampling=2560x1440` was refused, `vkpost set fpsLimit=59.94` set 60, and `crtBeamGamma` changed only with the next start of the game
+- The settings menu showed 0.8 for `upscaleSharpness` with NIS and temporal upscaling, and 0.75 for `renderScale` with integer upscaling, which are 0.5 unless you set them. One step down from a value below the menu's range was a jump up
+- `retroarchLibrary` set while the game runs is used. `performanceKeep` takes effects in any letter case, and `bypassApps` a Windows game also with `.exe`
+- The config file named wrong defaults for CAS, FXAA and SMAA. It says now what its own values are and what applies without the line, and has `splitViewOnLaunch`, `screenshotAtFrame`, `timingsButton` and `reloadButton`
+
+### Tests
+- `tests/settings_test.py`: every setting of every effect, in Vulkan and OpenGL, at the start and live, many at once, and SMAA's depth settings. The effect tests do the same in HDR10 and scRGB
+- `tests/controls_test.py`: keys, controller buttons (with a controller made for the test), messages, the before/after view, screenshots, reloading, the frame rate limit, the performance mode, presets, languages and which games are left alone
+- `tests/check_settings.py`: each setting of the code is in the config file and the README, with its real default
+- Games that are HDR themselves, with every effect, scaling, generated frames and HDR screenshots
+
+### Packages
+- The Gentoo overlay has the ebuild of 1.6.1
+
 ## 1.6.1
 
 ### Fixed

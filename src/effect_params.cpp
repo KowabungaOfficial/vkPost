@@ -59,9 +59,9 @@ namespace vkPost
     SpecConstants fxaaConstants(Config* config, uint32_t width, uint32_t height, bool scrgb)
     {
         SpecConstants constants;
-        constants.addFloat(config->getOption<float>("fxaaQualitySubpix", 0.75f));
-        constants.addFloat(config->getOption<float>("fxaaQualityEdgeThreshold", 0.125f));
-        constants.addFloat(config->getOption<float>("fxaaQualityEdgeThresholdMin", 0.0312f));
+        constants.addFloat(std::clamp(config->getOption<float>("fxaaQualitySubpix", 0.75f), 0.0f, 1.0f));
+        constants.addFloat(std::clamp(config->getOption<float>("fxaaQualityEdgeThreshold", 0.125f), 0.0f, 1.0f));
+        constants.addFloat(std::clamp(config->getOption<float>("fxaaQualityEdgeThresholdMin", 0.0312f), 0.0f, 1.0f));
         constants.addFloat(static_cast<float>(width));
         constants.addFloat(static_cast<float>(height));
         constants.addInt(scrgb ? 1 : 0); // colorEncoding
@@ -313,17 +313,17 @@ namespace vkPost
         constants.addFloat(static_cast<float>(height));
         constants.addFloat(1.0f / width);
         constants.addFloat(1.0f / height);
-        constants.addFloat(config->getOption<float>("smaaThreshold", 0.05f));
-        constants.addFloat(config->getOption<float>("smaaDepthThreshold", 0.01f));
-        constants.addInt(config->getOption<int32_t>("smaaMaxSearchSteps", 32));
-        constants.addInt(config->getOption<int32_t>("smaaMaxSearchStepsDiag", 16));
-        constants.addInt(config->getOption<int32_t>("smaaCornerRounding", 25));
+        constants.addFloat(std::clamp(config->getOption<float>("smaaThreshold", 0.05f), 0.0f, 0.5f));
+        constants.addFloat(std::clamp(config->getOption<float>("smaaDepthThreshold", 0.01f), 0.0f, 1.0f));
+        constants.addInt(std::clamp(config->getOption<int32_t>("smaaMaxSearchSteps", 32), 0, 112));
+        constants.addInt(std::clamp(config->getOption<int32_t>("smaaMaxSearchStepsDiag", 16), 0, 20));
+        constants.addInt(std::clamp(config->getOption<int32_t>("smaaCornerRounding", 25), 0, 100));
         // depth settings
-        constants.addInt(config->getOption<int32_t>("depthInputIsUpsideDown", 0));
-        constants.addInt(config->getOption<int32_t>("depthInputIsReverse", 0));
-        constants.addInt(config->getOption<int32_t>("depthInputIsLogarithmic", 0));
+        constants.addInt(config->getOption<bool>("depthInputIsUpsideDown", false) ? 1 : 0);
+        constants.addInt(config->getOption<bool>("depthInputIsReverse", false) ? 1 : 0);
+        constants.addInt(config->getOption<bool>("depthInputIsLogarithmic", false) ? 1 : 0);
         constants.addFloat(config->getOption<float>("depthMultiplier", 1.0f));
-        constants.addFloat(config->getOption<float>("depthLinearizationFarPlane", 1000.f));
+        constants.addFloat(std::max(config->getOption<float>("depthLinearizationFarPlane", 1000.f), 1.0f)); // (the near one is at 1)
         constants.addInt(scrgb ? 1 : 0); // colorEncoding (14), of the edge detection
         return settings;
     }

@@ -24,6 +24,7 @@
 #include "number_text.hpp"
 #include "reshade_common.hpp"
 #include "screenshot.hpp"
+#include "setting_check.hpp"
 #include "translations.hpp"
 #if VKPOST_XCB
 #include "x11_client.hpp"
@@ -68,14 +69,49 @@ namespace vkPost
         return list;
     }
 
-    std::string chainSummary(const std::string& prefix, const std::vector<std::string>& names, const std::vector<std::string>& errors)
+    namespace
+    {
+        // the first of them, each on a line
+        std::string problemLines(const std::vector<std::string>& problems)
+        {
+            std::string  text;
+            const size_t most = 4;
+            for (size_t i = 0; i < problems.size() && i < most; i++)
+                text += "\n" + printableText(problems[i], 160);
+            if (problems.size() > most)
+                text += "\n... (" + std::to_string(problems.size() - most) + " more: vkpost doctor)";
+            return text;
+        }
+    } // namespace
+
+    std::string chainSummary(const std::string& prefix, const std::vector<std::string>& names, const std::vector<std::string>& errors,
+                             const std::vector<std::string>& problems)
     {
         std::string text = prefix + effectList(names);
         for (const auto& error : errors)
         {
             text += "\nfailed: " + error;
         }
-        return text;
+        return text + problemLines(problems);
+    }
+
+    std::vector<std::string> RuntimeControl::configProblems(Config* config) const
+    {
+        std::vector<std::string> problems;
+        for (const auto& [key, value] : config->activeOptions())
+        {
+            // (upscale, supersampling and frameGeneration say so themselves when they are used)
+            if (key == "upscale" || key == "supersampling" || key == "frameGeneration")
+                continue;
+            const std::string uniform = "." + key;
+            if (std::any_of(settings.begin(), settings.end(), [&](const Setting& s) {
+                    return s.key.size() > uniform.size() && s.key.compare(s.key.size() - uniform.size(), uniform.size(), uniform) == 0;
+                }))
+                continue;
+            if (std::string problem = settingProblem(config, key, value); !problem.empty())
+                problems.push_back(std::move(problem));
+        }
+        return problems;
     }
 
     bool isBypassed(Config* config)
@@ -86,7 +122,10 @@ namespace vkPost
         }
         for (const auto& app : config->getOption<std::vector<std::string>>("bypassApps", {}))
         {
-            if (toLowerCopy(app) == toLowerCopy(config->getAppName()))
+            // (a Windows game is called by its program's name without .exe)
+            const std::string lower = toLowerCopy(app);
+            const std::string name  = toLowerCopy(config->getAppName());
+            if (lower == name || lower == name + ".exe")
             {
                 return true;
             }
@@ -118,17 +157,31 @@ namespace vkPost
         return printable;
     }
 
+    namespace
+    {
+        // why there's nothing to switch to, "" if there is
+        std::string presetProblem(Config* config, const std::string& request)
+        {
+            const auto& presets = config->getPresetNames();
+            if (presets.empty())
+                return "no presets: add [name] sections to the config";
+            const std::string lower = toLowerCopy(request);
+            for (const char* word : {"", "next", "previous", "prev", "default"})
+                if (lower == word)
+                    return {};
+            return std::find(presets.begin(), presets.end(), request) != presets.end() ? std::string() : "no preset " + printableText(request, 80);
+        }
+    } // namespace
+
     PresetSwitch switchPreset(Config* config, const std::string& request)
     {
         PresetSwitch result;
         const auto&  presets = config->getPresetNames();
         const std::string name = request;
         const std::string lower = toLowerCopy(name);
-        if (presets.empty())
-        {
-            result.error = "no presets: add [name] sections to the config";
+        result.error = presetProblem(config, request);
+        if (!result.error.empty())
             return result;
-        }
         const std::string current = config->getActivePreset();
         auto              it      = std::find(presets.begin(), presets.end(), current);
         std::string       next;
@@ -144,14 +197,9 @@ namespace vkPost
         {
             next = "";
         }
-        else if (std::find(presets.begin(), presets.end(), name) != presets.end())
-        {
-            next = name;
-        }
         else
         {
-            result.error = "no preset " + printableText(name, 80);
-            return result;
+            next = name;
         }
         config->setActivePreset(next);
         result.switched = true;
@@ -162,15 +210,21 @@ namespace vkPost
     void KeyAction::set(const std::string& keys, const std::string& buttons)
     {
         binding = parseKeyBinding(keys);
-        pad     = buttons.empty() ? GamepadBinding{} : parseGamepadBinding(buttons);
+        const std::string none = toLowerCopy(buttons);
+        pad = none.empty() || none == "none" || none == "off" ? GamepadBinding{} : parseGamepadBinding(buttons);
     }
 
     bool KeyAction::pressed(const KeyboardState& keyboard, const GamepadState& gamepad)
     {
-        bool down    = (binding.valid() && keyboard.isPressed(binding)) || (pad.valid() && gamepad.isPressed(pad));
-        bool pressed = down && !held;
-        held         = down;
-        return pressed;
+        const bool keys    = binding.valid() && keyboard.isPressed(binding);
+        const bool buttons = pad.valid() && gamepad.isPressed(pad);
+        const bool pressed = (keys || buttons) && !held;
+        held               = keys || buttons;
+        if (!pressed)
+            return false;
+        const bool otherKeys    = keys && std::any_of(longer.begin(), longer.end(), [&](const KeyBinding& other) { return keyboard.isPressed(other); });
+        const bool otherButtons = buttons && std::any_of(longerPads.begin(), longerPads.end(), [&](const GamepadBinding& other) { return gamepad.isPressed(other); });
+        return !otherKeys && !otherButtons;
     }
 
     bool KeyAction::repeated(const KeyboardState& keyboard, const GamepadState& gamepad, uint64_t now)
@@ -201,6 +255,37 @@ namespace vkPost
         splitKey.set(config->getOption<std::string>("splitKey", ""), button("splitButton"));
         timingsKey.set(config->getOption<std::string>("timingsKey", ""), button("timingsButton"));
         menuKey.set(config->getOption<std::string>("menuKey", "End"), button("menuButton"));
+        // A key that somebody chose for an action is that action's: the keys that toggle the effects and open the menu unless
+        // the config has others (Home and End) give way. Two actions with the same key of the config's both happen.
+        const std::pair<KeyAction*, const char*> actions[] = {{&toggleKey, "toggleKey"}, {&menuKey, "menuKey"}, {&reloadKey, "reloadKey"}, {&presetKey, "presetKey"},
+                                                              {&screenshotKey, "screenshotKey"}, {&splitKey, "splitKey"}, {&timingsKey, "timingsKey"}};
+        for (const auto& [action, name] : actions)
+        {
+            for (const auto& [other, otherName] : actions)
+            {
+                if (action == other || !action->binding.valid() || action->binding.keySyms != other->binding.keySyms)
+                    continue;
+                if ((action == &toggleKey || action == &menuKey) && !config->hasOption(name))
+                {
+                    Logger::info(std::string(otherName) + " is " + other->binding.name + ": " + name + " has no key, set another one to have it");
+                    action->binding = {};
+                }
+                else if (action < other && config->hasOption(name) && config->hasOption(otherName))
+                    Logger::warn(std::string(name) + " and " + otherName + " are the same key, " + action->binding.name);
+            }
+        }
+        for (const auto& [action, name] : actions)
+        {
+            action->longer.clear();
+            action->longerPads.clear();
+            for (const auto& [other, otherName] : actions)
+            {
+                if (action->binding.isPartOf(other->binding))
+                    action->longer.push_back(other->binding);
+                if (action->pad.isPartOf(other->pad))
+                    action->longerPads.push_back(other->pad);
+            }
+        }
         // the menu with a controller: the D-pad, LB and RB for the effects, Y back to the default, Start saves
         menuUp.set("Up", "DpadUp");
         menuDown.set("Down", "DpadDown");
@@ -379,6 +464,8 @@ namespace vkPost
             Logger::err(text);
         else
             Logger::info(text);
+        if (error && inCommands)
+            commandErrors += (commandErrors.empty() ? "" : "; ") + printableText(text, 300);
         message        = withoutMarkup(text); // file names and settings from outside can't change how it looks
         messageUntilNs = nowNs() + osdDurationNs * (error ? 2 : 1);
     }
@@ -391,12 +478,13 @@ namespace vkPost
         applyConfig(config);
         lastConfigCheckNs = nowNs();
 
-        if (!effectErrors.empty())
+        const std::vector<std::string> problems = configProblems(config);
+        if (!effectErrors.empty() || !problems.empty())
         {
-            std::string text = "vkPost: some effects could not be loaded";
+            std::string text = effectErrors.empty() ? "vkPost: settings that do nothing" : "vkPost: some effects could not be loaded";
             for (const auto& error : effectErrors)
                 text += "\nfailed: " + error;
-            notify(text, true);
+            notify(text + problemLines(problems), true);
         }
         else if (config->getOption<bool>("osdOnLaunch", false))
         {
@@ -500,8 +588,12 @@ namespace vkPost
             if (!remote)
                 remote = std::make_unique<RemoteControl>(api);
             const std::vector<std::string> commands = remote->poll(now);
+            if (!commands.empty())
+                commandErrors.clear();
+            inCommands = true;
             for (const auto& command : commands)
                 runCommand(command, reload, preset, config);
+            inCommands = false;
             commandsDone += commands.size();
             // a preset switch or reload happens after this returns, so the state after commands goes out next frame
             if (commands.empty() && (publishNextFrame || now - lastPublishNs > 100000000))
@@ -624,6 +716,11 @@ namespace vkPost
         }
         else if (verb == "preset")
         {
+            if (const std::string problem = config ? presetProblem(config, rest) : std::string(); !problem.empty())
+            {
+                notify(problem, true);
+                return;
+            }
             presetRequest = rest;
             preset        = true;
         }
@@ -664,22 +761,33 @@ namespace vkPost
                 if (setting != settings.end())
                 {
                     Setting changed = *setting;
-                    if (!changed.parse(v))
+                    if (changed.parse(v))
                     {
-                        notify("set: " + printableText(v, 60) + " isn't a value for " + k, true);
+                        changeSetting(config, changed);
+                    }
+                    else if (k == "supersampling" && settingProblem(config, k, v).empty())
+                    {
+                        // 2560x1440 or 1.3, which the menu doesn't have (it shows the nearest of its own)
+                        config->setOverride(k, v);
+                        queueRebuild("", nowNs());
+                    }
+                    else
+                    {
+                        const std::string problem = settingProblem(config, k, v);
+                        notify("set: " + (problem.empty() ? printableText(v, 60) + " isn't a value for " + k : printableText(problem, 200)), true);
                         continue;
                     }
-                    changeSetting(config, changed);
                 }
                 else
                 {
                     // a built-in effect's option is checked also when that effect isn't in use: it would be saved as it is
                     Setting builtin;
-                    if (findBuiltinSetting(config, k, builtin) && !builtin.parse(v))
+                    if (const std::string problem = settingProblem(config, k, v); !problem.empty())
                     {
-                        notify("set: " + printableText(v, 60) + " isn't a value for " + k, true);
+                        notify("set: " + printableText(problem, 200), true);
                         continue;
                     }
+                    findBuiltinSetting(config, k, builtin);
                     config->setOverride(k, v);
                     if (builtin.effect == generalSettingsGroup && builtin.live)
                         applyGeneralOptions(config);
@@ -773,7 +881,7 @@ namespace vkPost
                + (effectsEnabled ? "on" : "off") + "\npreset=" + config->getActivePreset() + "\npresets=" + presets
                + "\nchain=" + chain + "\nlisted=" + listed + "\npaused=" + performance.pausedNames(",") + "\nsplit=" + (splitView ? "on" : "off") + "\ntimings=" + (showTimings ? "on" : "off")
                + "\nmenu=" + (menuOpen ? "on" : "off") + "\nchanged=" + changed + "\nversion=" VKPOST_VERSION "\ncommands="
-               + std::to_string(commandsDone) + "\n";
+               + std::to_string(commandsDone) + "\nerror=" + commandErrors + "\n";
     }
 
     void RuntimeControl::reportScreenshots()

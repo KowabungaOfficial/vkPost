@@ -22,9 +22,8 @@ namespace vkPost
 {
     namespace
     {
-        // a command file is small; anything bigger isn't one of ours, nor is a longer line
-        constexpr std::uintmax_t maxCommandSize = 4096;
-        constexpr size_t         maxLineLength  = 512;
+        // a command file is small (the longest sets every setting there is at once); anything bigger isn't one of ours
+        constexpr std::uintmax_t maxCommandSize = 16384;
 
         bool lockFree(const std::filesystem::path& lockFile)
         {
@@ -213,7 +212,10 @@ namespace vkPost
         std::sort(files.begin(), files.end());
         for (const auto& file : files)
         {
-            if (std::filesystem::file_size(file, error) <= maxCommandSize && !error)
+            const std::uintmax_t size = std::filesystem::file_size(file, error);
+            if (!error && size > maxCommandSize)
+                Logger::warn("a command of " + std::to_string(size) + " bytes is too long");
+            if (!error && size <= maxCommandSize)
             {
                 std::ifstream     stream(file);
                 std::stringstream text;
@@ -222,7 +224,7 @@ namespace vkPost
                 for (std::string line; std::getline(lines, line);)
                 {
                     line = trim(line);
-                    if (!line.empty() && line.size() <= maxLineLength)
+                    if (!line.empty())
                         commands.push_back(line);
                 }
             }

@@ -57,6 +57,9 @@ namespace vkPost
     // the setting of a built-in effect's option (casSharpness), whether that effect is in use or not; false for others
     bool findBuiltinSetting(Config* config, const std::string& key, Setting& setting);
 
+    // the names of the settings of the menu: vkPost's own and the built-in effects'
+    std::vector<std::string> menuSettingNames();
+
     // A line per setting, tab separated, for the remote control's settings file and `vkpost settings`:
     //   effect key type components value min max step label choices(|-separated) live
     std::string settingsText(const std::vector<Setting>& settings);

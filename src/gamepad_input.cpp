@@ -101,6 +101,24 @@ namespace vkPost
         }
     } // namespace
 
+    bool isGamepadBinding(const std::string& text)
+    {
+        std::stringstream stream(text);
+        std::string       part;
+        bool              any = false;
+        while (std::getline(stream, part, '+'))
+        {
+            part.erase(0, part.find_first_not_of(" \t"));
+            part.erase(part.find_last_not_of(" \t") + 1);
+            if (part.empty())
+                continue;
+            if (buttonCode(part) < 0)
+                return false;
+            any = true;
+        }
+        return any;
+    }
+
     GamepadBinding parseGamepadBinding(const std::string& text)
     {
         GamepadBinding binding;
@@ -123,6 +141,12 @@ namespace vkPost
             binding.buttons.push_back(uint16_t(code));
         }
         return binding;
+    }
+
+    bool GamepadBinding::isPartOf(const GamepadBinding& other) const
+    {
+        return valid() && other.buttons.size() > buttons.size()
+               && std::all_of(buttons.begin(), buttons.end(), [&](uint16_t button) { return std::find(other.buttons.begin(), other.buttons.end(), button) != other.buttons.end(); });
     }
 
     GamepadState::~GamepadState()

@@ -637,7 +637,7 @@ grep -q colorSaturation "$SETTINGS_CONF" && problems+="saved before vkpost save;
 sh "$LAUNCHER" save >>"$WORK/live-settings-cli.log" 2>&1 || problems+="save failed; "
 sleep 0.3
 finish
-problems+="$(check_run live-settings "$CODE" "$WORK/live-settings.log" "isn't a value for colorSaturation")"
+problems+="$(check_run live-settings "$CODE" "$WORK/live-settings.log" "set: colorSaturation = nonsense: not a number")"
 grep -q "saved 1 setting to $SETTINGS_CONF" "$WORK/live-settings.log" || problems+="no message about saving; "
 [ "$(cat "$SETTINGS_CONF")" = "$(printf 'effects = color\ncolorContrast = 1.0 # my contrast\ncolorSaturation = 0')" ] ||
     problems+="the config is now: $(tr '\n' '|' <"$SETTINGS_CONF"); "
@@ -748,7 +748,7 @@ stress() {
     grep -q '^done' "$log" || problems+="$(grep -m1 'FAILED\|GL DEBUG ERROR\|OpenGL error' "$log" || echo 'not done'); "
     grep -qE 'ERROR: AddressSanitizer|runtime error:' "$log" && problems+="sanitizer report; "
     # (the command flood asks for a preset that isn't there and sets values that aren't ones on purpose)
-    local expected='no preset nope\|isn.t a value for '
+    local expected='no preset nope\|set: .*: not a number'
     grep 'vkPost err' "$log" | grep -qv "$expected" && problems+="$(grep 'vkPost err' "$log" | grep -m1 -v "$expected"); "
     if [ "$check_depth" = depth ]; then
         local thread top bottom

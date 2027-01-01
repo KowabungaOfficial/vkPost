@@ -47,6 +47,7 @@
 #include "renderpass.hpp"
 #include "format.hpp"
 #include "logger.hpp"
+#include "number_text.hpp"
 #include "config_paths.hpp"
 
 #include "effect.hpp"
@@ -146,7 +147,7 @@ namespace vkPost
     {
         auto resolution = [](const char* option, VkExtent2D& size) {
             char rest = 0;
-            return std::sscanf(pConfig->getOption<std::string>(option, "").c_str(), "%ux%u%c", &size.width, &size.height, &rest) == 2 && size.width
+            return std::sscanf(lowerCase(pConfig->getOption<std::string>(option, "")).c_str(), "%ux%u%c", &size.width, &size.height, &rest) == 2 && size.width
                    && size.height;
         };
         VkExtent2D render = {0, 0}, screen = {0, 0};
@@ -1005,6 +1006,8 @@ namespace vkPost
         // and for the frames presented in between (the image count and present mode change)
         const PresentationMode configured      = configuredPresentation(pConfig.get(), &pLogicalSwapchain->effectErrors);
         const bool             newPresentation = configured != pLogicalSwapchain->presentation;
+        if (!newPresentation)
+            pLogicalSwapchain->presentation.crtGamma = configured.crtGamma; // (needs no new swapchain)
         const bool             newAutoHdr =
             (autoHdrListed && !pLogicalSwapchain->autoHdr && pLogicalSwapchain->hdrAvailable) || (!autoHdrListed && pLogicalSwapchain->autoHdr);
         // the filter in Proton (on X11) has its sharpness from when the swapchain was made
@@ -1183,7 +1186,7 @@ namespace vkPost
         control.setSettings(collectSettings(pLogicalSwapchain));
         control.setPerformanceChain(pConfig.get(), pLogicalSwapchain->effectNames);
         crashStep("");
-        runRecord().setChain(pConfig.get(), pLogicalSwapchain->effectNames, pLogicalSwapchain->effectErrors);
+        runRecord().setChain(pConfig.get(), pLogicalSwapchain->effectNames, pLogicalSwapchain->effectErrors, control.configProblems(pConfig.get()));
     }
 
     // Leaves out the effects that the performance mode says (it follows the first window): if they are others than before,
@@ -1245,7 +1248,7 @@ namespace vkPost
         pLogicalDevice->uploadQueue = pLogicalDevice->queue;
         control.setSettings(collectSettings(pLogicalSwapchain));
         crashStep("");
-        runRecord().setChain(pConfig.get(), pLogicalSwapchain->effectNames, pLogicalSwapchain->effectErrors);
+        runRecord().setChain(pConfig.get(), pLogicalSwapchain->effectNames, pLogicalSwapchain->effectErrors, control.configProblems(pConfig.get()));
     }
 
     // Whether the effects of a swapchain of pLogicalDevice can be built while presentQueue is presented on: their uploads
@@ -1333,7 +1336,8 @@ namespace vkPost
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         Logger::info("config reloaded in " + std::to_string(ms) + " ms");
         std::string preset = pConfig->getActivePreset().empty() ? "" : " [" + pConfig->getActivePreset() + "]";
-        notify(chainSummary("config reloaded" + preset + ": ", names, errors), !errors.empty());
+        const std::vector<std::string> problems = control.configProblems(pConfig.get());
+        notify(chainSummary("config reloaded" + preset + ": ", names, errors, problems), !errors.empty() || !problems.empty());
     }
 
     // Switches to the next preset ([sections] of the config), after the last one back to the settings outside of them, or
@@ -1356,7 +1360,8 @@ namespace vkPost
         auto                     ms     = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         Logger::info("preset switched in " + std::to_string(ms) + " ms");
 
-        notify(chainSummary("preset " + (next.empty() ? std::string("default") : next) + ": ", names, errors), !errors.empty());
+        const std::vector<std::string> problems = control.configProblems(pConfig.get());
+        notify(chainSummary("preset " + (next.empty() ? std::string("default") : next) + ": ", names, errors, problems), !errors.empty() || !problems.empty());
     }
 
     // what draws with this instance: DXVK, VKD3D-Proton or Mesa's Zink

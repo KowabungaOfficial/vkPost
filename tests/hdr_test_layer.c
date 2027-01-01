@@ -4,6 +4,8 @@
 // and can be read back (xwd) and decoded as PQ. Only for the tests: enable with VK_INSTANCE_LAYERS after vkPost.
 // With VKPOST_TEST_WINDOW_SIZE=WIDTHxHEIGHT the surface has that fixed size, like an X11 window (a headless surface
 // has none), for the upscaling tests.
+// With VKPOST_TEST_HDR_FORMATS=1 the surface also has the formats of HDR games, whatever it has itself: HDR10 with 10 bits
+// and scRGB with 16-bit floats (a headless surface takes any format), for games that are HDR themselves.
 
 #include <stdlib.h>
 #include <stdio.h>
@@ -62,7 +64,7 @@ static VkResult VKAPI_CALL GetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice p
     VkResult result    = next(physicalDevice, surface, &realCount, NULL);
     if (result != VK_SUCCESS)
         return result;
-    VkSurfaceFormatKHR* all = calloc(2 * realCount + 1, sizeof(VkSurfaceFormatKHR));
+    VkSurfaceFormatKHR* all = calloc(2 * realCount + 4, sizeof(VkSurfaceFormatKHR));
     next(physicalDevice, surface, &realCount, all);
     // the real ones first (applications pick the first that fits), then HDR10 for the 10-bit ones
     uint32_t total = realCount;
@@ -74,6 +76,14 @@ static VkResult VKAPI_CALL GetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice p
             all[total].colorSpace = VK_COLOR_SPACE_HDR10_ST2084_EXT;
             total++;
         }
+    }
+    if (getenv("VKPOST_TEST_HDR_FORMATS"))
+    {
+        const VkSurfaceFormatKHR hdr[] = {{VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
+                                          {VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT},
+                                          {VK_FORMAT_R16G16B16A16_SFLOAT, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT}};
+        for (uint32_t i = 0; i < 3; i++)
+            all[total++] = hdr[i];
     }
     if (!formats)
     {
@@ -159,7 +169,8 @@ static VkResult VKAPI_CALL GetPhysicalDeviceSurfaceCapabilities2KHR(VkPhysicalDe
 static VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR* info, const VkAllocationCallbacks* allocator, VkSwapchainKHR* swapchain)
 {
     VkSwapchainCreateInfoKHR real = *info;
-    if (real.imageColorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT && isTenBit(real.imageFormat))
+    if ((real.imageColorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT && isTenBit(real.imageFormat))
+        || real.imageColorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT)
         real.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     PFN_vkCreateSwapchainKHR next = (PFN_vkCreateSwapchainKHR) nextGetDeviceProcAddr(device, "vkCreateSwapchainKHR");
     return next(device, &real, allocator, swapchain);

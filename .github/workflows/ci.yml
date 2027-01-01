@@ -1119,6 +1119,48 @@ jobs:
           publish AUR vkpost
           publish AUR/32bit lib32-vkpost
 
+  settings:
+    # every setting does what it says: at the start, changed while a program runs, in Vulkan and in OpenGL
+    name: Every setting (Vulkan and OpenGL)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build g++ pkg-config glslang-tools spirv-headers libvulkan-dev vulkan-validationlayers mesa-vulkan-drivers vulkan-tools \
+            libx11-dev libxcb1-dev libwayland-dev libxkbcommon-dev libgl-dev libegl-dev libgl1-mesa-dri libegl-mesa0 xvfb xauth \
+            xdotool x11-utils imagemagick python3-numpy python3-pil
+
+      - name: Build
+        run: |
+          meson setup -Dtests=true build
+          ninja -C build
+
+      - name: The settings of the code, the config file and the README
+        run: python3 tests/check_settings.py build
+
+      - name: Keys, buttons, messages, screenshots, limits, reloading
+        run: xvfb-run -a -s "-screen 0 1024x768x24" python3 tests/controls_test.py build
+
+      - name: The settings of every effect
+        env:
+          JOBS: 4
+        run: xvfb-run -a -s "-screen 0 1024x768x24" python3 tests/settings_test.py build
+
+      - name: Upload the pictures and logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: settings
+          path: |
+            /tmp/vkpost-settings-*/
+            /tmp/vkpost-controls-*/
+          if-no-files-found: ignore
+
   pictures:
     # every effect on a picture, in a Vulkan and in an OpenGL program: each does what it is for, and the same in both
     name: Every effect on a picture (Vulkan and OpenGL)

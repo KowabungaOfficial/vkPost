@@ -550,8 +550,19 @@ namespace
         s.pictureWidth       = width;
         s.pictureHeight      = height;
         s.create(&d, surface, {width, height}, false);
+        // how many frames there were, for a test of the frame rate
+        FILE* countFile = std::getenv("VKPOST_TEST_FRAME_COUNT") ? std::fopen(std::getenv("VKPOST_TEST_FRAME_COUNT"), "w") : nullptr;
         for (int i = 0; i < count; i++)
+        {
             s.present();
+            if (!countFile)
+                continue;
+            std::rewind(countFile);
+            std::fprintf(countFile, "%d\n", i);
+            std::fflush(countFile);
+        }
+        if (countFile)
+            std::fclose(countFile);
         s.destroy();
         d.destroy();
         vkDestroySurfaceKHR(c.instance, surface, nullptr);

@@ -9,7 +9,8 @@
 //     --fbo                  leave a framebuffer object of the program bound at the swaps
 //     --depth window|fbo     depth 0.25 in the top half and 0.75 in the bottom half: in the window's depth buffer, or in a
 //                            framebuffer object with a depth buffer that the picture is drawn into and copied to the window
-//                            from, as games do
+//                            from, as games do. slanted: in the window's depth buffer, 0.5 left of a line from a quarter of
+//                            the width at the top to three quarters at the bottom, 0.99 right of it
 //     --weapon clear|buffer|corner|query   with --depth: draws 3000 vertices with that depth, clears the depth to 1.0
 //                            (with glClear, glClearBufferfv, only in a corner, or glClear in a query) and draws 6, like a
 //                            game its weapon
@@ -17,6 +18,7 @@
 //     --resize-at N          make the window larger at frame N
 //     --wait-ms N            wait after every frame (for screenshots and keys from outside)
 //     --debug                a debug context: OpenGL errors that vkPost causes are printed as "GL DEBUG ERROR: ..."
+//     VKPOST_TEST_FRAME_COUNT=FILE in the environment: writes how many frames there were into the file, after each
 //     --partial              like a browser or compositor: draws nothing when the buffer age says the back buffer still
 //                            has the picture (GLX_EXT_buffer_age, EGL_EXT_buffer_age); prints "buffer age N" (or
 //                            "buffer age unsupported") and "frames not drawn N"
@@ -314,7 +316,21 @@ static void drawPicture(int w, int h)
         p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
     p_glViewport(0, 0, w, h);
     p_glEnable(GL_SCISSOR_TEST);
-    if (*depthMode)
+    if (!strcmp(depthMode, "slanted"))
+    {
+        p_glDepthMask(GL_TRUE);
+        p_glDisable(GL_SCISSOR_TEST);
+        clearDepth(0.99f);
+        p_glClear(GL_DEPTH_BUFFER_BIT);
+        p_glEnable(GL_SCISSOR_TEST);
+        clearDepth(0.5f);
+        for (int row = 0; row < h; row++) // (row 0 is the bottom one)
+        {
+            p_glScissor(0, row, w * 3 / 4 - w / 2 * row / h, 1);
+            p_glClear(GL_DEPTH_BUFFER_BIT);
+        }
+    }
+    else if (*depthMode)
     {
         // depth 0.25 at the top, 0.75 at the bottom
         p_glDepthMask(GL_TRUE);
@@ -745,9 +761,16 @@ int main(int argc, char** argv)
     int              errors  = 0;
     int              changed = 0;
     char             changes[1024] = "";
+    FILE* countFile = getenv("VKPOST_TEST_FRAME_COUNT") ? fopen(getenv("VKPOST_TEST_FRAME_COUNT"), "w") : NULL;
     for (int frame = 0; frame < frames; frame++)
     {
         int age = 0;
+        if (countFile)
+        {
+            rewind(countFile);
+            fprintf(countFile, "%d\n", frame);
+            fflush(countFile);
+        }
         if (hasBufferAge)
         {
             if (swapGlx)

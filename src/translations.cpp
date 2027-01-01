@@ -202,7 +202,7 @@ namespace vkPost
         // "de_DE.UTF-8" -> "de"
         std::string codeOf(std::string locale)
         {
-            locale = locale.substr(0, locale.find_first_of("_.@"));
+            locale = locale.substr(0, locale.find_first_of("_-.@"));
             locale = lowerCase(locale);
             return locale;
         }

@@ -1,3 +1,12 @@
+vkpost (1.6.2-1) unstable; urgency=medium
+
+  * Every setting was tested, and those that did nothing or the wrong thing
+    are fixed
+  * Mistakes in the config are told in the game, by vkpost set and doctor
+  * Keys by the names people use (Ctrl+F12, PageUp), also in lower case
+
+ -- Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com>  Fri, 01 Jan 2027 15:00:00 -0600
+
 vkpost (1.6.1-1) unstable; urgency=medium
 
   * Effects work in games that use the system's language, with a comma in

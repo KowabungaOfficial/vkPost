@@ -3,6 +3,7 @@
 #include "pixels.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <locale>
@@ -102,10 +103,10 @@ namespace vkPost
         {
             using T = Setting::Type;
             static const std::vector<BuiltinOption> options = {
-                {generalSettingsGroup, "fpsLimit", T::Int, 0, 0, 1000, 1, {}},
+                {generalSettingsGroup, "fpsLimit", T::Float, 0, 0, 1000, 1, {}},
                 {generalSettingsGroup, "fpsLimitMethod", T::Choice, 0, 0, 1, 1, {"late", "early"}},
                 {generalSettingsGroup, "maxFrameLatency", T::Int, 0, 0, 3, 1, {}},
-                {generalSettingsGroup, "performanceTarget", T::Int, 0, 0, 1000, 5, {}},
+                {generalSettingsGroup, "performanceTarget", T::Float, 0, 0, 1000, 5, {}},
                 {generalSettingsGroup, "depthCapture", T::Bool, 0, 0, 1, 1, {}},
                 {generalSettingsGroup, "upscale", T::Choice, 0, 0, 6, 1, {"off", "fsr", "nis", "temporal", "sharp", "integer", "bilinear"}},
                 {generalSettingsGroup, "renderScale", T::Float, 0.75, 0.25, 1.0, 0.05, {}},
@@ -142,8 +143,29 @@ namespace vkPost
             stream >> value;
             if (stream.fail() || !std::isfinite(value))
                 return false;
-            stream >> std::ws;
-            return stream.eof();
+            std::string rest;
+            stream >> rest;
+            return rest.empty() || rest == "f"; // (0.5f, as the effects read it)
+        }
+
+        // the other words that an effect takes for one of the menu's choices
+        std::string choiceMeant(const std::string& key, const std::string& word)
+        {
+            static const std::vector<std::array<const char*, 3>> others = {
+                {"upscale", "fsr1", "fsr"},          {"upscale", "easu", "fsr"},           {"upscale", "on", "fsr"},
+                {"upscale", "taau", "temporal"},     {"upscale", "sharp-bilinear", "sharp"}, {"upscale", "sharpbilinear", "sharp"},
+                {"upscale", "int", "integer"},       {"upscale", "nearest", "integer"},    {"upscale", "linear", "bilinear"},
+                {"upscale", "false", "off"},         {"upscale", "no", "off"},             {"frameGeneration", "3x", "3"},
+                {"frameGeneration", "4x", "4"},      {"frameGeneration", "auto", "adaptive"}, {"smaaEdgeDetection", "colour", "color"},
+                {"colorblindType", "protan", "protanopia"}, {"colorblindType", "protanomaly", "protanopia"},
+                {"colorblindType", "deutan", "deuteranopia"}, {"colorblindType", "deuteranomaly", "deuteranopia"},
+                {"colorblindType", "tritan", "tritanopia"}, {"colorblindType", "tritanomaly", "tritanopia"},
+                {"colorblindType", "monochromacy", "achromatopsia"}, {"colorblindType", "grayscale", "achromatopsia"},
+            };
+            for (const auto& [setting, other, choice] : others)
+                if (key == setting && word == other)
+                    return choice;
+            return word;
         }
 
         std::string lower(std::string text)
@@ -195,7 +217,13 @@ namespace vkPost
                 const long index = std::lround(value);
                 return index >= 0 && index < static_cast<long>(choices.size()) ? choices[index] : std::to_string(index);
             }
-            case Type::Float: return formatNumber(value, step);
+            case Type::Float:
+            {
+                // with more digits if it isn't on the grid of the steps: 0.0312, 59.94
+                const std::string shown = formatNumber(value, step);
+                const double      grid  = std::pow(10.0, decimalsFor(step));
+                return std::fabs(std::round(value * grid) / grid - value) > 1e-5 ? number(value) : shown;
+            }
         }
         return "";
     }
@@ -225,7 +253,9 @@ namespace vkPost
                 next              = std::round(next / grid) * grid;
                 if (type == Type::Int)
                     next = std::round(next);
-                value = std::clamp(next, std::min(min, max), std::max(min, max));
+                // (the config can have values that the menu doesn't offer, casSharpness = -0.5: one step down isn't a jump up to 0)
+                const double lowest = std::min({min, max, value}), highest = std::max({min, max, value});
+                value = std::clamp(next, lowest, highest);
                 return;
             }
         }
@@ -263,7 +293,8 @@ namespace vkPost
                 }
                 case Type::Choice:
                 {
-                    auto found = std::find_if(choices.begin(), choices.end(), [&](const std::string& c) { return lower(c) == lower(p); });
+                    const std::string word  = choiceByName ? choiceMeant(key, lower(p)) : lower(p);
+                    auto              found = std::find_if(choices.begin(), choices.end(), [&](const std::string& c) { return lower(c) == word; });
                     // a choice of off and on (frameGeneration = off, on, 3, ...) also takes true, false and the like
                     const std::string l = lower(p);
                     const bool        onOff =
@@ -330,6 +361,15 @@ namespace vkPost
         return false;
     }
 
+    std::vector<std::string> menuSettingNames()
+    {
+        std::vector<std::string> names;
+        for (const auto* list : {&generalOptions(), &builtinOptions()})
+            for (const auto& option : *list)
+                names.push_back(option.key);
+        return names;
+    }
+
     namespace
     {
         Setting settingOf(Config* config, const std::string& entry, const BuiltinOption& option)
@@ -351,6 +391,13 @@ namespace vkPost
                 setting.defaults = {double(screenPeakBrightness(config))};
             else if (key == "autoHdrPaperWhite")
                 setting.defaults = {double(screenPaperWhite(config))};
+            // these depend on the upscaler (effect_upscale.cpp)
+            else if (key == "upscaleSharpness" || key == "renderScale")
+            {
+                const std::string upscaler = choiceMeant("upscale", lower(config->getOption<std::string>("upscale")));
+                if (key == "upscaleSharpness" ? upscaler == "nis" || upscaler == "temporal" : upscaler == "integer")
+                    setting.defaults = {0.5};
+            }
             setting.values       = setting.defaults;
             std::string text = config->getOption<std::string>(option.key);
             if (key == "supersampling") // also takes other numbers and a resolution

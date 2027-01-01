@@ -204,7 +204,7 @@ run "aa-frames-tall" "effects=cmaa2:taa" frames 20 3x700
 VKPOST_DISABLE_MUTABLE_FORMAT=1 run "aa-no-mutable" "effects=cmaa2:taa" resize
 run "hud-frames" "effects=cas:grain:hud:colorblind;hudShow=on" frames 60
 run "hud-tiny" "effects=cas:hud;hudAreas=0,0,50,50:90,90,20,20" frames 20 3x5
-run "hud-resize" "effects=cas:taa:hud;$OVERLAY;splitView=on" resize
+run "hud-resize" "effects=cas:taa:hud;$OVERLAY;splitViewOnLaunch=on" resize
 run "hud-formats" "effects=cas:hud;frameGeneration=on" formats
 VKPOST_DISABLE_MUTABLE_FORMAT=1 run "hud-no-mutable" "effects=hud:cas:hud" resize
 run "aa-overlay" "effects=taa:cmaa2;$OVERLAY;screenshotAtFrame=2:9:33" resize
@@ -212,7 +212,7 @@ run "aa-overlay" "effects=taa:cmaa2;$OVERLAY;screenshotAtFrame=2:9:33" resize
 # the frame limiter from several threads and swapchains, with a limit high enough to keep the tests quick
 run "fps-limit-threads" "effects=cas;fpsLimit=400" threads
 run "fps-limit-multi" "effects=cas;fpsLimit=400;fpsLimitMethod=early" multi
-run "fps-limit-odd" "effects=cas;fpsLimit=-5;fpsLimitMethod=nonsense" frames 20
+STRESS_EXPECTED_ERRORS="settings that do nothing|fpsLimitMethod = nonsense: it is late or early" run "fps-limit-odd" "effects=cas;fpsLimit=-5;fpsLimitMethod=nonsense" frames 20
 
 # low latency mode: several swapchains, threads, resizes, with and without effects
 run "low-latency-multi" "effects=cas;maxFrameLatency=1" multi
@@ -446,6 +446,43 @@ EOF
     run_upscale "supersampling-formats" "effects=color;supersampling=2" "" formats
     run_upscale "supersampling-hud-framegen" "effects=cas:hud;frameGeneration=on;supersampling=1.5" "" frames 40
     run_upscale "supersampling-crt" "effects=cas;crtBeam=on;crtBeamFrames=3;supersampling=1.5" "" frames 40
+    # games that are HDR themselves (HDR10 and scRGB swapchains, tests/hdr_test_layer.c): every effect, the scaling, the
+    # frames in between and the overlay, with their signals
+    run_hdr_game() {
+        local name="$1" config="$2"
+        selected "$name" || return 0
+        VK_ADD_LAYER_PATH="$WORK/test-layer" VK_INSTANCE_LAYERS="$VK_INSTANCE_LAYERS:VK_LAYER_VKPOST_test_fake_hdr" \
+            VKPOST_TEST_HDR_FORMATS=1 VKPOST_TEST_WINDOW_SIZE=256x144 VKPOST_LOG_LEVEL=info run "$name" "$config" formats
+    }
+    run_hdr_game "hdr-game-sharpening" "effects=cas:dls:rcas:nis:fxaa;$OVERLAY;splitViewOnLaunch=on"
+    run_hdr_game "hdr-game-aa" "effects=smaa:cmaa2:taa:deband;$OVERLAY;splitViewOnLaunch=on"
+    run_hdr_game "hdr-game-color" "effects=color:lut:colorblind:grain:vignette;lutFile=$LUT;$OVERLAY"
+    run_hdr_game "hdr-game-tonemap" "effects=hdrtonemap:hud;hdrPeakBrightness=600;$OVERLAY"
+    run_hdr_game "hdr-game-upscale" "effects=cas;upscale=fsr;renderScale=0.5"
+    run_hdr_game "hdr-game-temporal" "effects=cas;upscale=temporal;renderScale=0.5"
+    run_hdr_game "hdr-game-supersampling" "effects=cas;supersampling=2"
+    run_hdr_game "hdr-game-framegen" "effects=cas;frameGeneration=3"
+    run_hdr_game "hdr-game-crt" "effects=cas;crtBeam=on"
+    # their screenshots: a PNG of each, and a file with the HDR picture of the two that have one
+    for format in png avif off; do
+        name="hdr-game-screenshots-$format"
+        selected "$name" || continue
+        mkdir -p "$WORK/$name"
+        run_hdr_game "$name" "effects=cas;screenshotAtFrame=2:6:10:14:18:22:26:30:34:38;screenshotDir=$WORK/$name;$([ "$format" = off ] && echo screenshotHdr=off || echo "screenshotHdrFormat=$format")"
+        pngs="$(find "$WORK/$name" -name '*.png' ! -name '*_hdr.png' | wc -l)"
+        hdr="$(find "$WORK/$name" -name '*_hdr.*' | wc -l)"
+        other="$(find "$WORK/$name" -name '*_hdr.*' ! -name "*_hdr.$format" | wc -l)"
+        # (without an encoder for AVIF they are PNGs)
+        [ "$format" = avif ] && other=0
+        if [ "$pngs" -ge 3 ] && [ "$hdr" = "$([ "$format" = off ] && echo 0 || echo 2)" ] && [ "$other" = 0 ]; then
+            echo "PASS  $name-files"
+            PASSED=$((PASSED + 1))
+        else
+            echo "FAIL  $name-files: $pngs PNGs, $hdr HDR files: $(ls "$WORK/$name" | tr '\n' ' ')"
+            FAILED=$((FAILED + 1))
+            FAILED_NAMES+=("$name-files")
+        fi
+    done
     if selected "supersampling"; then
         if grep -q 'supersampling: the game renders at 1280x960, scaled down to 640x480' "$WORK/supersampling.log"; then
             echo "PASS  supersampling-size"

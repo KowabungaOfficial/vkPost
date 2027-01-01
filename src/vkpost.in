@@ -204,7 +204,17 @@ control_send()
             done_now=$(state_value "${entry% *}" commands)
             [ "${done_now:-0}" -gt "${entry##* }" ] || waiting=1
         done
-        [ "$waiting" = 0 ] && return 0
+        if [ "$waiting" = 0 ]; then
+            # what was wrong with it, if something was: a setting that there isn't, a value it can't have
+            wrong=0
+            for entry in $sent; do
+                error=$(state_value "${entry% *}" error)
+                [ -z "$error" ] && continue
+                echo "vkpost: $(state_value "${entry% *}" app): $error" >&2
+                wrong=1
+            done
+            return "$wrong"
+        fi
         sleep 0.05
         tries=$((tries + 1))
     done
@@ -1426,10 +1436,14 @@ but it's left alone: bypass or bypassApps in the config names it"
     window=$(record_value "$record" window)
     effects=$(record_value "$record" effects | sed 's/,/, /g')
     errors=$(record_value "$record" error)
+    problems=$(record_value "$record" problem)
     if [ -n "$window" ]; then text="$text
 window $window, on $(record_value "$record" gpu) ($(record_value "$record" driver))"; fi
     if [ -n "$effects" ]; then text="$text
 effects: $effects"; fi
+    if [ -n "$problems" ]; then text="$text
+settings that do nothing:
+$(printf '%s\n' "$problems" | sed 's/^/  /')"; fi
     if [ -n "$errors" ]; then
         doctor_bad "$text
 $(printf '%s\n' "$errors" | sed 's/^/failed: /')"
@@ -1439,6 +1453,8 @@ but it opened no window vkPost could work on: a launcher, or it ended before its
     elif [ "$effects" = none ]; then
         doctor_warn "$text
 the config has no effects (effects = none)"
+    elif [ -n "$problems" ]; then
+        doctor_warn "$text"
     else
         doctor_ok "$text"
     fi

@@ -1,5 +1,6 @@
 #ifndef CONFIG_HPP_INCLUDED
 #define CONFIG_HPP_INCLUDED
+#include <map>
 #include <vector>
 #include <fstream>
 #include <string>
@@ -41,6 +42,10 @@ namespace vkPost
         }
 
         bool hasOption(const std::string& option) const;
+
+        // every option that is set now (outside of the presets, in the active one, changed while the game runs), by name, with
+        // the value that counts
+        std::map<std::string, std::string> activeOptions() const;
 
         // Presets are the [sections] of the config files. Every option set in a section overrides the option outside of
         // all sections while the preset is active. The order is the order in which they first appear.

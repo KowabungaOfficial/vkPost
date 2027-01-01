@@ -194,6 +194,8 @@ class OptionRow:
             if value == 0 and option.get("zero"):
                 return option["zero"]
             unit = "%" if option.get("percent") else " " + option["unit"] if option.get("unit") else ""
+            if option["type"] == "float" and abs(round(value, digits) - value) > 1e-6:
+                return "%.6g" % value + unit  # between two steps: 59.94
             return ("%.*f" % (digits, value)).rstrip("0").rstrip(".") + unit if digits else "%d%s" % (round(value), unit)
 
         def moved(_slider, _scroll, value):

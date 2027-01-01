@@ -26,6 +26,7 @@
 #include "reshade_common.hpp"
 #include "effect_simple.hpp"
 #include "effect_params.hpp"
+#include "settings.hpp"
 #include "shader_sources.hpp"
 #include "format.hpp"
 #include "command_buffer.hpp"
@@ -40,6 +41,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <chrono>
@@ -1526,6 +1528,104 @@ int main(int argc, char** argv)
         const Image picture = flat({0.9f, 0.4f, 0.1f});
         const Image sdrOut  = gpu.run(fragmentFactory(hdrtonemap_frag, hdrToneMapConstants, 0), sdr, picture, screen.get());
         check(maxDifference(picture, sdrOut, false) <= sdr.step, "hdrtonemap SDR is passed on", describe(sdrOut[0]));
+    }
+
+    // ---- every setting of every effect, in SDR and in both kinds of HDR: its lowest and its highest value and each of its
+    // choices make different pictures of numbers, its default written out is the same as without it, and values beyond what
+    // it takes give a picture, too
+    // (once is enough: not again for the run in another language)
+    if (selected("settings") && !std::getenv("VKPOST_TEST_LOCALE"))
+    {
+        // what a setting needs around it to show something
+        const std::map<std::string, std::string> needs = {
+            {"casAntiHalo", "casSharpness=2.5"}, {"casLumaOnly", "casSharpness=2"}, {"casDenoise", "casSharpness=2"}, {"rcasDenoise", "rcasSharpness=1"}, {"dlsDenoise", "dlsSharpness=1"},
+            {"debandThreshold", "debandWeber=0.5"}, {"debandWeber", "debandThreshold=16"}, {"debandRange", "debandThreshold=16;debandWeber=0.5"},
+            {"debandIterations", "debandThreshold=16;debandWeber=0.5;debandRange=24"}, {"lutInterpolation", "lutFile=" + work + "/product.cube;lutDither=off"},
+            {"lutDither", "lutFile=" + work + "/half.cube"}, {"lutStrength", "lutFile=" + work + "/invert.cube"}, {"grainSize", "grainIntensity=1"}, {"grainColored", "grainIntensity=1"},
+            {"vignetteSoftness", "vignetteStrength=1;vignetteRadius=0.3"}, {"vignetteRadius", "vignetteStrength=1"}, {"smaaCornerRounding", "smaaThreshold=0.01"}, {"smaaEdgeDetection", "smaaThreshold=0.03"}, {"smaaMaxSearchStepsDiag", "smaaThreshold=0.01"},
+            {"smaaMaxSearchSteps", "smaaCornerRounding=0;smaaMaxSearchStepsDiag=0"}, {"hudShow", "hudAreas=0,0,50,50"}, {"hdrGamePeak", "hdrPeakBrightness=300"},
+            {"taaSharpen", "taaBlend=0.9"}};
+        // these need depth or moving pictures (above, and tests/settings_test.py)
+        const std::vector<std::string> elsewhere = {"smaaDepthThreshold", "taaBlend", "taaMotionEstimation", "hudDetect", "hudSensitivity"};
+        // colors with fine and coarse structure, edges and gradients
+        auto pattern = [](const Format& format) {
+            const float most = &format == &scrgb ? 8.0f : &format == &hdr10 ? 0.85f : 1.0f;
+            Image       image(size * size);
+            for (uint32_t y = 0; y < size; y++)
+                for (uint32_t x = 0; x < size; x++)
+                {
+                    Color c = {float(x) / size, float(y) / size, 1.0f - float(x + y) / (2 * size)};
+                    if (x >= size / 2 && y < size / 2) // lines, strong ones at the top and faint ones at the bottom
+                    {
+                        const float contrast = 1.0f - 2.0f * float(y) / size;
+                        c = (x * 2 + y / 3) % 24 < 12 ? Color{0.05f, 0.06f, 0.05f} : Color{0.05f + 0.65f * contrast, 0.06f + 0.54f * contrast, 0.05f + 0.45f * contrast};
+                    }
+                    else if (x < size / 2 && y >= size / 2) // noise
+                        c = {0.4f + 0.05f * ((x * 7 + y * 13) % 5), 0.5f + 0.04f * ((x * 3 + y * 5) % 7), 0.45f};
+                    else if (x >= size / 2) // bands, one step of 8 bits each
+                        c = {0.3f + float(x / 6) / 255.0f, 0.3f + float(x / 6) / 255.0f, 0.3f + float(y / 6) / 255.0f};
+                    image[y * size + x] = {c.r * most, c.g * most, c.b * most};
+                }
+            return image;
+        };
+        for (const auto& effect : effects)
+        {
+            for (const Format* format : {&sdr, &scrgb, &hdr10})
+            {
+                // the encoding that the layer tells the effects that have one
+                Gpu::Factory factory = effect.factory;
+                const std::string effectName = effect.name;
+                if (format == &hdr10 && effectName == "colorblind")
+                    factory = fragmentFactory(colorblind_frag, colorblindConstants, 2);
+                else if (format == &hdr10 && effectName == "hdrtonemap")
+                    factory = fragmentFactory(hdrtonemap_frag, hdrToneMapConstants, 2);
+                else if (format == &hdr10 && effectName == "nis")
+                    factory = fragmentFactory(nis_frag, nisConstants, 2);
+                else if (format == &hdr10 && (effectName == "taa" || effectName == "cmaa2" || effectName == "hud"))
+                    factory = reshadeFactory(effectName, VK_COLOR_SPACE_HDR10_ST2084_EXT);
+                if (effectName == "hdrtonemap" && format == &sdr)
+                    continue; // (nothing to do)
+                const Image input = pattern(*format);
+                auto        defaults = configWith("");
+                for (const Setting& setting : builtinSettings(defaults.get(), effectName, effectName))
+                {
+                    if (std::find(elsewhere.begin(), elsewhere.end(), setting.key) != elsewhere.end() || (setting.key == "lutDither" && format == &scrgb))
+                        continue; // (float numbers have no steps to dither)
+                    const auto        need = needs.find(setting.key);
+                    const std::string base = need != needs.end() ? need->second : effectName == "lut" ? "lutFile=" + work + "/invert.cube" : std::string();
+                    auto picture = [&](const std::string& value) {
+                        auto config = configWith(base + (value.empty() ? "" : ";" + setting.key + "=" + value));
+                        return gpu.runFrames(factory, *format, input, config.get(), 3).back();
+                    };
+                    std::vector<std::string> values = setting.choices;
+                    if (setting.type == Setting::Type::Bool)
+                        values = {"off", "on"};
+                    else if (values.empty())
+                        values = {numberText(setting.min, 6), numberText(setting.max, 6)};
+                    const std::string  name = effectName + " " + format->name + " " + setting.key;
+                    std::vector<Image> pictures;
+                    std::string        problem;
+                    for (const auto& value : values)
+                    {
+                        if (value == "depth") // (there is none here)
+                            continue;
+                        pictures.push_back(picture(value));
+                        if (!finite(pictures.back()))
+                            problem += value + " isn't a picture of numbers; ";
+                        if (pictures.size() > 1 && maxDifference(pictures[pictures.size() - 2], pictures.back(), false) <= 0.4f * format->step)
+                            problem += value + " is like the value before it; ";
+                    }
+                    const bool moves = effectName == "grain";
+                    if (!moves && maxDifference(picture(""), picture(setting.configValue()), false) > 0.0f)
+                        problem += "its default, " + setting.configValue() + ", isn't what it is without it; ";
+                    if (setting.type == Setting::Type::Float || setting.type == Setting::Type::Int)
+                        for (const char* value : {"-1e9", "1e9", "-0.0001", "1e-9"})
+                            if (!finite(picture(value)))
+                                problem += std::string(value) + " isn't a picture of numbers; ";
+                    check(problem.empty(), name + " does something", problem);
+                }
+            }
+        }
     }
 
     std::filesystem::remove_all(work);

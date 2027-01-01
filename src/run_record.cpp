@@ -148,7 +148,8 @@ namespace vkPost
         changed = true;
     }
 
-    void RunRecord::setChain(Config* config, const std::vector<std::string>& effects, const std::vector<std::string>& errors)
+    void RunRecord::setChain(Config* config, const std::vector<std::string>& effects, const std::vector<std::string>& errors,
+                             const std::vector<std::string>& problems)
     {
         std::string chain;
         for (const auto& effect : effects)
@@ -162,6 +163,7 @@ namespace vkPost
             files.push_back(config->getConfigFilePath());
         setAll("config", files);
         setAll("error", errors);
+        setAll("problem", problems);
         write();
     }
 

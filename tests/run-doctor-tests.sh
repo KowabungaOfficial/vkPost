@@ -157,6 +157,16 @@ says "failed: broken: "
 ends 1
 check game-with-errors
 
+# settings that do nothing: a name that is none, a value that it can't have
+printf 'effects = cas\ncasSharpnes = 0.9\nosdPosition = middle\n' >"$XDG_CONFIG_HOME/vkPost/vkPost.conf"
+run_cube
+doctor vkcube
+says "settings that do nothing:"
+says "casSharpnes isn't a setting, casSharpness is"
+says "osdPosition = middle: it is top-left, top-right, bottom-left or bottom-right"
+says "[warn]"
+check wrong-settings
+
 printf 'effects = cas\nbypassApps = vkcube\n' >"$XDG_CONFIG_HOME/vkPost/vkPost.conf"
 run_cube
 doctor vkcube

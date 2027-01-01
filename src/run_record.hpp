@@ -27,7 +27,8 @@ namespace vkPost
         // all values of a key that can come more than once
         void setAll(const std::string& key, const std::vector<std::string>& values);
         // the config's files, preset and effects, and the effects that failed
-        void setChain(Config* config, const std::vector<std::string>& effects, const std::vector<std::string>& errors);
+        void setChain(Config* config, const std::vector<std::string>& effects, const std::vector<std::string>& errors,
+                      const std::vector<std::string>& problems = {});
         // into the file, if something changed
         void write();
 
