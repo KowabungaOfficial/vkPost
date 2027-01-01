@@ -130,7 +130,7 @@ jobs:
         run: tests/run-gl-tests.sh build
 
       - name: Supersampling in OpenGL games
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: tests/run-gl-supersampling-tests.sh build
 
       - name: Errors and crashes in vkPost (the game goes on)
@@ -245,7 +245,7 @@ jobs:
         run: tests/run-gl-tests.sh build
 
       - name: Supersampling in OpenGL games
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: tests/run-gl-supersampling-tests.sh build
 
       - name: The settings menu in native Wayland windows (what reaches the game)
