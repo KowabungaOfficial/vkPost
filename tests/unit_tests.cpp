@@ -35,6 +35,8 @@
 #include "icc_profile.hpp"
 #include "screenshot.hpp"
 #include "presentation.hpp"
+#include "number_text.hpp"
+#include "test_locale.hpp"
 
 #include <chrono>
 #include <clocale>
@@ -466,6 +468,7 @@ namespace
     void testFloatParsingIgnoresLocale()
     {
         // games can set a locale where the decimal separator is a comma
+        const std::string before    = std::setlocale(LC_ALL, nullptr);
         const char* locales[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "C.UTF-8"};
         for (const char* locale : locales)
         {
@@ -482,7 +485,68 @@ namespace
         LutCube cube((sandbox.dir / "test.cube").string());
         CHECK(cube.colorCube[0] == 128 && cube.colorCube[1] == 64 && cube.colorCube[2] == 0);
 
-        std::setlocale(LC_ALL, "C");
+        std::setlocale(LC_ALL, before.c_str());
+
+        // what vkPost writes, also where C++'s own locale has a comma and dots between thousands
+        struct Comma : std::numpunct<char>
+        {
+            char        do_decimal_point() const override { return ','; }
+            char        do_thousands_sep() const override { return '.'; }
+            std::string do_grouping() const override { return "\3"; }
+        };
+        const std::locale old = std::locale::global(std::locale(std::locale::classic(), new Comma));
+        CHECK(numberText(1234.5, 6) == "1234.5" && numberText(0.1f, 9, std::ios_base::scientific) == "1.000000015e-01" && numberText(2.0 / 3, 2, std::ios_base::fixed) == "0.67");
+        CHECK(lowerCase("ABCXYZI[@`{\xc4") == "abcxyzi[@`{\xc4");
+        std::locale::global(old);
+    }
+
+    // a file can't use up the stack: nested expressions and statements have a limit
+    void testReshadeNesting()
+    {
+        const auto compiles = [](const std::string& statement, std::string* errors = nullptr) {
+            reshadefx::preprocessor preprocessor;
+            preprocessor.append_string("float f(float a) { float q[2] = { 1, 2 }; " + statement + " return a; }\n", "test.fx");
+            reshadefx::parser parser;
+            parser.set_codegen_spirv(true, false, true, false, true);
+            const bool parsed = parser.parse(preprocessor.output());
+            if (errors)
+                *errors = parser.errors();
+            return parsed;
+        };
+        const auto times = [](int n, const std::string& text) {
+            std::string all;
+            for (int i = 0; i < n; i++)
+                all += text;
+            return all;
+        };
+        struct
+        {
+            std::string open, middle, close;
+        } const nested[] = {{"a = ", "1;", ""}, {"(", "1", ")"}, {"- ", "1", ""}, {"abs(", "a", ")"}, {"(float)", "1", ""}, {"q[(int) ", "0", "]"}, {"a > 0 ? 1 : ", "1", ""}};
+        for (const auto& kind : nested)
+        {
+            const bool        statement = kind.close.empty() && kind.middle == "1;";
+            const std::string before = statement ? "" : "a = ", after = statement ? "" : ";";
+            std::string       errors;
+            const bool few = compiles(before + times(30, kind.open) + kind.middle + times(30, kind.close) + after, &errors);
+            CHECK(few);
+            if (!few)
+                std::cerr << errors << std::endl;
+            CHECK(!compiles(before + times(50000, kind.open) + kind.middle + times(50000, kind.close) + after, &errors));
+            CHECK(errors.find("nested too deeply") != std::string::npos && errors.size() < 10000);
+        }
+        for (const std::string statement : {"if (a > 0) ", "for (int i = 0; i < 1; i++) ", "if (a > 5) a = 1; else "})
+        {
+            std::string errors;
+            CHECK(compiles(times(30, statement) + "a = 1;"));
+            CHECK(!compiles(times(50000, statement) + "a = 1;", &errors));
+            CHECK(errors.find("nested too deeply") != std::string::npos && errors.size() < 10000);
+        }
+        std::string errors;
+        CHECK(!compiles("float w[2] = " + times(50000, "{") + "1" + times(50000, "}") + ";", &errors) && errors.size() < 10000);
+        // one after the other is fine, however many
+        CHECK(compiles("a = " + times(20000, "a + ") + "1;"));
+        CHECK(compiles(times(20000, "{ }")));
     }
 
     // packages install /etc/vkPost.conf: the user's own configs, also vkBasalt ones (e.g. from GOverlay), must win over it
@@ -3734,6 +3798,14 @@ namespace
 
 } // namespace
 
+// uses up the stack
+__attribute__((noinline)) int useUpStack(int n)
+{
+    volatile char some[2000];
+    some[n % 2000] = char(n);
+    return n < 0 ? 0 : useUpStack(n + 1) + some[(n + 1) % 2000];
+}
+
 // what the compiler can't see through: it would leave out a write to nowhere
 int* volatile nowhere = reinterpret_cast<int*>(uintptr_t(8));
 
@@ -3798,6 +3870,44 @@ void testCrashGuard()
     CHECK(contained([&]() { return contained(crash, [&](const std::string&) { return crash(); }); }, failed).find("it crashed") == 0);
     CHECK(writeCrashLog("a test", "it crashed").find("/vkPost/crash/") != std::string::npos);
 
+    // a stack that is used up: the program's own, and a thread's, which has a protected page behind it
+    auto overflow = []() -> std::string { return std::to_string(useUpStack(1)); };
+    auto usedUp   = [&](const std::string& what) { return what.find("it crashed: SIG") == 0 && what.find("the thread's stack is used up") != std::string::npos; };
+    auto inThread = [&](size_t size, bool ownSignalStack) {
+        struct Data
+        {
+            std::function<void()> run;
+        } data;
+        bool good = true;
+        data.run  = [&]() {
+            std::vector<char> own(64 * 1024);
+            stack_t           theirs = {}, now = {};
+            theirs.ss_sp             = own.data();
+            theirs.ss_size           = own.size();
+            if (ownSignalStack)
+                sigaltstack(&theirs, nullptr);
+            for (int i = 0; i < 3; i++)
+                good = good && usedUp(contained(overflow, failed));
+            // it's the thread's own again, or none
+            sigaltstack(nullptr, &now);
+            good              = good && (ownSignalStack ? now.ss_sp == own.data() && !(now.ss_flags & SS_DISABLE) : (now.ss_flags & SS_DISABLE) != 0);
+            theirs.ss_flags   = SS_DISABLE;
+            sigaltstack(&theirs, nullptr);
+        };
+        pthread_attr_t attributes;
+        pthread_attr_init(&attributes);
+        pthread_attr_setstacksize(&attributes, size);
+        pthread_t thread;
+        if (pthread_create(&thread, &attributes, [](void* p) -> void* { static_cast<Data*>(p)->run(); return nullptr; }, &data) != 0)
+            return false;
+        pthread_join(thread, nullptr);
+        return good;
+    };
+    for (int i = 0; i < 2; i++)
+        CHECK(usedUp(contained(overflow, failed)));
+    CHECK(inThread(256 * 1024, false));
+    CHECK(inThread(2048 * 1024, true));
+
     // the handler that was there before gets the crashes of other threads, and is back afterwards
     struct sigaction outer = {}, now, original;
     outer.sa_sigaction     = outerHandler;
@@ -3834,6 +3944,10 @@ void testCrashGuard()
               failed)
           == "went on");
     munmap(page, 4096);
+    // but the page behind a stack isn't one of those
+    CHECK(inThread(256 * 1024, false));
+    CHECK(inThread(512 * 1024, true));
+    CHECK(usedUp(contained(overflow, failed)));
     sigaction(SIGSEGV, &original, nullptr);
 
     // without a handler a crash outside of a section ends the program as always
@@ -3904,6 +4018,7 @@ int main(int argc, char** argv)
     testEnvOverrides();
     testBuiltinEffectNames();
     testFloatParsingIgnoresLocale();
+    testReshadeNesting();
     testSearchOrderAndVkBasaltFallback();
     testUserConfigsBeforeSystemConfigs();
     testMissingHome();

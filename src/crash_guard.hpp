@@ -16,7 +16,8 @@ namespace vkPost
     // where the section began (sigsetjmp of environment), without unwinding: locks and memory of the code that crashed stay
     // as they are, vkPost must not go on using them. The signals of every other thread, and what Wine's or the game's own
     // handler has to see (a page they protect), go on to the handler that was there before. The handlers are only installed
-    // as long as there is a section, a few microseconds for each.
+    // as long as there is a section, a few microseconds for each, and run on a stack of their own: using up the thread's stack is
+    // a crash like the others.
     //
     // What it can't help with: a crash elsewhere (in the game, in Wine, in a thread of the driver), and one that leaves the
     // driver holding a lock.
@@ -54,6 +55,7 @@ namespace vkPost
         uintptr_t code    = 0;   // where it crashed
         uintptr_t stack[256];    // the top of the stack, the callers' addresses are in it
         size_t    stackWords = 0;
+        bool      stackUsedUp = false;
     };
 
     // whether a crash was caught in this process: what the code that crashed was working on is left alone from then on

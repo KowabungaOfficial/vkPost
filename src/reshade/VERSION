@@ -74,3 +74,7 @@ error; the shaders of the big collections use fewer than 1000 expansions.
 Local change: effect_parser_stmt.cpp and effect_preprocessor.cpp, capital and small letters are those of ASCII instead of
 std::toupper()/std::tolower(), which go by the language the program set: in Turkish "SV_Position" became "SV_POSiTiON" and
 no effect compiled (in 6.8 too).
+
+Local change: effect_parser.hpp, effect_parser_exp.cpp and effect_parser_stmt.cpp, expressions, statements, initializer lists
+and namespaces can't be nested deeper than 1000 calls of the parser (about 330 parentheses): a file with a hundred thousand
+of them used up the stack and ended the program (in 6.8 too).

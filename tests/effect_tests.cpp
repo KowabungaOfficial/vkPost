@@ -8,6 +8,7 @@
 // the loader's functions, before the layer's headers declare Vulkan without prototypes
 #include <vulkan/vulkan.h>
 
+#include "test_locale.hpp"
 #include "config.hpp"
 #include "effect_cas.hpp"
 #include "effect_color.hpp"

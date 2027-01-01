@@ -635,6 +635,16 @@ bool reshadefx::parser::accept_assignment_op()
 	return true;
 }
 
+bool reshadefx::parser::nesting::too_deep()
+{
+	if (p._nesting <= max_nesting)
+		return false;
+	if (!p._nesting_reported)
+		p.error(p._token_next.location, 3000, "nested too deeply");
+	p._nesting_reported = true;
+	return true;
+}
+
 bool reshadefx::parser::parse_expression(expression &exp)
 {
 	// Parse first expression
@@ -654,6 +664,10 @@ bool reshadefx::parser::parse_expression(expression &exp)
 
 bool reshadefx::parser::parse_expression_unary(expression &exp)
 {
+	nesting level(*this);
+	if (level.too_deep())
+		return false;
+
 	location location = _token_next.location;
 
 	const bool precise = exp.type.has(type::q_precise);
@@ -1459,6 +1473,10 @@ bool reshadefx::parser::parse_expression_unary(expression &exp)
 
 bool reshadefx::parser::parse_expression_multary(expression &lhs_exp, unsigned int left_precedence)
 {
+	nesting level(*this);
+	if (level.too_deep())
+		return false;
+
 	const bool precise = lhs_exp.type.has(type::q_precise);
 
 	// Parse left hand side of the expression
@@ -1765,6 +1783,10 @@ bool reshadefx::parser::parse_expression_multary(expression &lhs_exp, unsigned i
 
 bool reshadefx::parser::parse_expression_assignment(expression &lhs_exp)
 {
+	nesting level(*this);
+	if (level.too_deep())
+		return false;
+
 	// Parse left hand side of the expression
 	if (!parse_expression_multary(lhs_exp))
 		return false;
@@ -1888,6 +1910,10 @@ bool reshadefx::parser::parse_expression_assignment(expression &lhs_exp)
 
 bool reshadefx::parser::parse_initializer_list(expression &exp, type target_type)
 {
+	nesting level(*this);
+	if (level.too_deep())
+		return false;
+
 	if (!accept('{'))
 		return parse_expression_assignment(exp);
 

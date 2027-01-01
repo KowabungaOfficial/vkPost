@@ -209,6 +209,18 @@ ms=$(( ($(date +%s%N) - start) / 1000000 ))
 if [ "$ms" -lt 950 ]; then fail "fps-limit-time" "20 frames at 20 fps took $ms ms"; else pass "fps-limit-time"; fi
 run_app bypassed "$GRAY;bypassApps=vkpost-gl-test-app" "$RED" "$BLUE" "vkPost is bypassed"
 
+echo "== programs in other languages"
+# 0,5 instead of 0.5 in the shaders, and "i" without a capital "I" in the ReShade FX compiler
+for language in de_DE tr_TR; do
+    if locale -a 2>/dev/null | grep -qi "^$language\.utf-\?8$"; then
+        VKPOST_TEST_LOCALE="$language.UTF-8" run_app "language-$language" \
+            "effects=smaa:cas:fxaa:dls:deband:taa:cmaa2:nis:grain:vignette:color;grainIntensity=0;vignetteStrength=0;colorSaturation=0" "$GRAY_TOP" "$GRAY_BOTTOM"
+        VKPOST_TEST_LOCALE="$language.UTF-8" run_app "language-$language-hud" "effects=color:hud:cas;colorSaturation=0;hudAreas=0,0,100,50" "$RED" "$GRAY_BOTTOM"
+    else
+        echo "-- skipping $language, which isn't installed (locale-gen $language.UTF-8)"
+    fi
+done
+
 echo "== ReShade effects"
 FX="$WORK/fx"
 mkdir -p "$FX"

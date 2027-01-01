@@ -212,6 +212,13 @@ shown aborts VKPOST_TEST_FAULT=crash VKPOST_TEST_FAULT_AT=20 VKPOST_TEST_ABORT=1
 grep -q '^it crashed: SIGABRT' "$LOG" || problems+="the crash log doesn't say so; "
 check aborts "$problems"
 
+# the thread's stack is used up: no room on it for the handler of the crash
+problems=""
+shown stack VKPOST_TEST_FAULT=crash VKPOST_TEST_FAULT_AT=20 VKPOST_TEST_STACK=1
+[ "$code$gray" = 0no ] || problems+="exit code $code, effects: $gray; "
+grep -q "^it crashed: SIG.*the thread's stack is used up" "$LOG" || problems+="the crash log doesn't say so; "
+check stack "$problems"
+
 # nothing stays behind: the next start has its effects
 problems=""
 shown next-start

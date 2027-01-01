@@ -43,6 +43,10 @@ unit_tests = executable('vkpost-unit-tests',
     install : false)
 
 test('unit tests', unit_tests)
+# in a program that uses the system's language: 0,5 instead of 0.5, and letters that aren't English ones (skipped without it)
+foreach language : ['de_DE', 'tr_TR']
+    test('unit tests in ' + language, unit_tests, env : ['VKPOST_TEST_LOCALE=' + language + '.UTF-8'], is_parallel : false)
+endforeach
 
 # the Decky plugin's backend, without Decky
 python3 = find_program('python3', required: false)
@@ -92,6 +96,7 @@ if vulkan_dep.found()
         dependencies : [vulkan_dep, x11_dep, reshade_dep, stb_deps, dependency('threads')] + wayland_deps,
         install : false)
     test('effect tests', effect_tests, timeout : 600)
+    test('effect tests in tr_TR', effect_tests, env : ['VKPOST_TEST_LOCALE=tr_TR.UTF-8'], timeout : 600)
 endif
 
 # OpenGL programs for tests/run-gl-tests.sh
@@ -137,6 +142,10 @@ if get_option('opengl') and gl_dep.found() and egl_dep.found()
         executable('vkpost-gl-larger-screen-test',
             'gl/larger_screen_test.c',
             dependencies : [sdl_dep, gl_dep],
+            install : false)
+        executable('vkpost-gl-random-windows-test',
+            'gl/random_windows_test.c',
+            dependencies : [sdl_dep, gl_dep, x11_dep, meson.get_compiler('c').find_library('m', required : false)],
             install : false)
         if vulkan_dep.found()
             executable('vkpost-vulkan-window-test',

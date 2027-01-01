@@ -44,6 +44,7 @@ bool reshadefx::parser::parse(std::string source)
 		return false;
 
 	_lexer = new lexer(std::move(source));
+	_nesting_reported = false;
 
 	consume();
 
@@ -82,6 +83,10 @@ bool reshadefx::parser::parse(std::string source)
 
 bool reshadefx::parser::parse_top(bool &parse_success)
 {
+	nesting level(*this);
+	if (level.too_deep())
+		return false;
+
 	if (accept(tokenid::pragma))
 	{
 		if (!expect('(') || !expect(tokenid::string_literal))
@@ -286,6 +291,10 @@ bool reshadefx::parser::parse_top(bool &parse_success)
 
 bool reshadefx::parser::parse_statement(bool scoped)
 {
+	nesting level(*this);
+	if (level.too_deep())
+		return false;
+
 	if (!_codegen->is_in_block())
 	{
 		error(_token_next.location, 0, "unreachable code");
