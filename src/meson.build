@@ -70,6 +70,8 @@ vkPost_src = [
     'settings.cpp',
     'proton_scale.cpp',
     'supersampling.cpp',
+    'larger_screen.cpp',
+    'wine_window.cpp',
     'translations.cpp',
     'shader.cpp',
     'stb_image.c',
@@ -203,9 +205,13 @@ if get_option('opengl')
         'gl/supersampled_modes.cpp',
         'gl/gl_state.cpp',
         'gl/offscreen.cpp',
+        'gl/own_size.cpp',
+        'gl/wine_scale.cpp',
+        'gl/wine_wayland.cpp',
         'gl/real_function.cpp',
         'gl/x11_screen.cpp',
         'larger_screen.cpp',
+        'wine_window.cpp',
         'program_end.cpp',
     ]
 

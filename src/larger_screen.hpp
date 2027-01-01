@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 #include "supersampling.hpp"
 
@@ -48,11 +50,41 @@ namespace vkPost
         int realHeight(int larger) const;
         // a screen's mode: turned monitors have the mode's width along their height
         void largerMode(unsigned& width, unsigned& height) const;
+        // whether a window of this size has room on the real screen
+        bool fits(int width, int height) const;
 
     private:
         double timesX = 1.0, timesY = 1.0;
         int    monitorWidth = 0, monitorHeight = 0;
         bool   upright = false;
+    };
+
+    // A game's window is as large on the screen as the game wants it, and the game sees one with more pixels. It may save that
+    // size and ask for it later, also after its next start: then it means the same window, not one that is larger still. These
+    // are the sizes that a game got to see and didn't choose, with the real ones, the latest first
+    class WindowSizes
+    {
+    public:
+        // false: it was the latest one already
+        bool add(int width, int height, int realWidth, int realHeight);
+        bool find(int width, int height, int& realWidth, int& realHeight) const;
+        // a size that the game chose itself after all. false: it wasn't one of them
+        bool remove(int width, int height);
+        // a line for each: "2000x1200 1000x600"
+        std::string text() const;
+        void        parse(const std::string& text);
+        // this program's, <cache folder>/vkPost/windows-<name>
+        static WindowSizes load();
+        void               save() const;
+
+        static constexpr size_t most = 32;
+
+    private:
+        struct Entry
+        {
+            int width, height, realWidth, realHeight;
+        };
+        std::vector<Entry> entries;
     };
 
     // The mouse in a window. A game's cursor must reach the last pixel (strategy games scroll there), and a game that puts the

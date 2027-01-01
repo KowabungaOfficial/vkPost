@@ -18,12 +18,17 @@
         eglGetProcAddress;
         wl_display_connect;
         wl_display_disconnect;
+        wl_egl_window_create;
+        wl_egl_window_resize;
+        wl_egl_window_destroy;
         getenv;
         dlsym;
         exit;
         qsort;
         NtSetValueKey;
         vkPostAddsModes;
+        vkPostWindowsMode;
+        vkPostWindowsScreen;
         vkPostGlZinkUsesVulkanLayer;
         XOpenDisplay;
         XCloseDisplay;

@@ -63,6 +63,7 @@
 #include "effect_upscale.hpp"
 #include "proton_scale.hpp"
 #include "supersampling.hpp"
+#include "wine_window.hpp"
 #include "presentation.hpp"
 #include "program_end.hpp"
 #include "run_record.hpp"
@@ -777,25 +778,38 @@ namespace vkPost
         return inWine() || isD3d(pLogicalDevice);
     }
 
-    // Supersampling with Wine's Wayland driver: the size of the screen for a game that renders at the size of the larger desktop
-    // that supersampling gave it (gl/supersampled_modes.hpp), {0, 0} if it doesn't. Wine would send the large picture to the
-    // compositor, which scales it down as it likes; this way vkPost does it, with its own filter, and the effects run on the
-    // screen's pixels.
+    // Supersampling with Wine's Wayland driver: how large the picture of a game that renders at this size is on the screen, {0, 0}
+    // if that isn't smaller. Wine would send the large picture to the compositor, which scales it down as it likes; this way
+    // vkPost does it, with its own filter, and the effects run on the screen's pixels. In fullscreen, borderless and in windows:
+    // everything is smaller by as much as the desktop is larger than the screen (gl/supersampled_modes.hpp).
     VkExtent2D wineWaylandSupersampled(VkExtent2D asked)
     {
         const Supersampling supersampling = parseSupersampling(pConfig->getOption<std::string>("supersampling", "off"));
-        if (!supersampling.on() || (!failedScaling.empty() && failedScaling == scalingSettings()))
+        // (without the library of the vkpost command the desktop isn't larger)
+        static const auto windowsMode = reinterpret_cast<void (*)(uint32_t*, uint32_t*)>(dlsym(RTLD_DEFAULT, "vkPostWindowsMode"));
+        if (!supersampling.on() || !windowsMode || (!failedScaling.empty() && failedScaling == scalingSettings()))
             return {0, 0};
 #if VKPOST_WAYLAND
-        for (const auto& [width, height] : waylandScreenSizes())
+        VkExtent2D mode = {0, 0}, window = {0, 0};
+        windowsMode(&mode.width, &mode.height);
+        bool same = true;
+        for (const WaylandScreenSize& screen : waylandScreenSizes())
         {
-            VkExtent2D size = {width, height};
-            supersampling.scale(size.width, size.height);
-            size.width += size.width & 1;
-            size.height += size.height & 1;
-            if (width && height && sameExtent(size, asked) && !sameExtent(size, {width, height}))
-                return {width, height};
+            VkExtent2D larger = {screen.width, screen.height}, size = asked;
+            supersampling.scale(larger.width, larger.height);
+            larger.width += larger.width & 1;
+            larger.height += larger.height & 1;
+            const bool smaller = supersampledOnScreen(supersampling, screen.width, screen.height, mode.width, mode.height, size.width, size.height);
+            // as large as the desktop: this is its screen
+            if (smaller && sameExtent(asked, mode.width ? mode : larger))
+                return size;
+            // a window can be on any of them; with a screen that has a scale, the compositor shows it larger, and knows best
+            if (!smaller || std::abs(screen.unit - 1.0) > 0.01 || (window.width && !sameExtent(window, size)))
+                same = false;
+            window = size;
         }
+        if (same && window.width)
+            return window;
 #else
         (void) asked;
 #endif
@@ -2719,6 +2733,8 @@ namespace vkPost
         bool                     submitted = false;
         bool                     presented = false;
         VkResult                 result    = VK_SUCCESS;
+        VkExtent2D               wineWindow   = {0, 0}; // for wineWindowFrame(): the game's picture
+        bool                     wineOnScreen = false;
     };
 
     // vkPost's work of a frame and the present, with the effects
@@ -2748,6 +2764,11 @@ namespace vkPost
         }
 
         control.setWindow(logicalSwapchains[0]->x11Window, logicalSwapchains[0]->outputExtent.width, logicalSwapchains[0]->outputExtent.height);
+        if (protonFilterWanted && pLogicalDevice->instance != VK_NULL_HANDLE && !zinkInstances.count(GetKey(pLogicalDevice->instance)))
+        {
+            progress.wineWindow   = logicalSwapchains[0]->gameExtent;
+            progress.wineOnScreen = !inWineWayland(); // (on X11 Wine has scaled the picture already)
+        }
         handleRuntimeControl(pLogicalDevice, queue);
 
 #if VKPOST_XCB
@@ -3259,6 +3280,17 @@ namespace vkPost
                                });
         if (plain)
             result = presentPlain(queue, pPresentInfo, progress);
+        // (without the lock: Wine has locks of its own)
+        if (progress.wineWindow.width && !plain)
+            contained(
+                [&]() {
+                    if (const std::string message = wineWindowFrame(progress.wineWindow.width, progress.wineWindow.height, progress.wineOnScreen); !message.empty())
+                    {
+                        scoped_lock l(globalLock);
+                        notify(message);
+                    }
+                },
+                [](const std::string& what) { turnOff("looking at the game's window", what); });
         watchForEnd();
         return result;
     }

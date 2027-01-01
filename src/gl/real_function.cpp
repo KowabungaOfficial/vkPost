@@ -70,6 +70,7 @@ namespace vkPost::gl
                 case GLX: f = findReal(name, {"libGLX.so.0", "libGL.so.1", "libGL.so"}); break;
                 case EGL: f = findReal(name, {"libEGL.so.1", "libEGL.so"}); break;
                 case WAYLAND: f = findReal(name, {"libwayland-client.so.0"}); break;
+                case WAYLAND_EGL: f = findReal(name, {"libwayland-egl.so.1"}); break;
                 case X11: f = findReal(name, {"libX11.so.6"}); break;
                 case XEXT: f = findReal(name, {"libXext.so.6"}); break;
                 case XRANDR: f = findReal(name, {"libXrandr.so.2"}); break;

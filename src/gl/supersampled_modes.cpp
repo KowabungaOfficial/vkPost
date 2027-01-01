@@ -1,5 +1,6 @@
 #include "supersampled_modes.hpp"
 
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -89,6 +90,28 @@ namespace vkPost::gl
         }
     } // namespace
 
+    namespace
+    {
+        std::atomic<uint64_t> currentMode{0}, screenSize{0}, largerSize{0};
+    }
+
+    bool windowsScreen(uint32_t& width, uint32_t& height, uint32_t& desktopWidth, uint32_t& desktopHeight) noexcept
+    {
+        const uint64_t screen = screenSize, mode = currentMode, desktop = mode ? mode : largerSize.load();
+        width         = uint32_t(screen >> 32);
+        height        = uint32_t(screen);
+        desktopWidth  = uint32_t(desktop >> 32);
+        desktopHeight = uint32_t(desktop);
+        return screen != 0;
+    }
+
+    void windowsMode(uint32_t& width, uint32_t& height) noexcept
+    {
+        const uint64_t mode = currentMode;
+        width               = uint32_t(mode >> 32);
+        height              = uint32_t(mode);
+    }
+
     bool largerDesktop(const void* key, const char16_t* name, size_t nameBytes, const void* data, size_t bytes, void* value, const void* caller) noexcept
     {
         // Wine finds a screen: "Physical" is what it really has. The first time "Registry" follows, the desktop's resolution
@@ -108,6 +131,8 @@ namespace vkPost::gl
             const char* library = windowLibrary(caller);
             if (!library)
                 return false;
+            if (current)
+                currentMode = uint64_t(settings.width) << 32 | settings.height;
             if (physical)
             {
                 screen = key;
@@ -128,6 +153,8 @@ namespace vkPost::gl
             thread_local ScreenSettings primary, primaryLarger;
             if (!settings.enlarge(supersampling, primary, primaryLarger))
                 return false;
+            if (current)
+                currentMode = uint64_t(settings.width) << 32 | settings.height;
             if (real.x == 0 && real.y == 0)
             {
                 primary       = real;
@@ -156,9 +183,11 @@ namespace vkPost::gl
             static std::mutex           mutex;
             std::lock_guard<std::mutex> lock(mutex);
             static const Supersampling  supersampling = ofTheDesktop() ? Supersampling{} : configured(library);
-            uint32_t                    width = 0, height = 0;
-            if (!vkPost::addSupersampledMode(modes, count, size, supersampling, width, height))
+            uint32_t                    width = 0, height = 0, screenWidth = 0, screenHeight = 0;
+            if (!vkPost::addSupersampledMode(modes, count, size, supersampling, width, height, &screenWidth, &screenHeight))
                 return;
+            screenSize = uint64_t(screenWidth) << 32 | screenHeight;
+            largerSize = uint64_t(width) << 32 | height;
             static uint32_t toldWidth = 0, toldHeight = 0;
             if (width != toldWidth || height != toldHeight)
                 Logger::info("supersampling: " + std::to_string(width) + "x" + std::to_string(height)

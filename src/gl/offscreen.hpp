@@ -13,6 +13,9 @@ namespace vkPost::gl
     {
         using GetProcAddress = void* (*) (const char*);
 
+        // whether any window of this program may be drawn larger (cheap)
+        bool active();
+
         // A frame that is shown. While it exists the window is current for drawing and the picture for reading
         struct Frame
         {

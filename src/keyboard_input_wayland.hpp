@@ -29,7 +29,16 @@ namespace vkPost
     // the size in pixels of the largest screen, false if unknown (asked for like the refresh rate)
     bool waylandScreenSize(uint32_t& width, uint32_t& height);
     // the sizes of all screens
-    std::vector<std::pair<uint32_t, uint32_t>> waylandScreenSizes();
+    struct WaylandScreenSize
+    {
+        uint32_t width = 0, height = 0;
+        double   unit = 1.0; // pixels of a unit of the surfaces: the screen's scale
+    };
+    std::vector<WaylandScreenSize> waylandScreenSizes();
+
+    // a surface on the game's connection that is never shown (wl_surface), nullptr if there's no connection
+    void* waylandHiddenSurface();
+    void  destroyWaylandSurface(void* surface);
 
     // reads pending Wayland events, returns false if no Wayland display is known
     bool pollWaylandKeyboard();

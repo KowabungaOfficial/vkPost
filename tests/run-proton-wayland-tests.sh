@@ -7,7 +7,7 @@
 # time, which Wine makes from the same signals.
 # And the settings menu's keys and the mouse, which the game doesn't get while the menu is open (src/wayland_hold.hpp).
 # And supersampling, whose larger resolution is in the program's list of resolutions, here and with Wine's X11 driver (that
-# part needs Xvfb and ImageMagick's import).
+# part needs Xvfb and ImageMagick's import), in fullscreen, borderless and in windows, with Direct3D and OpenGL.
 #
 #   PROTON_DIR=<unpacked GE-Proton release> tests/run-proton-wayland-tests.sh <build folder> [<32-bit build folder>]
 #
@@ -70,7 +70,7 @@ export XDG_RUNTIME_DIR="$WORK/runtime" HOME="$WORK/home" WINEPREFIX="$WORK/prefi
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir "$HOME"
 unset DISPLAY
-printf 'output HEADLESS-1 mode --custom 1280x720@75Hz\nseat * pointer_constraint enable\nxwayland disable\n' >"$WORK/sway.conf"
+printf 'output HEADLESS-1 mode --custom 1280x720@75Hz\nseat * pointer_constraint enable\nxwayland disable\nfor_window [title="dxtest window"] floating enable\n' >"$WORK/sway.conf"
 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway -c "$WORK/sway.conf" >"$WORK/sway.log" 2>&1 &
 SWAY_PID=$!
 for _ in $(seq 100); do
@@ -107,7 +107,7 @@ start() {
     local name="$1" bits="$2" api="$3" frames="$4"
     shift 4
     (cd "$WORK/app$bits" && exec env XDG_DATA_HOME="$WORK/data$bits" "$@" timeout 120 "$PROTON/bin/wine" dxtest.exe --api "$api" --frames "$frames" --faults "${WINDOWS_FAULTS:-0}" \
-        --size "${SIZE:-320x240}" --fullscreen "${FULLSCREEN:-0}" --input "${INPUT:-0}" --lines "${LINES_DRAWN:-0}") \
+        --size "${SIZE:-320x240}" --fullscreen "${FULLSCREEN:-0}" --input "${INPUT:-0}" --lines "${LINES_DRAWN:-0}" --window "${WINDOW:-none}" --gamma "${GAMMA:-0}" --resolutions "${RESOLUTIONS:-0}") \
         >"$WORK/$name.log" 2>&1 &
     APP_PID=$!
     for _ in $(seq 1200); do
@@ -177,6 +177,98 @@ supersampled() {
 # Wine's desktop gets its size when the first program starts, and stays for a while after the last one
 new_desktop() { "$PROTON/bin/wineserver" -k 2>/dev/null; "$PROTON/bin/wineserver" -w 2>/dev/null; }
 
+# shot <X11 or Wayland> <file>
+shot() { if [ "$1" = wayland ]; then grim "$2"; else import -window root "$2"; fi; }
+# lines <file> <width and height of the picture> <gray> [by how much it may be off]: whether the lines that the program draws
+# in the lower half are this gray, in a picture of that size somewhere on the screen, and its upper half is as it drew it.
+# Prints what is wrong
+lines() {
+    python3 -I -c 'import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+width, height = map(int, sys.argv[2].split("x"))
+gray, off = int(sys.argv[3]), int(sys.argv[4])
+w, h = image.size
+pixels = image.load()
+red = [(x, y) for y in range(h) for x in range(w) if all(abs(a - b) <= 2 for a, b in zip(pixels[x, y], (int(sys.argv[5]), 51 if sys.argv[5] == "204" else 64, 51 if sys.argv[5] == "204" else 64)))]
+if not red:
+    sys.exit(print("no picture"))
+left, right, top, bottom = min(x for x, y in red), max(x for x, y in red), min(y for x, y in red), max(y for x, y in red)
+if abs(right - left + 1 - width) > 2 or abs(2 * (bottom - top + 1) - height) > 6:
+    sys.exit(print("its size on the screen is %dx%d" % (right - left + 1, 2 * (bottom - top + 1))))
+colors = image.crop((left + 8, bottom + 8, right - 8, bottom + height // 4 - 8)).getcolors(256) or []
+if not colors or any(abs(c - gray) > off for _, color in colors for c in color):
+    print("the lines are", sorted(colors, reverse=True)[:3])' "$1" "$2" "$3" "${4:-2}" "${5:-204}"
+}
+
+# windowed <X11 or Wayland> <bits> <api>: windows with supersampling. One that can be resized becomes larger for the game, and
+# is as large on the screen as the game made it; the size that it got is no reason to make it larger still with the next
+# start; for one that can't be resized the player is told what to choose
+windowed() {
+    local where="$1" bits="$2" api="$3" problem
+    rm -rf "$WORK/cache-windows"
+    for run in first second; do
+        name="window-$run-$where-$api-$bits"
+        problems=""
+        new_desktop
+        if [ "$run" = first ]; then size=640x400 expected=640x400; else size=1280x800 expected=640x400; fi
+        if SIZE="$size" WINDOW=resizable LINES_DRAWN=1 start "$name" "$bits" "$api" 220 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info LD_PRELOAD="$GL_LIBRARIES" \
+            XDG_CACHE_HOME="$WORK/cache-windows" VKPOST_CONFIG="effects=none;osd=off;supersampling=2"; then
+            for _ in $(seq 100); do { [ "$run" = second ] || grep -qa '^picture: 1280x800' "$WORK/$name.log"; } && break; sleep 0.1; done
+            sleep 1
+            shot "$where" "$WORK/$name.png"
+            problem="$(lines "$WORK/$name.png" "$expected" 188)"
+            [ -z "$problem" ] || problems+="$problem; "
+        else
+            problems+="no frames drawn; "
+        fi
+        finished "$name"
+        grep -qa '^last: 1280x800 .*picture 1280x800' "$WORK/$name.log" || problems+="$(grep -am1 '^last' "$WORK/$name.log"); "
+        finish
+    done
+    name="window-fixed-$where-$api-$bits"
+    problems=""
+    new_desktop
+    SIZE=640x400 WINDOW=fixed RESOLUTIONS=1 start "$name" "$bits" "$api" 60 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info LD_PRELOAD="$GL_LIBRARIES" \
+        XDG_CACHE_HOME="$WORK/cache-windows" VKPOST_CONFIG="effects=none;osd=off;supersampling=2" || problems+="no frames drawn; "
+    finished "$name"
+    grep -qa 'supersampling: choose 1280x800 in the game' "$WORK/$name.log" || problems+="the player isn't told what to choose; "
+    grep -qa '^last: 640x400 .*picture 640x400' "$WORK/$name.log" || problems+="$(grep -am1 '^last' "$WORK/$name.log"); "
+    finish
+}
+
+# opengl <X11 or Wayland> <bits>: OpenGL programs with supersampling. vkPost's filter scales their picture, which shows with
+# supersamplingSharpness: lines as fine as 1.5 pixels are even without it, and have contrast with it
+opengl() {
+    local where="$1" bits="$2" problem gray spread gamma
+    # name, supersampling, sharpness, the gray and by how much it may be off, gamma
+    while read -r name times sharpness gray spread gamma; do
+        name="opengl-$name-$where-$bits"
+        # (Wine has no gamma ramps on Wayland)
+        [ "$gamma" = 1 ] && [ "$where" = wayland ] && continue
+        problems=""
+        new_desktop
+        if SIZE=desktop LINES_DRAWN=1 GAMMA="$gamma" start "$name" "$bits" opengl 60 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info LD_PRELOAD="$GL_LIBRARIES" \
+            VKPOST_CONFIG="effects=none;osd=off;supersampling=$times;supersamplingSharpness=$sharpness"; then
+            shot "$where" "$WORK/$name.png"
+            problem="$(lines "$WORK/$name.png" 1280x720 "$gray" "$spread" "$([ "$gamma" = 1 ] && echo 255 || echo 204)")"
+            [ -z "$problem" ] || problems+="$problem; "
+            [ "$sharpness" != 1 ] || [ -n "$(lines "$WORK/$name.png" 1280x720 "$gray" 3)" ] || problems+="it isn't sharper; "
+        else
+            problems+="no frames drawn; "
+        fi
+        finished "$name"
+        grep -qa '^\(wrong\|error\): ' "$WORK/$name.log" && problems+="$(grep -am1 '^\(wrong\|error\): ' "$WORK/$name.log"); "
+        grep -qa 'supersampling: the game renders at' "$WORK/$name.log" || problems+="vkPost didn't scale it; "
+        finish
+    done <<'END'
+x2 2 0.7 188 2 0
+x1.5-soft 1.5 0 188 3 0
+x1.5-sharp 1.5 1 188 14 0
+gamma 2 0.7 235 3 1
+END
+}
+
 # supersampled_desktop <X11 or Wayland> <bits>: a program that takes the desktop's size (borderless) renders at the larger one,
 # and lines as fine as its pixels are an even gray on the screen, as bright as half of them are: neither left out (what
 # Proton does on X11) nor darker (what a desktop does, it doesn't average light)
@@ -230,7 +322,7 @@ for bits in 64 32; do
         layer="$BUILD32_DIR/src/libvkpost.so" cc=i686-w64-mingw32-gcc arch=i386-windows
     fi
     mkdir -p "$WORK/app$bits" "$WORK/data$bits/vulkan/implicit_layer.d"
-    "$cc" -O2 -o "$WORK/app$bits/dxtest.exe" "$SRC/tests/windows/dxtest.c" -ld3d9 -ld3d11 -ld3d12 -ldxgi || { echo "can't build dxtest.exe"; exit 1; }
+    "$cc" -O2 -o "$WORK/app$bits/dxtest.exe" "$SRC/tests/windows/dxtest.c" -ld3d9 -ld3d11 -ld3d12 -ldxgi -lopengl32 -lgdi32 || { echo "can't build dxtest.exe"; exit 1; }
     cp "$PROTON/lib/wine/dxvk/$arch"/*.dll "$PROTON/lib/wine/vkd3d-proton/$arch"/*.dll "$PROTON/lib/vkd3d/$arch"/*.dll "$WORK/app$bits/" ||
         { echo "GE-Proton doesn't have DXVK or VKD3D-Proton where they are expected"; exit 1; }
     sed "s|\"library_path\": \"[^\"]*\"|\"library_path\": \"$layer\"|" "$BUILD_DIR/config/vkPost.json" \
@@ -284,6 +376,8 @@ for bits in 64 32; do
     # screen, and a game in fullscreen at that resolution is on the screen as a whole
     for api in d3d9 d3d11 d3d12; do supersampled "wayland" "$bits" "$api"; done
     supersampled_desktop "wayland" "$bits"
+    for api in d3d9 d3d11 opengl; do windowed "wayland" "$bits" "$api"; done
+    opengl "wayland" "$bits"
     new_desktop
 
     name="clipboard-$bits"
@@ -400,6 +494,8 @@ if command -v Xvfb >/dev/null && command -v import >/dev/null; then
     for bits in 64 ${BUILD32_DIR:+32}; do
         for api in d3d9 d3d11 d3d12; do supersampled "x11" "$bits" "$api"; done
         supersampled_desktop "x11" "$bits"
+        for api in d3d9 d3d11 opengl; do windowed "x11" "$bits" "$api"; done
+        opengl "x11" "$bits"
         new_desktop
         # the list as it is, without the option
         name="supersampling-off-x11-$bits"

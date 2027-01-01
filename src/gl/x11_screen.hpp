@@ -32,8 +32,12 @@ namespace vkPost::gl
             int width = 0, height = 0;
         };
         // Whether OpenGL is to draw larger into this X window (of a connection with a larger screen, or of an own one of
-        // EGL's: display is nullptr then). told: the window's size as the game knows it; screen: the size of its screen
-        bool larger(void* display, unsigned long window, Size& told, Size& screen);
+        // EGL's: display is nullptr then). told: the window's size as the game knows it; screen: the size of its screen. own
+        // (asked for once per frame): the size that the game gave the window, if it's told that it's larger now, else 0
+        bool larger(void* display, unsigned long window, Size& told, Size& screen, Size* own = nullptr);
+        // the game draws at the size that it gave its window, although it was told that the window is larger: then the window
+        // is what it is, as long as it has that size
+        void drawsAtItsOwnSize(unsigned long window);
         // For a window that isn't one of these: the connection to ask the X server about it with, nullptr if there is nothing
         // to ask. isWindow says what came out: a window that the game didn't get from libX11 is what it is for the game, too
         void* askAbout(void* display, unsigned long drawable);

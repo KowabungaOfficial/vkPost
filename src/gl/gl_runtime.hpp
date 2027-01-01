@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <string>
 
 #include "gl_api.hpp"
 
@@ -15,6 +16,20 @@ namespace vkPost::gl
     // Supersampling: gameWidth and gameHeight are the size of the game's picture. It's read from the drawable that is current
     // for reading, scaled to the window's size and drawn into the one for drawing (offscreen.hpp). False if that wasn't done.
     bool beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress, uint32_t gameWidth = 0, uint32_t gameHeight = 0);
+
+    // Supersampling in OpenGL games for Windows, whose picture Wine scales to the window: vkPost's filter instead. The picture is
+    // in a framebuffer object of Wine's and goes into the window's back buffer, or it's a texture, and the result is one. 0 if
+    // that couldn't be done and nothing has changed, else the texture or 1
+    struct ScaleDown
+    {
+        uint32_t framebuffer = 0, texture = 0;
+        uint32_t gameWidth = 0, gameHeight = 0;
+        uint32_t width = 0, height = 0;
+    };
+    uint32_t scaleDown(void* context, Functions::GetProcAddress getProcAddress, const ScaleDown& what);
+
+    // a message on the screen, with the next frame
+    void notify(const std::string& message);
 
     // fpsLimit: called right before the real swap (afterSwap = false) and right after it (true); waits there as the limit
     // and fpsLimitMethod say

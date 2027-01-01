@@ -761,7 +761,8 @@ jobs:
             libwayland-egl1 libwayland-egl1:i386 libxkbregistry0 libxkbregistry0:i386 libegl1 libegl1:i386 \
             libfreetype6 libfreetype6:i386 libgnutls30t64 libgnutls30t64:i386 libunwind8 libunwind8:i386 \
             libxext6 libxext6:i386 xvfb imagemagick libxrandr2 libxrandr2:i386 libxcomposite1 libxcomposite1:i386 \
-            libxi6 libxi6:i386 libxcursor1 libxcursor1:i386 libxfixes3 libxfixes3:i386 libxrender1 libxrender1:i386
+            libxi6 libxi6:i386 libxcursor1 libxcursor1:i386 libxfixes3 libxfixes3:i386 libxrender1 libxrender1:i386 \
+            libgl1 libgl1:i386 libgl1-mesa-dri libgl1-mesa-dri:i386
 
       - name: Build
         run: |

@@ -27,6 +27,7 @@ namespace vkPost::gl
         GLX,
         EGL,
         WAYLAND,
+        WAYLAND_EGL,
         X11,
         XEXT,
         XRANDR,

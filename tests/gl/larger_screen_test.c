@@ -12,6 +12,7 @@
 //   --version X.Y         of the context
 //   --samples N           multisampled window
 //   --ignore-size         goes on drawing at its first size when the window changes
+//   --upper-left          like --ignore-size, but from the upper left corner, like games do that draw with coordinates
 //   --own-framebuffer     draws into a framebuffer object of the window's size and copies it
 //   --message-box         shows an SDL message box first
 //   --software            draws without OpenGL (SDL_GetWindowSurface)
@@ -36,10 +37,12 @@ static PFNGLBLITFRAMEBUFFERPROC          blitFramebuffer;
 static GLuint                            framebuffer, texture;
 static int                               textureWidth, textureHeight;
 
+static int                               lift; // the lower edge of what is drawn
+
 static void rectangle(int x, int y, int w, int h, float r, float g, float b)
 {
     glEnable(GL_SCISSOR_TEST);
-    glScissor(x, y, w, h);
+    glScissor(x, y + lift, w, h);
     glClearColor(r, g, b, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     glDisable(GL_SCISSOR_TEST);
@@ -63,9 +66,19 @@ static void draw(int width, int height, int frame, int ownFramebuffer)
             textureHeight = height;
         }
     }
-    glViewport(0, 0, width, height);
-    glClearColor(0.0f, 0.0f, 0.4f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glViewport(0, 0, width, height + lift);
+    if (lift)
+    {
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glViewport(0, 0, width * 2, height + lift);
+        rectangle(0, 0, width, height, 0.0f, 0.0f, 0.4f);
+    }
+    else
+    {
+        glClearColor(0.0f, 0.0f, 0.4f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    }
     for (int x = 0; x < width / 2; x += 2)
         rectangle(x, 0, 1, height, 1.0f, 1.0f, 1.0f);
     for (int x = 1; x < width / 2; x += 2)
@@ -86,7 +99,7 @@ static void draw(int width, int height, int frame, int ownFramebuffer)
 int main(int argc, char** argv)
 {
     int windowWidth = 0, windowHeight = 0, modeWidth = 0, modeHeight = 0, resizable = 0, frames = 5, hold = 0, core = 0, es = 0, major = 0, minor = 0, samples = 0;
-    int ignoreSize = 0, own = 0, messageBox = 0, software = 0, warp = 0, relative = 0, vsync = -2, toggle = 0;
+    int ignoreSize = 0, upperLeft = 0, own = 0, messageBox = 0, software = 0, warp = 0, relative = 0, vsync = -2, toggle = 0;
     setvbuf(stdout, NULL, _IOLBF, 0);
     for (int i = 1; i < argc; i++)
     {
@@ -111,6 +124,8 @@ int main(int argc, char** argv)
             samples = atoi(next), i++;
         else if (!strcmp(argv[i], "--ignore-size"))
             ignoreSize = 1;
+        else if (!strcmp(argv[i], "--upper-left"))
+            ignoreSize = upperLeft = 1;
         else if (!strcmp(argv[i], "--own-framebuffer"))
             own = 1;
         else if (!strcmp(argv[i], "--message-box"))
@@ -232,6 +247,12 @@ int main(int argc, char** argv)
             SDL_SetWindowFullscreen(window, frame == frames / 3 ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
         if (!ignoreSize && !software)
             SDL_GL_GetDrawableSize(window, &drawWidth, &drawHeight);
+        if (upperLeft)
+        {
+            int w = 0, h = 0;
+            SDL_GL_GetDrawableSize(window, &w, &h);
+            lift = h - drawHeight;
+        }
         if (software)
         {
             SDL_Surface* surface = SDL_GetWindowSurface(window);
@@ -250,8 +271,8 @@ int main(int argc, char** argv)
             unsigned char pixel[2][4] = {{0}};
             if (!samples)
             {
-                glReadPixels(0, drawHeight - 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel[0]);
-                glReadPixels(drawWidth - 1, drawHeight - 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel[1]);
+                glReadPixels(0, drawHeight - 1 + lift, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel[0]);
+                glReadPixels(drawWidth - 1, drawHeight - 1 + lift, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel[1]);
                 if (pixel[0][0] != 255 || pixel[0][1] != 255 || pixel[1][0] != 255 || pixel[1][1] != 0)
                     wrong++;
             }

@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.6.0
+
+### New
+- Supersampling works in windows too, not only in fullscreen and borderless ([#80](https://github.com/KowabungaOfficial/vkPost/issues/80))
+- OpenGL games made for Linux: a window stays as large on the screen as the game makes it and is drawn with more pixels. Before, it was half as wide and high with `supersampling = 2`. Games that draw at a size of their own whatever they are told are found out: their window stays what it is, and the mouse fits
+- Windows games: a window that can be resized gets larger for the game by itself, so that it has its usual size on the screen and more pixels. For one that can't, vkPost shows once which resolution to choose in the game, and the game's list has larger ones for windows as well
+- A window doesn't grow with every start in games that save its size
+
+### Fixed
+- `supersamplingSharpness` did nothing in OpenGL games for Windows: Proton or the desktop scaled their picture down. vkPost does it with its own filter now, on X11 and in Proton's native Wayland mode, also in Direct3D games that run on OpenGL (`PROTON_USE_WINED3D=1`)
+- OpenGL games for Windows that change the screen's brightness (gamma) lost every second line and column with supersampling on X11
+- In Proton's native Wayland mode the desktop scaled the picture of windows and of resolutions between the screen's and the largest one. vkPost does it now
+
+### Tests
+- Windows with supersampling: an SDL game on X11, with sizes that are kept, saved, changed and ignored, and Direct3D and OpenGL programs in GE-Proton, on X11 and Wayland, 64 and 32-bit
+- OpenGL programs for Windows with supersampling at 2 and 1.5, soft and sharp, and with a gamma ramp
+
+### Packages
+- The Gentoo overlay has the ebuild of 1.5.3
+
 ## 1.5.3
 
 ### New

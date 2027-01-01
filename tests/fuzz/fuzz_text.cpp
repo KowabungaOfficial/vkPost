@@ -14,6 +14,7 @@
 #include "translations.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -97,22 +98,46 @@ namespace
             std::memcpy(mode + 176, &height, 4);
         }
         const std::vector<uint8_t> before = modes;
-        uint32_t                   newW = 0, newH = 0;
-        const bool                 changed = addSupersampledMode(modes.data(), count, 220, supersampling, newW, newH);
+        uint32_t                   newW = 0, newH = 0, screenW = 0, screenH = 0;
+        const bool                 changed = addSupersampledMode(modes.data(), count, 220, supersampling, newW, newH, &screenW, &screenH);
         size_t                     larger  = 0;
+        bool                       whole   = false; // the desktop's size is there
         for (size_t i = 0; i < modes.size(); i += 220)
         {
             uint32_t width, height;
             std::memcpy(&width, &modes[i + 172], 4);
             std::memcpy(&height, &modes[i + 176], 4);
-            const bool same = std::equal(modes.begin() + i, modes.begin() + i + 220, before.begin() + i);
-            larger += !same;
-            // only sizes change, and only into the new one
-            if (!same && (width != newW || height != newH || !std::equal(modes.begin() + i, modes.begin() + i + 172, before.begin() + i)
-                          || !std::equal(modes.begin() + i + 180, modes.begin() + i + 220, before.begin() + i + 180)))
+            if (std::equal(modes.begin() + i, modes.begin() + i + 220, before.begin() + i))
+                continue;
+            larger++;
+            // only sizes change
+            if (!std::equal(modes.begin() + i, modes.begin() + i + 172, before.begin() + i) || !std::equal(modes.begin() + i + 180, modes.begin() + i + 220, before.begin() + i + 180))
+                std::abort();
+            if (width == newW && height == newH)
+            {
+                whole = true;
+                continue;
+            }
+            // the others are for windows: between the screen's and the desktop's, even, and larger by the same factors than one
+            // of the sizes that were in the list
+            bool from = false;
+            for (size_t k = 0; k < before.size() && !from; k += 220)
+            {
+                uint32_t w0, h0;
+                std::memcpy(&w0, &before[k + 172], 4);
+                std::memcpy(&h0, &before[k + 176], 4);
+                from = std::abs(double(w0) * newW / screenW - width) <= 1.01 && std::abs(double(h0) * newH / screenH - height) <= 1.01;
+            }
+            if (!from || (width | height) & 1 || width > newW || height > newH || uint64_t(width) * height <= uint64_t(screenW) * screenH)
                 std::abort();
         }
-        if (changed != (larger > 0))
+        if (changed != whole || changed != (larger > 0))
+            std::abort();
+
+        // how large a picture is on the screen: never larger than it is, nor gone
+        uint32_t picW = number(), picH = number();
+        const uint32_t modeW = input.byte() % 2 ? number() : 0, modeH = number(), fullW = picW, fullH = picH;
+        if (supersampledOnScreen(supersampling, w, h, modeW, modeH, picW, picH) ? !picW || !picH || picW > fullW || picH > fullH : picW != fullW || picH != fullH)
             std::abort();
     }
 
