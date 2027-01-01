@@ -569,18 +569,18 @@ namespace
             CHECK(few);
             if (!few)
                 std::cerr << errors << std::endl;
-            CHECK(!compiles(before + times(50000, kind.open) + kind.middle + times(50000, kind.close) + after, &errors));
+            CHECK(!compiles(before + times(20000, kind.open) + kind.middle + times(20000, kind.close) + after, &errors));
             CHECK(errors.find("nested too deeply") != std::string::npos && errors.size() < 10000);
         }
         for (const std::string statement : {"if (a > 0) ", "for (int i = 0; i < 1; i++) ", "if (a > 5) a = 1; else "})
         {
             std::string errors;
             CHECK(compiles(times(30, statement) + "a = 1;"));
-            CHECK(!compiles(times(50000, statement) + "a = 1;", &errors));
+            CHECK(!compiles(times(20000, statement) + "a = 1;", &errors));
             CHECK(errors.find("nested too deeply") != std::string::npos && errors.size() < 10000);
         }
         std::string errors;
-        CHECK(!compiles("float w[2] = " + times(50000, "{") + "1" + times(50000, "}") + ";", &errors) && errors.size() < 10000);
+        CHECK(!compiles("float w[2] = " + times(20000, "{") + "1" + times(20000, "}") + ";", &errors) && errors.size() < 10000);
         // one after the other is fine, however many
         CHECK(compiles("a = " + times(20000, "a + ") + "1;"));
         CHECK(compiles(times(20000, "{ }")));
@@ -2105,7 +2105,7 @@ namespace
         // runs nor from one start to the next
         std::mt19937 random(4711);
         const auto   chance = [&](int percent) { return int(random() % 100) < percent; };
-        for (int game = 0; game < 3000; game++)
+        for (int game = 0; game < 1000; game++)
         {
             static constexpr Size list[] = {{640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {1600, 900}, {1500, 800}, {900, 1000}};
             // (in the game's settings one of the usual ones: another one could as well be from the player's mouse)

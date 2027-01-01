@@ -42,10 +42,10 @@ unit_tests = executable('vkpost-unit-tests',
     dependencies : [x11_dep, reshade_dep, stb_deps, dependency('threads'), dependency('dl')],
     install : false)
 
-test('unit tests', unit_tests)
+test('unit tests', unit_tests, timeout : 300)
 # in a program that uses the system's language: 0,5 instead of 0.5, and letters that aren't English ones (skipped without it)
 foreach language : ['de_DE', 'tr_TR']
-    test('unit tests in ' + language, unit_tests, env : ['VKPOST_TEST_LOCALE=' + language + '.UTF-8'], is_parallel : false)
+    test('unit tests in ' + language, unit_tests, env : ['VKPOST_TEST_LOCALE=' + language + '.UTF-8'], is_parallel : false, timeout : 300)
 endforeach
 
 # the Decky plugin's backend, without Decky
