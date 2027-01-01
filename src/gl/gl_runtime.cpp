@@ -157,19 +157,23 @@ void main()
         {
             static std::once_flag once;
             std::call_once(once, []() {
-                config   = std::make_shared<Config>();
-                setUpCrashGuard(config.get());
-                bypassed = isBypassed(config.get());
-                Logger::info("OpenGL application: " + config->getAppName());
-                if (bypassed)
-                {
-                    Logger::info("vkPost is bypassed for " + config->getAppName() + " (bypass/bypassApps in the config)");
-                }
-                std::string preset = config->getOption<std::string>("preset", "");
-                if (!preset.empty() && !config->setActivePreset(preset))
-                {
-                    Logger::warn("preset " + preset + " is not defined in the config");
-                }
+                contained(
+                    []() {
+                        config   = std::make_shared<Config>();
+                        setUpCrashGuard(config.get());
+                        bypassed = isBypassed(config.get());
+                        Logger::info("OpenGL application: " + config->getAppName());
+                        if (bypassed)
+                        {
+                            Logger::info("vkPost is bypassed for " + config->getAppName() + " (bypass/bypassApps in the config)");
+                        }
+                        std::string preset = config->getOption<std::string>("preset", "");
+                        if (!preset.empty() && !config->setActivePreset(preset))
+                        {
+                            Logger::warn("preset " + preset + " is not defined in the config");
+                        }
+                    },
+                    [](const std::string& what) { turnOff("reading the config", what); });
             });
         }
 
@@ -1525,7 +1529,7 @@ void main()
         // the limiter has a lock of its own: the wait doesn't keep other contexts' threads waiting
         if (bypassed || control.limiter.early() != afterSwap)
             return;
-        control.limiter.wait(window);
+        caught([&]() { control.limiter.wait(window); }, [](const std::string&) {});
     }
 
     namespace

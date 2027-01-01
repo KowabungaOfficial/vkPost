@@ -65,6 +65,7 @@
 #include <linux/input.h>
 #include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -241,6 +242,29 @@ namespace
             CHECK(readFile(linked.dir / "dotfiles/vkPost.conf") == "effects = cas\ncasSharpness = 0.8\n");
         }
 
+        // a full disk (here: files can't get larger than the config is): nothing is saved, and nothing is lost
+        const auto withFullDisk = [](const fs::path& file, auto&& save) {
+            rlimit before = {}, small = {};
+            getrlimit(RLIMIT_FSIZE, &before);
+            small          = before;
+            small.rlim_cur = fs::file_size(file);
+            const auto old = signal(SIGXFSZ, SIG_IGN);
+            setrlimit(RLIMIT_FSIZE, &small);
+            const Config::SaveResult result = save();
+            setrlimit(RLIMIT_FSIZE, &before);
+            signal(SIGXFSZ, old);
+            return result;
+        };
+        {
+            Sandbox full;
+            full.write("config/vkPost/vkPost.conf", "effects = cas\ncasSharpness = 0.4\n");
+            Config                   fullConfig;
+            const Config::SaveResult result = withFullDisk(full.dir / "config/vkPost/vkPost.conf", [&] { return fullConfig.saveOptions({{"lutStrength", "0.25"}}); });
+            CHECK(!result.saved && result.error.find("can't write") == 0);
+            CHECK(readFile(full.dir / "config/vkPost/vkPost.conf") == "effects = cas\ncasSharpness = 0.4\n");
+            CHECK(std::distance(fs::directory_iterator(full.dir / "config/vkPost"), fs::directory_iterator()) == 1);
+        }
+
         // a config file that can't be written is copied to the user's config with the changes, which is used instead
         // of it from then on (root can write anything)
         if (geteuid() == 0)
@@ -265,6 +289,17 @@ namespace
         Config                   fixedConfig;
         const Config::SaveResult inPlace = fixedConfig.saveOptions({{"casSharpness", "0.6"}});
         CHECK(inPlace.saved && readFile(folder.dir / "fixed/vkPost.conf") == "effects = cas\ncasSharpness = 0.6\n");
+
+        // and a full disk then: what was there comes back
+        const Config::SaveResult full = withFullDisk(folder.dir / "fixed/vkPost.conf", [&] { return fixedConfig.saveOptions({{"lutStrength", "0.25"}}); });
+        CHECK(!full.saved && full.error.find("can't write") == 0 && readFile(folder.dir / "fixed/vkPost.conf") == "effects = cas\ncasSharpness = 0.6\n");
+        // shorter than before: nothing of the old one is left at its end
+        CHECK(fixedConfig.saveOptions({{"casSharpness", "1"}}).saved && readFile(folder.dir / "fixed/vkPost.conf") == "effects = cas\ncasSharpness = 1\n");
+        // it can't be read: not replaced by one with only the new values
+        fs::permissions(folder.dir / "fixed/vkPost.conf", fs::perms::owner_write);
+        const Config::SaveResult unread = fixedConfig.saveOptions({{"casSharpness", "0.3"}});
+        fs::permissions(folder.dir / "fixed/vkPost.conf", fs::perms::owner_read | fs::perms::owner_write);
+        CHECK(!unread.saved && unread.error.find("can't read") == 0 && readFile(folder.dir / "fixed/vkPost.conf") == "effects = cas\ncasSharpness = 1\n");
 
         // a config chosen with VKPOST_CONFIG_FILE that can't be written isn't copied: the copy wouldn't be used
         fs::permissions(folder.dir / "fixed/vkPost.conf", fs::perms::owner_read);

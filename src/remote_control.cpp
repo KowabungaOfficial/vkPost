@@ -58,17 +58,24 @@ namespace vkPost
             // renamed first to a name nobody sends commands to: a command written while the folder is being removed
             // would make it fail (a folder that isn't empty); what's left is removed by the next one to look for stale
             // folders, the lock being free then
-            const std::filesystem::path folder(m_folder);
-            const std::filesystem::path gone = folder.parent_path() / (".gone-" + folder.filename().string());
-            std::error_code             error;
-            std::filesystem::rename(folder, gone, error);
-            const std::filesystem::path removing = error ? folder : gone;
-            for (int attempt = 0; attempt < 3; attempt++)
+            try
             {
-                error.clear();
-                std::filesystem::remove_all(removing, error);
-                if (!error)
-                    break;
+                const std::filesystem::path folder(m_folder);
+                const std::filesystem::path gone = folder.parent_path() / (".gone-" + folder.filename().string());
+                std::error_code             error;
+                std::filesystem::rename(folder, gone, error);
+                const std::filesystem::path removing = error ? folder : gone;
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    error.clear();
+                    std::filesystem::remove_all(removing, error);
+                    if (!error)
+                        break;
+                }
+            }
+            catch (const std::exception&)
+            {
+                // no memory: it stays there, and is a stale one
             }
         }
         if (m_lockFd >= 0)
@@ -232,6 +239,7 @@ namespace vkPost
         {
             std::ofstream file(temporary, std::ios::trunc);
             file << state;
+            file.close(); // (a full disk is only found out now)
             if (!file)
                 return;
         }
@@ -247,6 +255,7 @@ namespace vkPost
         {
             std::ofstream file(temporary, std::ios::trunc);
             file << content;
+            file.close();
             if (!file)
                 return false;
         }

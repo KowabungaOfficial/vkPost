@@ -86,7 +86,9 @@ namespace vkPost
         const std::string temporary = path + ".tmp" + std::to_string(getpid());
         {
             std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-            if (!file.write(static_cast<const char*>(data), static_cast<std::streamsize>(size)))
+            file.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
+            file.close(); // (a full disk is only found out now)
+            if (!file)
             {
                 std::remove(temporary.c_str());
                 return false;

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <stdexcept>
 
 #include "config.hpp"
@@ -364,8 +365,11 @@ namespace vkPost
 
     LutData loadLutFile(const std::string& lutFile)
     {
-        std::string lowerCaseFile = lutFile;
-        lowerCaseFile = lowerCase(lowerCaseFile);
+        // (reading a named pipe would wait for ever, and some devices never end)
+        std::error_code ignored;
+        if (std::filesystem::exists(lutFile, ignored) && !std::filesystem::is_regular_file(lutFile, ignored))
+            throw std::runtime_error(lutFile + " isn't a file");
+        const std::string lowerCaseFile = lowerCase(lutFile);
 
         LutData lut;
         lut.png = lowerCaseFile.size() < 5 || lowerCaseFile.substr(lowerCaseFile.size() - 5) != ".cube";

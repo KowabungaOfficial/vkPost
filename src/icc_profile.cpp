@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <stdexcept>
@@ -303,6 +304,10 @@ namespace vkPost
 
     IccProfile readIccProfile(const std::string& path)
     {
+        // (reading a named pipe would wait for ever, and some devices never end)
+        std::error_code ignored;
+        if (std::filesystem::exists(path, ignored) && !std::filesystem::is_regular_file(path, ignored))
+            throw std::runtime_error(path + " isn't a file");
         std::ifstream file(path, std::ios::binary);
         if (!file)
             throw std::runtime_error("can't read " + path);

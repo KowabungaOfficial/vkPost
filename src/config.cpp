@@ -10,7 +10,9 @@
 #include <cctype>
 #include <iterator>
 #include <optional>
+#include <cerrno>
 #include <cstdio>
+#include <fcntl.h>
 #include <sys/stat.h>
 
 #include <pwd.h>
@@ -818,13 +820,20 @@ namespace vkPost
         }
 
         const std::string inUse = !appConfigFilePath.empty() ? appConfigFilePath : configFilePath;
-        std::string       text;
+        std::string       text, before;
         if (!inUse.empty())
         {
             std::ifstream     file(inUse, std::ios::binary);
             std::stringstream content;
             content << file.rdbuf();
-            text = content.str();
+            // (there, but not to be read: without this it would be replaced by one that only has the new values)
+            struct stat there = {};
+            if ((!file.is_open() || file.bad()) && stat(inUse.c_str(), &there) == 0)
+            {
+                result.error = "can't read " + inUse;
+                return result;
+            }
+            text = before = content.str();
             if (text.rfind("\xEF\xBB\xBF", 0) == 0)
                 text = text.substr(3);
         }
@@ -894,10 +903,28 @@ namespace vkPost
 
         if (way == Way::InPlace)
         {
-            std::ofstream file(target, std::ios::binary | std::ios::trunc);
-            file << newText;
-            file.close();
-            if (!file)
+            // over what's there, which only ends after the new text when that was written: with a full disk the old one comes back,
+            // its place is still there
+            const auto write = [](int file, const std::string& content) {
+                size_t done = 0;
+                while (done < content.size())
+                {
+                    const ssize_t now = pwrite(file, content.data() + done, content.size() - done, off_t(done));
+                    if (now < 0 && errno == EINTR)
+                        continue;
+                    if (now <= 0)
+                        return false;
+                    done += size_t(now);
+                }
+                return ftruncate(file, off_t(content.size())) == 0;
+            };
+            const int file = open(target.c_str(), O_WRONLY | O_CLOEXEC);
+            bool      good = file >= 0 && write(file, newText);
+            if (file >= 0 && !good)
+                write(file, before);
+            if (file >= 0 && close(file) != 0)
+                good = false;
+            if (!good)
             {
                 result.error = "can't write " + target;
                 return result;
