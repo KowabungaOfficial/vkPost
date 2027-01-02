@@ -510,6 +510,115 @@ def beam(runner, api, check):
 
 
 @control
+def upscaling(runner, api, check):
+    """upscaling in OpenGL: the kinds and the sharpness while the game runs, the split view, screenshots, effects off"""
+    if api != "opengl":
+        return
+    detail = os.path.join(runner.work, "detail.ppm")
+    if not os.path.exists(detail):
+        noise = Image.fromarray((numpy.random.default_rng(5).integers(0, 2, (100, 100, 3)) * 160 + 40).astype(numpy.uint8).repeat(8, 0).repeat(8, 1))
+        noise.resize((1000, 1000), Image.Resampling.BICUBIC).save(detail)
+    # a game that fills the screen that it sees, half as wide and high as the real one
+    width, height = (int(n) // 2 for n in subprocess.run(["xdotool", "getdisplaygeometry"], stdout=subprocess.PIPE, text=True, check=True).stdout.split())
+    command = [os.path.join(runner.build, "tests/vkpost-gl-test-app"), "--frames", "10000000", "--wait-ms", "5", "--size", "%dx%d" % (width, height), "--picture", detail]
+
+    def game(config, **more):
+        return Game(runner, api, config, command=command, **more)
+
+    def steady(playing):
+        last = playing.picture()
+        for _ in range(20):
+            time.sleep(0.1)
+            now = playing.picture()
+            if now.shape == last.shape and abs(now - last).max() < 2:
+                break
+            last = now
+        return now
+
+    def contrast(image):
+        return abs(numpy.diff(image, axis=1)).mean()
+
+    def changes(playing, before, how):
+        check(how, playing.wait(lambda: abs(playing.picture() - before).max() > 12, 4), "the picture is the same")
+        return steady(playing)
+    config = "effects=none;osd=off;upscale=%s;renderScale=0.5"
+    plain = {}
+    for kind in ("bilinear", "integer", "sharp", "nis", "fsr", "temporal"):
+        with game(config % kind) as playing:
+            plain[kind] = steady(playing)
+            check("upscale = %s: the window" % kind, plain[kind].shape == (2 * height, 2 * width, 3), plain[kind].shape)
+            check("upscale = %s: no errors" % kind, "vkPost err" not in playing.log(), playing.log()[-400:])
+    for a, b in (("bilinear", "integer"), ("bilinear", "sharp"), ("bilinear", "nis"), ("bilinear", "fsr"), ("nis", "fsr")): # (sharp and integer are the same at twice the size)
+        check("%s and %s are different" % (a, b), abs(plain[a] - plain[b]).max() > 8, "the same")
+    check("fsr is sharper than bilinear", contrast(plain["fsr"]) > contrast(plain["bilinear"]) * 1.02, (contrast(plain["fsr"]), contrast(plain["bilinear"])))
+
+    with game(config % "fsr") as playing:
+        before = steady(playing)
+        playing.vkpost("set", "upscaleSharpness=1")
+        sharp = changes(playing, before, "upscaleSharpness = 1 (vkpost set)")
+        check("it is sharper", contrast(sharp) > contrast(before), (contrast(sharp), contrast(before)))
+        playing.vkpost("unset", "upscaleSharpness")
+        check("upscaleSharpness (vkpost unset)", playing.wait(lambda: abs(playing.picture() - before).max() < 3, 4), "another picture")
+        for kind in ("nis", "integer", "sharp", "bilinear"):
+            playing.vkpost("set", "upscale=" + kind)
+            check("upscale = %s (vkpost set)" % kind, playing.wait(lambda: abs(playing.picture() - plain[kind]).max() < 3, 4), "not the picture of a start with it")
+        playing.vkpost("set", "upscale=off")
+        time.sleep(0.5)
+        check("upscale = off while the game runs: bilinear, and a message", abs(playing.picture() - plain["bilinear"]).max() < 3 and "from the next start of the game on" in playing.log(),
+              playing.log()[-300:])
+        playing.write(config % "fsr")
+        playing.vkpost("reset")
+        check("upscale = fsr (config saved)", playing.wait(lambda: abs(playing.picture() - before).max() < 3, 4), "another picture")
+        said = playing.log().count("from the next start")
+        playing.vkpost("set", "renderScale=0.7")
+        check("renderScale: a message that it's from the next start on", playing.wait(lambda: playing.log().count("from the next start") > said), playing.log()[-300:])
+        check("no errors", "vkPost err" not in playing.log(), [line for line in playing.log().splitlines() if "vkPost err" in line][:3])
+
+    # effects, the split view and screenshots with it
+    shots = ";screenshotDir=~/shots;screenshotOriginal=on"
+    with game("effects=color;colorSaturation=0;osd=off;upscale=sharp;renderScale=0.5" + shots) as playing:
+        gray = steady(playing)
+        check("an effect with upscaling", (gray.max(axis=2) - gray.min(axis=2)).max() < 4, "it has colors")
+        playing.vkpost("split")
+        half = steady(playing)
+
+        def colors(part):
+            return bool((part.max(axis=2) - part.min(axis=2)).max() > 60)
+        left, right = (slice(0, height), slice(0, width - 10)), (slice(0, height), slice(width + 10, 2 * width))
+        check("the split view", colors(half[left]) != colors(half[right]), (colors(half[left]), colors(half[right])))
+        game_side = left if colors(half[left]) else right
+        side, whole = half[game_side], plain["sharp"][game_side]
+        check("the game's side is upscaled like without effects", abs(side - whole).max() < 4, abs(side - whole).max())
+        playing.vkpost("split")
+        check("without the split view", playing.wait(lambda: abs(playing.picture() - gray).max() < 3, 4), "another picture")
+        playing.vkpost("screenshot")
+
+        def files():
+            return sorted(glob.glob(os.path.join(playing.home, "shots", "*")))
+        playing.wait(lambda: len(files()) == 2, 10)
+        time.sleep(0.5)
+        check("two screenshots", len(files()) == 2, files())
+        for file in files():
+            with Image.open(file) as image:
+                saved = numpy.asarray(image.convert("RGB")).astype(int)
+            should = plain["sharp"] if "_original" in file else gray
+            check("the screenshot %s effects" % ("without" if "_original" in file else "with"), saved.shape == should.shape and abs(saved - should).max() < 4,
+                  (saved.shape, abs(saved - should).max() if saved.shape == should.shape else ""))
+        playing.vkpost("off")
+        check("effects off (vkpost off)", playing.wait(lambda: abs(playing.picture() - plain["sharp"]).max() < 3, 4), "another picture")
+        playing.vkpost("on")
+        check("effects on (vkpost on)", playing.wait(lambda: abs(playing.picture() - gray).max() < 3, 4), "another picture")
+
+    # the text at the top left is as large as without upscaling: it's drawn on the window's pixels
+    heights = []
+    for upscale in ("", ";upscale=fsr;renderScale=0.5"):
+        size = "%dx%d" % ((width, height) if upscale else (2 * width, 2 * height))
+        with Game(runner, api, GRAY + ";osdOnLaunch=on;osdDuration=20" + upscale, command=command[:5] + ["--size", size, "--picture", os.path.join(runner.work, "halves.ppm")]) as playing:
+            heights.append(playing.wait(lambda: playing.texts().get("top-left"), 5))
+    check("the text is as large as without upscaling", heights[0] and heights[0] == heights[1], heights)
+
+
+@control
 def performance(runner, api, check):
     config = "effects=smaa:cas:grain;performanceTarget=990"
     with Game(runner, api, config) as game:
