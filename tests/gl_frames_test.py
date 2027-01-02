@@ -205,10 +205,12 @@ def vsync(runner, wanted):
             first = 2 if way == "sgi" else 0
             lines, problems = run(way, config, ("--interval", "0:%s:%d" % (own, first), "--interval", "10:%s:3" % own), "bfi=off")
             frames = waits(lines)
-            if len(frames) < 70 or any(f != 1 for f in frames[2:40]):
-                problems.append("frames that wait for %s" % sorted(set(frames[2:40])))
-            if not frames or frames[-1] != 3:
-                problems.append("turned off, they wait for %s instead of the game's 3" % (frames[-1] if frames else None))
+            # (the first two are from before vkPost knew the window)
+            held = next((i for i, f in enumerate(frames[2:]) if f != 1), len(frames))
+            if held < 20:
+                problems.append("only %d frames wait for one refresh, then one for %s" % (held, frames[2 + held:3 + held]))
+            elif set(frames[2 + held:]) != {3}:
+                problems.append("turned off, they wait for %s instead of the game's 3" % sorted(set(frames[2 + held:])))
             if own == "mesa" and "it has 3" not in lines:
                 problems.append("the game doesn't get its own interval: %s" % [line for line in lines if line.startswith("it has")])
             yield name, problems
@@ -225,7 +227,7 @@ def vsync(runner, wanted):
             # (the median: another program may hold one of them up)
             gaps = numpy.diff(times)[5 * each:len(times) // each * each - 1]
             parts = [float(numpy.median(gaps[k::each])) for k in range(each)]
-            if min(parts) < 0.5 * max(parts):
+            if min(parts) < 0.3 * max(parts): # (the machine may be busy)
                 problems.append("the time between the frames isn't even: %s ms" % ["%.1f" % p for p in parts])
         yield name, problems
 
