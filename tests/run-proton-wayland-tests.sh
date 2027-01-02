@@ -434,10 +434,12 @@ sys.exit(not usages or any(u & 17 != 17 for u in usages))' "$WORK/$name.log" || 
 # screens <bits>: a second screen, which is larger, on the left of the game's. They don't overlap after the game has changed
 # the resolution, and the game's picture is scaled to its own screen. And the next start finds the desktop as it was
 screens() {
-    local bits="$1" socket
+    local bits="$1" socket second
     socket="$(find "$XDG_RUNTIME_DIR" -name 'sway-ipc*' -print -quit)"
     swaymsg -q -s "$socket" create_output
-    swaymsg -q -s "$socket" -- output HEADLESS-2 mode --custom 1920x1080@60Hz position 0 0
+    # (sway counts on: it's HEADLESS-3 the second time)
+    second="$(swaymsg -r -s "$socket" -t get_outputs | grep -o '"HEADLESS-[0-9]*"' | tr -d '"' | grep -v '^HEADLESS-1$' | tail -n 1)"
+    swaymsg -q -s "$socket" -- output "$second" mode --custom 1920x1080@60Hz position 0 0
     swaymsg -q -s "$socket" -- output HEADLESS-1 position 1920 0
     swaymsg -q -s "$socket" focus output HEADLESS-1
     for proton in ge other; do
@@ -466,7 +468,7 @@ screens() {
     done
     export WINE_DISABLE_VULKAN_FULLSCREEN_HACK=0
     new_desktop
-    swaymsg -q -s "$socket" output HEADLESS-2 unplug
+    swaymsg -q -s "$socket" output "$second" unplug
     swaymsg -q -s "$socket" -- output HEADLESS-1 position 0 0
 }
 # whether a picture is the program's in gray, up to all four corners but for the edge between its halves
