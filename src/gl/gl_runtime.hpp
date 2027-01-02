@@ -32,16 +32,16 @@ namespace vkPost::gl
 
     bool beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress, uint32_t gameWidth = 0, uint32_t gameHeight = 0);
 
-    // Supersampling in OpenGL games for Windows, whose picture Wine scales to the window: vkPost's filter instead. The picture is
+    // Supersampling and upscaling in OpenGL games for Windows, whose picture Wine scales to the window: vkPost does it. The picture is
     // in a framebuffer object of Wine's and goes into the window's back buffer, or it's a texture, and the result is one. 0 if
     // that couldn't be done and nothing has changed, else the texture or 1
-    struct ScaleDown
+    struct WinePicture
     {
         uint32_t framebuffer = 0, texture = 0;
         uint32_t gameWidth = 0, gameHeight = 0;
         uint32_t width = 0, height = 0;
     };
-    uint32_t scaleDown(void* context, Functions::GetProcAddress getProcAddress, const ScaleDown& what);
+    uint32_t scaleForWine(void* context, Functions::GetProcAddress getProcAddress, const WinePicture& what);
 
     // anisotropicFiltering and textureLodBias as they were when the game started, none if vkPost isn't to do anything in it
     TextureSettings textureSettingsAtStart();

@@ -39,6 +39,7 @@
 #include "runtime_control.hpp"
 #include "screenshot.hpp"
 #include "supersampling.hpp"
+#include "wine_scale.hpp"
 #include "x11_client.hpp"
 #include "x11_screen.hpp"
 #if VKPOST_WAYLAND
@@ -119,7 +120,9 @@ void main()
             Upscaler                 upscaler, originalUpscaler;
             Image                    upscaled, originalUpscaled; // of the window's size
             Downscaler               downscaler;         // supersampling
-            Downscaler               wineDownscaler;     // for scaleDown(), which comes before the chain is made: not a part of it
+            Downscaler               wineDownscaler;     // for scaleForWine(), which comes before the chain is made: not a part of it
+            Upscaler                 wineUpscaler;
+            Image                    wineGame;
             Image                    scaled;             // what comes out of that one
             uint32_t                 gameWidth = 0, gameHeight = 0; // of the game's picture: the window's, without supersampling
             Image                    original;           // without effects, for the before/after view and screenshots
@@ -1154,7 +1157,7 @@ void main()
             if (!upscaler.fits(mode, size, from.format, sharpness, hudMask))
             {
                 upscaler.create(state.device, config.get(), mode, size, from.format, sharpness, hudMask);
-                if (&upscaler == &state.upscaler)
+                if (&upscaler == &state.upscaler || &upscaler == &state.wineUpscaler)
                     Logger::info("upscaling (" + toLowerCopy(config->getOption<std::string>("upscale", "off")) + "): the game renders at " + std::to_string(size.width) + "x"
                                  + std::to_string(size.height) + ", the window is " + std::to_string(size.shownWidth) + "x" + std::to_string(size.shownHeight));
             }
@@ -1338,9 +1341,16 @@ void main()
         void noteScreenSettings(bool larger)
         {
             static std::map<std::string, std::string> atStart, told;
+            Config* c = config.get();
             if (inWine()) // (the resolution is in the game's own settings there, see supersampled_modes.hpp)
+            {
+                static bool was = wineScale::upscales();
+                const bool  on  = parseUpscaleMode(c->getOption<std::string>("upscale", "off")) != UpscaleMode::Off;
+                if (on && !was && !wineScale::upscales() && !wineScale::supersamples())
+                    control.notify(tr("%1: from the next start of the game on", {"upscale"}));
+                was = on;
                 return;
-            Config*                                  c    = config.get();
+            }
             const bool                               many = parseSupersampling(c->getOption<std::string>("supersampling", "off")).on();
             const Supersampling                      few  = many ? Supersampling() : upscaledScreen(c);
             const std::map<std::string, std::string> now  = {{"supersampling", many ? c->getOption<std::string>("supersampling") : "off"},
@@ -1705,7 +1715,7 @@ void main()
                 gl.DrawBuffers(1, &buffer);
         }
 
-        bool scaleWithState(ContextState& state, const ScaleDown& what)
+        bool scaleWithState(ContextState& state, const WinePicture& what)
         {
             Device&    device = state.device;
             Functions& gl     = *device;
@@ -1727,20 +1737,33 @@ void main()
             gl.GetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE, &red);
             gl.GetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE, &type);
             const GLenum format    = type == GL_FLOAT ? GL_RGBA16F : red == 10 ? GL_RGB10_A2 : GL_RGBA8;
-            const float  sharpness = config->getOption<float>("supersamplingSharpness", 0.7f);
-            Downscaler&  scaler    = state.wineDownscaler;
-            if (!scaler.fits(what.gameWidth, what.gameHeight, what.width, what.height, format) || scaler.sharpness != sharpness)
+            const auto   copyInto  = [&](const Image& image) { // (upside down, as OpenGL has it: the filters are the same both ways)
+                attach(gl, GL_DRAW_FRAMEBUFFER, device.framebuffer, image.texture);
+                gl.BlitFramebuffer(0, 0, what.gameWidth, what.gameHeight, 0, 0, what.gameWidth, what.gameHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            };
+            if (what.gameWidth < what.width || what.gameHeight < what.height)
             {
-                scaler.create(device, what.gameWidth, what.gameHeight, what.width, what.height, format, sharpness);
-                destroyImage(device, state.scaled);
-                state.scaled = createImage(device, format, what.width, what.height);
-                Logger::info("supersampling: the game renders at " + std::to_string(what.gameWidth) + "x" + std::to_string(what.gameHeight) + ", the window is "
-                             + std::to_string(what.width) + "x" + std::to_string(what.height));
+                state.windowWidth  = what.width;
+                state.windowHeight = what.height;
+                ensureImage(state, state.wineGame, format, what.gameWidth, what.gameHeight);
+                copyInto(state.wineGame);
+                upscale(state, state.wineUpscaler, state.wineGame, state.scaled, false);
             }
-            // (upside down, as OpenGL has it: the filter is the same both ways)
-            attach(gl, GL_DRAW_FRAMEBUFFER, device.framebuffer, scaler.game.texture);
-            gl.BlitFramebuffer(0, 0, what.gameWidth, what.gameHeight, 0, 0, what.gameWidth, what.gameHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-            scaler.apply(device, state.scaled);
+            else
+            {
+                const float sharpness = config->getOption<float>("supersamplingSharpness", 0.7f);
+                Downscaler& scaler    = state.wineDownscaler;
+                if (!scaler.fits(what.gameWidth, what.gameHeight, what.width, what.height, format) || scaler.sharpness != sharpness)
+                {
+                    scaler.create(device, what.gameWidth, what.gameHeight, what.width, what.height, format, sharpness);
+                    destroyImage(device, state.scaled);
+                    state.scaled = createImage(device, format, what.width, what.height);
+                    Logger::info("supersampling: the game renders at " + std::to_string(what.gameWidth) + "x" + std::to_string(what.gameHeight) + ", the window is "
+                                 + std::to_string(what.width) + "x" + std::to_string(what.height));
+                }
+                copyInto(scaler.game);
+                scaler.apply(device, state.scaled);
+            }
             if (what.texture)
                 return true;
             attach(gl, GL_READ_FRAMEBUFFER, state.readFramebuffer, state.scaled.texture);
@@ -1751,7 +1774,7 @@ void main()
         }
     } // namespace
 
-    uint32_t scaleDown(void* context, Functions::GetProcAddress getProcAddress, const ScaleDown& what)
+    uint32_t scaleForWine(void* context, Functions::GetProcAddress getProcAddress, const WinePicture& what)
     {
         if (!context || !what.width || !what.height || !what.gameWidth || !what.gameHeight)
             return 0;

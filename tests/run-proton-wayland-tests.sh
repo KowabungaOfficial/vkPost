@@ -295,6 +295,60 @@ gamma 2 0.7 235 3 1
 END
 }
 
+# opengl_upscaled <X11 or Wayland> <bits>: OpenGL programs in fullscreen with a lower resolution than the screen's. vkPost
+# upscales them where Proton would stretch them: with fsr the picture isn't the same as Proton's, and with integer every pixel of
+# the game's is one of the screen's here (640x480 has 1.5 times as much room), in the middle of what Proton gives it
+opengl_upscaled() {
+    local where="$1" bits="$2" problem upscale resolution gamma
+    while read -r name upscale resolution gamma; do
+        name="opengl-upscaled-$name-$where-$bits${3:-}"
+        # (Wine has no gamma ramps on Wayland)
+        [ "$gamma" = 1 ] && [ "$where" = wayland ] && continue
+        problems=""
+        new_desktop
+        if SIZE="$resolution" FULLSCREEN=1 LINES_DRAWN=1 GAMMA="$gamma" start "$name" "$bits" opengl 60 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info LD_PRELOAD="$GL_LIBRARIES" \
+            VKPOST_CONFIG="effects=none;osd=off;upscale=$upscale"; then
+            shot "$where" "$WORK/$name.png"
+            problem="$(python3 -I -c 'import sys
+from PIL import Image, ImageChops
+image = Image.open(sys.argv[1]).convert("RGB")
+near = lambda p, want: all(abs(a - b) <= 4 for a, b in zip(image.getpixel(p), want))
+red = (255, 64, 64) if sys.argv[3] == "1" else (204, 51, 51)
+problems = []
+if image.size != (1280, 720):
+    problems.append("the screen has %dx%d" % image.size)
+elif sys.argv[2] == "integer":
+    if not all(near(p, red) for p in ((323, 123), (956, 123), (640, 350))) or near((317, 130), red) or near((640, 116), red):
+        problems.append("the picture is not in the middle")
+    row = [image.getpixel((x, 480)) for x in range(324, 956)]
+    if any((min(a) < 250 or max(b) > 5) and (min(b) < 250 or max(a) > 5) for a, b in zip(row, row[1:])):
+        problems.append("the lines are not as sharp as the game has them: %s" % row[:4])
+else:
+    if not all(near(p, red) for p in ((3, 3), (1276, 3), (640, 340))):
+        problems.append("the picture does not fill the screen")
+    if sys.argv[2] != "off":
+        other = ImageChops.difference(image, Image.open(sys.argv[4]).convert("RGB")).getextrema()
+        if max(high for _, high in other) < 20:
+            problems.append("it is the picture that Proton makes")
+print("; ".join(problems))' "$WORK/$name.png" "$upscale" "$gamma" "$WORK/opengl-upscaled-off-$where-$bits${3:-}.png" 2>&1)"
+            [ -z "$problem" ] || problems+="$problem; "
+        else
+            problems+="no frames drawn; "
+        fi
+        finished "$name"
+        grep -qa '^display mode: changed' "$WORK/$name.log" || problems+="the game couldn't choose $resolution; "
+        grep -qa '^\(wrong\|error\): ' "$WORK/$name.log" && problems+="$(grep -am1 '^\(wrong\|error\): ' "$WORK/$name.log"); "
+        [ "$upscale" = off ] || grep -qa "upscaling ($upscale): the game renders at $resolution, the window is" "$WORK/$name.log" || problems+="vkPost didn't upscale it; "
+        finish
+    done <<'END'
+off off 960x540 0
+fsr fsr 960x540 0
+nis nis 960x540 0
+integer integer 640x480 0
+gamma integer 640x480 1
+END
+}
+
 # supersampled_desktop <X11 or Wayland> <bits>: a program that takes the desktop's size (borderless) renders at the larger one,
 # and lines as fine as its pixels are an even gray on the screen, as bright as half of them are: neither left out (what
 # Proton does on X11) nor darker (what a desktop does, it doesn't average light)
@@ -405,6 +459,7 @@ for bits in 64 32; do
     supersampled_desktop "wayland" "$bits"
     for api in d3d9 d3d11 opengl; do windowed "wayland" "$bits" "$api"; done
     opengl "wayland" "$bits"
+    opengl_upscaled "wayland" "$bits"
     # the other way round: Proton doesn't scale the pictures of Vulkan and Direct3D games, as in other ones, so vkPost
     # does it; and it scales OpenGL games, as with Steam's overlay
     if [ "$bits" = 64 ]; then
@@ -413,6 +468,7 @@ for bits in 64 32; do
         supersampled_desktop "wayland" "$bits" -other
         for api in d3d9 d3d11 opengl; do windowed "wayland" "$bits" "$api" -other; done
         opengl "wayland" "$bits" -other
+        opengl_upscaled "wayland" "$bits" -other
         export WINE_DISABLE_VULKAN_FULLSCREEN_HACK=0
         unset WINE_DISABLE_OPENGL_FULLSCREEN_HACK
     fi
@@ -534,6 +590,7 @@ if command -v Xvfb >/dev/null && command -v import >/dev/null; then
         supersampled_desktop "x11" "$bits"
         for api in d3d9 d3d11 opengl; do windowed "x11" "$bits" "$api"; done
         opengl "x11" "$bits"
+        opengl_upscaled "x11" "$bits"
         new_desktop
         # the list as it is, without the option
         name="supersampling-off-x11-$bits"

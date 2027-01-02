@@ -12,6 +12,7 @@
 #include "real_function.hpp"
 #include "runtime_control.hpp"
 #include "supersampling.hpp"
+#include "upscaling.hpp"
 #include "wine_window.hpp"
 
 namespace vkPost::gl::wineScale
@@ -107,15 +108,18 @@ namespace vkPost::gl::wineScale
             return false;
         }
 
-        bool smaller(int width, int height, int gameWidth, int gameHeight)
+        // whether a picture of the game's size is vkPost's to scale to this one
+        bool scales(int width, int height, int gameWidth, int gameHeight)
         {
-            return width > 0 && height > 0 && width <= gameWidth && height <= gameHeight && (width < gameWidth || height < gameHeight);
+            if (width <= 0 || height <= 0 || gameWidth <= 0 || gameHeight <= 0 || (width == gameWidth && height == gameHeight))
+                return false;
+            return supersamples() ? width <= gameWidth && height <= gameHeight : width >= gameWidth && height >= gameHeight;
         }
 
         void blitFramebuffer(int x, int y, int gameWidth, int gameHeight, int toX, int toY, int width, int height, unsigned mask, unsigned filter)
         {
             const Blit next = reinterpret_cast<Blit>(nextBlit.load(std::memory_order_relaxed));
-            if (mask == COLOR_BUFFER_BIT && filter == LINEAR && !x && !y && !toX && !toY && smaller(width, height, gameWidth, gameHeight) && fromWine(__builtin_return_address(0)))
+            if (mask == COLOR_BUFFER_BIT && filter == LINEAR && !x && !y && !toX && !toY && scales(width, height, gameWidth, gameHeight) && fromWine(__builtin_return_address(0)))
             {
                 const Current current;
                 int           into = -1, from = 0;
@@ -128,7 +132,7 @@ namespace vkPost::gl::wineScale
                 if (into == 0 && from > 0)
                 {
                     frame(unsigned(gameWidth), unsigned(gameHeight));
-                    if (scaleDown(current.context, current.get, {uint32_t(from), 0, uint32_t(gameWidth), uint32_t(gameHeight), uint32_t(width), uint32_t(height)}))
+                    if (scaleForWine(current.context, current.get, {uint32_t(from), 0, uint32_t(gameWidth), uint32_t(gameHeight), uint32_t(width), uint32_t(height)}))
                         return;
                 }
             }
@@ -162,10 +166,10 @@ namespace vkPost::gl::wineScale
                     getLevel(TEXTURE_2D, 0, TEXTURE_WIDTH, &width);
                     getLevel(TEXTURE_2D, 0, TEXTURE_HEIGHT, &height);
                 }
-                if (into == 0 && !viewport[0] && !viewport[1] && smaller(viewport[2], viewport[3], width, height))
+                if (into == 0 && !viewport[0] && !viewport[1] && scales(viewport[2], viewport[3], width, height))
                 {
                     frame(unsigned(width), unsigned(height));
-                    scaled = scaleDown(current.context, current.get, {0, uint32_t(texture), uint32_t(width), uint32_t(height), uint32_t(viewport[2]), uint32_t(viewport[3])});
+                    scaled = scaleForWine(current.context, current.get, {0, uint32_t(texture), uint32_t(width), uint32_t(height), uint32_t(viewport[2]), uint32_t(viewport[3])});
                 }
             }
             const auto bind = scaled ? current.function<void (*)(unsigned, unsigned)>("glBindTexture") : nullptr;
@@ -183,21 +187,44 @@ namespace vkPost::gl::wineScale
         }
     } // namespace
 
-    bool wanted()
+    namespace
     {
-        static const bool on = []() {
-            if (!inWine())
-                return false;
-            Config config(true, "");
-            return !isBypassed(&config) && parseSupersampling(config.getOption<std::string>("supersampling", "off")).on();
-        }();
-        return on;
+        enum class Scaling
+        {
+            None,
+            Supersampling,
+            Upscaling,
+        };
+        Scaling atStart()
+        {
+            static const Scaling scaling = []() {
+                if (!inWine())
+                    return Scaling::None;
+                Config config(true, "");
+                if (isBypassed(&config))
+                    return Scaling::None;
+                if (parseSupersampling(config.getOption<std::string>("supersampling", "off")).on())
+                    return Scaling::Supersampling;
+                return parseUpscaleMode(config.getOption<std::string>("upscale", "off")) != UpscaleMode::Off ? Scaling::Upscaling : Scaling::None;
+            }();
+            return scaling;
+        }
+    } // namespace
+
+    bool supersamples()
+    {
+        return atStart() == Scaling::Supersampling;
+    }
+
+    bool upscales()
+    {
+        return atStart() == Scaling::Upscaling;
     }
 
     void* hookFor(const char* name, void* next)
     {
         const bool blit = std::strcmp(name, "glBlitFramebuffer") == 0;
-        if ((!blit && std::strcmp(name, "glDrawArrays") != 0) || !next || !wanted())
+        if ((!blit && std::strcmp(name, "glDrawArrays") != 0) || !next || atStart() == Scaling::None)
             return nullptr;
         // (the same one for GLX and EGL, as everywhere)
         (blit ? nextBlit : nextDraw) = next;
@@ -206,6 +233,8 @@ namespace vkPost::gl::wineScale
 
     void frame(unsigned width, unsigned height)
     {
+        if (!supersamples())
+            return;
         if (const std::string message = wineWindowFrame(width, height, false); !message.empty())
             notify(message);
     }
