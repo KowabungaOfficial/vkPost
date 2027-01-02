@@ -1,5 +1,6 @@
 #include "wine_wayland.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <mutex>
@@ -31,8 +32,9 @@ namespace
     struct Window
     {
         wineWayland::Size told;            // the game's
-        bool              larger = false;  // than on the screen
+        bool              other  = false;  // than on the screen
         bool              failed = false;
+        uint64_t          mode   = 0;      // the resolution that the desktop had then
     };
     std::mutex                                 mutex;
     std::unordered_map<unsigned long, Window>& windows()
@@ -49,10 +51,31 @@ namespace
         return value;
     }
 
-    // how large a window of this size is on the screen
+    // the resolution that the program gave the desktop
+    uint64_t desktopMode()
+    {
+        uint32_t width = 0, height = 0;
+        windowsMode(width, height);
+        return uint64_t(width) << 32 | height;
+    }
+
+    // how large a window of this size is on the screen, false if that's the same or not known
     bool onScreen(int& width, int& height)
     {
 #if VKPOST_WAYLAND
+        if (wineScale::upscales())
+        {
+            // in fullscreen with a resolution of the game's own (the driver doesn't change the screen's)
+            uint32_t screenWidth = 0, screenHeight = 0;
+            if (width <= 0 || height <= 0 || desktopMode() != (uint64_t(uint32_t(width)) << 32 | uint32_t(height)) || !waylandScreenSize(screenWidth, screenHeight))
+                return false;
+            const double times = std::min(double(screenWidth) / width, double(screenHeight) / height);
+            if (times < 1.01)
+                return false;
+            width  = int(std::lround(width * times));
+            height = int(std::lround(height * times));
+            return true;
+        }
         uint32_t screenWidth = 0, screenHeight = 0, desktopWidth = 0, desktopHeight = 0, w = uint32_t(width), h = uint32_t(height);
         if (width <= 0 || height <= 0 || !windowsScreen(screenWidth, screenHeight, desktopWidth, desktopHeight))
             return false;
@@ -86,9 +109,31 @@ namespace vkPost::gl::wineWayland
         uint32_t                    width = 0, height = 0, desktopWidth = 0, desktopHeight = 0;
         std::lock_guard<std::mutex> lock(mutex);
         const auto                  found = windows().find(window);
-        if (found == windows().end() || !found->second.larger || found->second.failed || !windowsScreen(width, height, desktopWidth, desktopHeight))
+        if (found == windows().end() || found->second.failed)
             return false;
-        told   = found->second.told;
+        Window& w = found->second;
+        if (wineScale::upscales())
+        {
+            // (the resolution can also change after the window's size did)
+            if (w.mode != desktopMode())
+            {
+                w.mode   = desktopMode();
+                Size now = w.told;
+                w.other  = onScreen(now.width, now.height);
+                if (auto resize = reinterpret_cast<Resize>(real_resize.get()))
+                    resize(reinterpret_cast<void*>(window), now.width, now.height, 0, 0);
+            }
+#if VKPOST_WAYLAND
+            if (!w.other || !waylandScreenSize(width, height))
+                return false;
+#endif
+            told   = w.told;
+            screen = {int(width), int(height)};
+            return w.other;
+        }
+        if (!w.other || !windowsScreen(width, height, desktopWidth, desktopHeight))
+            return false;
+        told   = w.told;
         screen = {int(desktopWidth), int(desktopHeight)};
         return true;
     }
@@ -154,15 +199,15 @@ VKPOST_EXPORT void* wl_egl_window_create(void* surface, int width, int height)
     auto create = reinterpret_cast<Create>(real_create.get());
     if (!create)
         return nullptr;
-    if (own || !wineScale::wanted())
+    if (own || (!wineScale::supersamples() && !wineScale::upscales()))
         return create(surface, width, height);
     const wineWayland::Size told   = {width, height};
-    const bool              larger = onScreen(width, height);
+    const bool              other  = onScreen(width, height);
     void* const             window = create(surface, width, height);
     if (window)
     {
         std::lock_guard<std::mutex> lock(mutex);
-        windows()[reinterpret_cast<unsigned long>(window)] = {told, larger, false};
+        windows()[reinterpret_cast<unsigned long>(window)] = {told, other, false, desktopMode()};
         count++;
     }
     return window;
@@ -176,12 +221,13 @@ VKPOST_EXPORT void wl_egl_window_resize(void* window, int width, int height, int
     if (wineWayland::any())
     {
         const wineWayland::Size told   = {width, height};
-        const bool              larger = onScreen(width, height);
+        const bool              other  = onScreen(width, height);
         std::lock_guard<std::mutex> lock(mutex);
         if (const auto found = windows().find(reinterpret_cast<unsigned long>(window)); found != windows().end())
         {
-            found->second.told   = told;
-            found->second.larger = larger;
+            found->second.told  = told;
+            found->second.other = other;
+            found->second.mode  = desktopMode();
             if (found->second.failed)
             {
                 width  = told.width;

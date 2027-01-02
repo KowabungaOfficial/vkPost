@@ -133,6 +133,13 @@ jobs:
         timeout-minutes: 30
         run: tests/run-gl-supersampling-tests.sh build
 
+      - name: Upscaling in OpenGL games, and every frame that frame generation, black frames and the CRT beam show
+        timeout-minutes: 30
+        run: |
+          tests/run-gl-upscaling-tests.sh build
+          python3 tests/gl_frames_test.py build
+          xvfb-run -a -s "-screen 0 1280x720x24" tests/run-texture-tests.sh build
+
       - name: Errors and crashes in vkPost (the game goes on)
         run: tests/run-crash-tests.sh build 4
 
@@ -248,6 +255,13 @@ jobs:
         timeout-minutes: 30
         run: tests/run-gl-supersampling-tests.sh build
 
+      - name: Upscaling in OpenGL games, and every frame that frame generation, black frames and the CRT beam show
+        timeout-minutes: 30
+        run: |
+          tests/run-gl-upscaling-tests.sh build
+          python3 tests/gl_frames_test.py build
+          xvfb-run -a -s "-screen 0 1280x720x24" tests/run-texture-tests.sh build
+
       - name: The settings menu in native Wayland windows (what reaches the game)
         run: tests/run-wayland-menu-tests.sh build
 
@@ -337,6 +351,7 @@ jobs:
           PATH="/tmp/sanitizer-bin:$PATH" FAULTS_ONLY=1 tests/run-crash-tests.sh build 20
 
       - name: OpenGL tests
+        timeout-minutes: 90
         env:
           ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
@@ -346,6 +361,9 @@ jobs:
           # the test programs aren't built with the sanitizers, their runtimes have to be loaded first
           SANITIZER_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)" tests/run-gl-tests.sh build
           SANITIZER_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)" tests/run-gl-supersampling-tests.sh build
+          SANITIZER_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)" tests/run-gl-upscaling-tests.sh build
+          SANITIZER_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)" python3 tests/gl_frames_test.py build
+          SANITIZER_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)" xvfb-run -a -s "-screen 0 1280x720x24" tests/run-texture-tests.sh build
           SANITIZER_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)" tests/run-wayland-menu-tests.sh build
 
       # halt_on_error: UndefinedBehaviorSanitizer only prints a finding otherwise, and the fuzzer goes on

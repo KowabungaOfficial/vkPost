@@ -45,6 +45,8 @@ NEEDS = {
     "smaaMaxSearchSteps": "smaaCornerRounding=0;smaaMaxSearchStepsDiag=0",
     "fxaaQualityEdgeThresholdMin": "fxaaQualityEdgeThreshold=0.063",
     "hudShow": "hudAreas=0,80,30,20",
+    "oledDimming": "oledDelay=1",
+    "oledShow": "oledDelay=1",
 }
 # these need more than a still SDR picture: depth, motion or HDR. tests/effect_tests.cpp and the runtime tests have them
 ELSEWHERE = {"smaaDepthThreshold", "taaBlend", "taaMotionEstimation", "hudDetect", "hudSensitivity", "hudAreas", "hudExceptAreas"}
@@ -82,14 +84,14 @@ def alike(a, b, effect):
 class Live:
     """A program that runs on, whose settings are changed"""
 
-    def __init__(self, runner, api, name, config):
+    def __init__(self, runner, api, name, config, frame_ms=10):
         self.folder = os.path.join(runner.work, "live", api, name)
         shutil.rmtree(self.folder, ignore_errors=True)
         os.makedirs(os.path.join(self.folder, "shots"))
         self.config = os.path.join(self.folder, "vkPost.conf")
         self.runner, self.fixed = runner, config
         self.write("")
-        self.environment = dict(os.environ, VKPOST_CONFIG_FILE=self.config, VKPOST_LOG_LEVEL="warn", XDG_CONFIG_HOME=self.folder, VKPOST_TEST_FRAME_MS="10",
+        self.environment = dict(os.environ, VKPOST_CONFIG_FILE=self.config, VKPOST_LOG_LEVEL="warn", XDG_CONFIG_HOME=self.folder, VKPOST_TEST_FRAME_MS=str(frame_ms),
                                 XDG_CACHE_HOME=os.path.join(self.folder, "cache"), XDG_RUNTIME_DIR=self.folder, HOME=self.folder)
         for key in ("ENABLE_VKPOST", "VKPOST_CONFIG"):
             self.environment.pop(key, None)
@@ -160,7 +162,7 @@ def test(runner, api, option):
         base += ";lutFile=@invert.cube"
 
     def fresh(value, allowed=""):
-        image, said = runner.run(api, "%s-%s" % (key, value), base + (";%s=%s" % (key, value) if value is not None else ""), FRAMES.get(effect, 10))
+        image, said = runner.run(api, "%s-%s" % (key, value), base + (";%s=%s" % (key, value) if value is not None else ""), *picture_test.TIMED.get(effect, (FRAMES.get(effect, 10),)))
         if said and not (allowed and re.fullmatch(allowed, said)):
             problems.append("%s=%s: %s" % (key, value, said))
         return image
@@ -195,7 +197,7 @@ def test(runner, api, option):
             if not alike(fresh(other), pictures[value], effect):
                 problems.append("%s isn't %s" % (other, value))
     # while it runs
-    live = Live(runner, api, key, base)
+    live = Live(runner, api, key, base, *picture_test.TIMED.get(effect, (0, 10))[1:])
     try:
         for value in values + values[:1]:
             live.command("set", "%s=%s" % (key, value))
@@ -219,7 +221,7 @@ def random_settings(runner, api, all_options, rounds):
     """many settings at once, one set after the other while the program runs: in the end the picture is that of a fresh start
     with the last ones"""
     numbers = numpy.random.default_rng(int(os.environ.get("SEED", "1")))
-    still = [o for o in all_options if o[0] not in MOVING and o[0] not in FRAMES and o[0] not in ELSEWHERE_EFFECTS and o[1] not in ELSEWHERE and o[0] != "hud"]
+    still = [o for o in all_options if o[0] not in MOVING and o[0] not in FRAMES and o[0] not in ELSEWHERE_EFFECTS and o[1] not in ELSEWHERE and o[0] not in ("hud", "oled")]
     effects = sorted(set(o[0] for o in still))
 
     def some():

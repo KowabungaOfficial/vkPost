@@ -651,6 +651,7 @@ int main(int argc, char** argv)
         {"taa", reshadeFactory("taa"), ""},
         {"cmaa2", reshadeFactory("cmaa2"), ""},
         {"hud", reshadeFactory("hud"), ""},
+        {"oled", reshadeFactory("oled"), ""},
     };
     auto effectNamed = [&](const char* name) -> const Named& {
         return *std::find_if(effects.begin(), effects.end(), [&](const Named& e) { return std::strcmp(e.name, name) == 0; });
@@ -1262,6 +1263,134 @@ int main(int argc, char** argv)
         }
     }
 
+    // ---- oled: what stands still is dimmed after a while, what moves isn't. A frame is a quarter of a second here.
+    if (selected("oled"))
+    {
+        setenv("VKPOST_TEST_FRAME_MS", "250", 1);
+        const int hudFrom = 4, hudTo = 24;
+        // random blocks that move by (dx, dy), under a sky of one color, with bars like letters in the top left corner that stay
+        auto scene = [&](int dx, int dy, float high, int number = 0, bool sky = true) {
+            Image image(size * size);
+            for (int y = 0; y < int(size); y++)
+                for (int x = 0; x < int(size); x++)
+                {
+                    uint32_t h = uint32_t((x + dx) / 4) * 73856093u ^ uint32_t((y + dy) / 4) * 19349663u;
+                    h ^= h >> 13;
+                    h *= 0x5bd1e995u;
+                    h ^= h >> 15;
+                    float v = 0.2f + 0.6f * float(h & 0xffff) / 65535.0f;
+                    if (sky && y < 30 && x >= 40)
+                        v = 0.7f;
+                    if (x >= hudFrom && x < hudTo && y >= hudFrom && y < hudTo)
+                        v = (x / 4) % 2 ? 0.95f : 0.05f;
+                    // a number in the HUD
+                    if (number && x >= 12 && x < 16 && y >= 8 && y < 20)
+                        v = number % 2 ? 0.5f : 0.3f;
+                    v                   = high * (high > 1.0f ? std::pow(v, 2.5f) : v);
+                    image[y * size + x] = {v, v, v};
+                }
+            return image;
+        };
+        // how much of its light a part of the picture has left, on average of its bright pixels
+        auto light = [&](const Format& format, const Image& result, const Image& input, int x0, int y0, int x1, int y1) {
+            auto linear = [&](float v) {
+                if (isFloatFormat(format.format))
+                    return v;
+                if (&format != &hdr10)
+                    return std::pow(v, 2.2f);
+                const float p = std::pow(v, 1.0f / 78.84375f);
+                return std::pow(std::max(p - 0.8359375f, 0.0f) / (18.8515625f - 18.6875f * p), 1.0f / 0.1593017578125f);
+            };
+            float sum = 0.0f, of = 0.0f;
+            for (int y = y0; y < y1; y++)
+                for (int x = x0; x < x1; x++)
+                {
+                    sum += linear(result[y * size + x].g);
+                    of += linear(input[y * size + x].g);
+                }
+            return sum / of;
+        };
+        auto config = configWith("oledDelay=8;oledDimming=0.5");
+        for (const auto& [format, space, high] : {std::tuple(&sdr, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, 1.0f),
+                                                  std::tuple(&hdr10, VK_COLOR_SPACE_HDR10_ST2084_EXT, 0.7f), std::tuple(&scrgb, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT, 6.0f)})
+        {
+            const std::string name = std::string("oled ") + format->name + " ";
+            auto              run  = [&](const std::vector<Image>& frames) { return gpu.runSequence(reshadeFactory("oled", space), *format, frames, config.get()); };
+            // 30 seconds of a scene that moves slowly, two pixels a second
+            std::vector<Image> moving;
+            for (int f = 0; f < 120; f++)
+                moving.push_back(scene(f / 2, f / 3, high));
+            const auto  result = run(moving);
+            const float early  = light(*format, result[28], moving[28], hudFrom, hudFrom, hudTo, hudTo);
+            const float hud    = light(*format, result.back(), moving.back(), hudFrom + 2, hudFrom + 2, hudTo - 2, hudTo - 2);
+            const float blocks = light(*format, result.back(), moving.back(), 0, 40, size, size);
+            const float sky    = light(*format, result.back(), moving.back(), 58, 2, size, 20);
+            check(early > 0.995f, name + "waits before it dims", std::to_string(early) + " of the light");
+            check(hud > 0.49f && hud < 0.56f, name + "dims what stands still while the scene moves", std::to_string(hud) + " of the light");
+            check(blocks > 0.995f, name + "leaves what moves as it is", std::to_string(blocks) + " of the light");
+            check(sky > 0.995f, name + "leaves a sky of one color as it is", std::to_string(sky) + " of the light");
+            // nobody sees a step
+            float step = 0.0f;
+            for (size_t f = 1; f < result.size(); f++)
+                step = std::max(step, std::fabs(light(*format, result[f], moving[f], hudFrom + 2, hudFrom + 2, hudTo - 2, hudTo - 2)
+                                                - light(*format, result[f - 1], moving[f - 1], hudFrom + 2, hudFrom + 2, hudTo - 2, hudTo - 2)));
+            check(step < 0.03f, name + "dims slowly", "up to " + std::to_string(step) + " of the light at once");
+            if (format != &sdr)
+                continue;
+
+            // a number changes: bright at once, with the HUD around it, and dimmed again sooner than the first time
+            auto               half = configWith("oledDelay=30;oledDimming=0.5");
+            std::vector<Image> numbers;
+            for (int f = 0; f < 300; f++)
+                numbers.push_back(scene(f / 2, f / 3, high, f < 180 ? 1 : 2));
+            const auto  counted = gpu.runSequence(reshadeFactory("oled", space), *format, numbers, half.get());
+            const float before  = light(*format, counted[179], numbers[179], 13, 10, 15, 18);
+            const float at      = light(*format, counted[180], numbers[180], 13, 10, 15, 18);
+            const float beside  = light(*format, counted[186], numbers[186], 8, 8, 12, 20);
+            const float again   = light(*format, counted.back(), numbers.back(), 13, 10, 15, 18);
+            check(before < 0.56f && at > 0.9f && beside > 0.7f && again < 0.56f, name + "a number that changes lights up with what's around it",
+                  std::to_string(before) + ", then " + std::to_string(at) + " and " + std::to_string(beside) + " beside it, then " + std::to_string(again));
+
+            // a picture that stands still as a whole takes five times as long, and comes back as soon as the scene moves again
+            std::vector<Image> paused;
+            for (int f = 0; f < 260; f++)
+                paused.push_back(scene(f < 250 ? 0 : 7 * (f - 249), 0, high));
+            const auto  stood = run(paused);
+            const float soon  = light(*format, stood[60], paused[60], 0, 32, size, size);
+            const float late  = light(*format, stood[249], paused[249], 0, 32, size, size);
+            const float back  = light(*format, stood[251], paused[251], 0, 32, size, size);
+            check(soon > 0.995f && late < 0.56f && back > 0.95f, name + "a picture that stands still",
+                  std::to_string(soon) + " after 15 seconds, " + std::to_string(late) + " after a minute, " + std::to_string(back) + " when it moves again");
+
+            // something passes in front of a picture that stands still: no trail is left behind it
+            std::vector<Image> passing;
+            for (int f = 0; f < 260; f++)
+            {
+                passing.push_back(scene(0, 0, high));
+                const int left = (f - 240) * 8;
+                for (int y = 44; y < 56 && f >= 240; y++)
+                    for (int x = std::max(left, 0); x < std::min(left + 8, int(size)); x++)
+                        passing.back()[y * size + x] = {1.0f, 0.1f, 0.1f};
+            }
+            for (int f = 0; f < 60; f++)
+                passing.push_back(passing[0]);
+            const auto  passed = run(passing);
+            const float trail  = light(*format, passed.back(), passing.back(), 0, 44, size, 56);
+            check(trail < 0.6f, name + "leaves no trail behind what passes by", std::to_string(trail) + " of the light");
+
+            // every setting does something
+            auto none = configWith("oledDelay=8;oledDimming=0"), shown = configWith("oledDelay=8;oledShow=on"), later = configWith("oledDelay=60");
+            check(maxDifference(gpu.runSequence(reshadeFactory("oled", space), *format, moving, none.get()).back(), moving.back(), false) <= 1.5f * format->step,
+                  name + "oledDimming = 0 changes nothing");
+            check(maxDifference(gpu.runSequence(reshadeFactory("oled", space), *format, moving, later.get()).back(), moving.back(), false) <= 1.5f * format->step,
+                  name + "oledDelay");
+            const Image marked = gpu.runSequence(reshadeFactory("oled", space), *format, moving, shown.get()).back();
+            check(marked[12 * size + 10].r > marked[12 * size + 10].g + 0.1f && maxDifference({marked[50 * size + 40]}, {moving.back()[50 * size + 40]}, false) <= 1.5f * format->step,
+                  name + "oledShow");
+        }
+        unsetenv("VKPOST_TEST_FRAME_MS");
+    }
+
     // ---- supersampling: the picture scaled down, in linear light, with nothing brighter or darker than it was
     if (selected("supersampling"))
     {
@@ -1546,7 +1675,8 @@ int main(int argc, char** argv)
             {"smaaMaxSearchSteps", "smaaCornerRounding=0;smaaMaxSearchStepsDiag=0"}, {"hudShow", "hudAreas=0,0,50,50"}, {"hdrGamePeak", "hdrPeakBrightness=300"},
             {"taaSharpen", "taaBlend=0.9"}};
         // these need depth or moving pictures (above, and tests/settings_test.py)
-        const std::vector<std::string> elsewhere = {"smaaDepthThreshold", "taaBlend", "taaMotionEstimation", "hudDetect", "hudSensitivity"};
+        const std::vector<std::string> elsewhere = {"smaaDepthThreshold", "taaBlend",       "taaMotionEstimation", "hudDetect",
+                                                    "hudSensitivity",     "oledDimming",    "oledDelay",           "oledShow"};
         // colors with fine and coarse structure, edges and gradients
         auto pattern = [](const Format& format) {
             const float most = &format == &scrgb ? 8.0f : &format == &hdr10 ? 0.85f : 1.0f;
@@ -1581,7 +1711,7 @@ int main(int argc, char** argv)
                     factory = fragmentFactory(hdrtonemap_frag, hdrToneMapConstants, 2);
                 else if (format == &hdr10 && effectName == "nis")
                     factory = fragmentFactory(nis_frag, nisConstants, 2);
-                else if (format == &hdr10 && (effectName == "taa" || effectName == "cmaa2" || effectName == "hud"))
+                else if (format == &hdr10 && (effectName == "taa" || effectName == "cmaa2" || effectName == "hud" || effectName == "oled"))
                     factory = reshadeFactory(effectName, VK_COLOR_SPACE_HDR10_ST2084_EXT);
                 if (effectName == "hdrtonemap" && format == &sdr)
                     continue; // (nothing to do)

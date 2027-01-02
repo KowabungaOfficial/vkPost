@@ -34,7 +34,10 @@
 #include "avif_writer.hpp"
 #include "translations.hpp"
 #include "icc_profile.hpp"
+#include "sampler_settings.hpp"
 #include "screenshot.hpp"
+#include "texture_settings.hpp"
+#include "upscaling.hpp"
 #include "presentation.hpp"
 #include "number_text.hpp"
 #include "test_locale.hpp"
@@ -3416,6 +3419,51 @@ namespace
         for (uint64_t window = 100; window < 400; window++)
             limiter.wait(window);
 
+        // in the background: its own limit, also without the other one, and the game is back at once. Asked for now and then
+        std::atomic<bool> away{false};
+        std::atomic<int>  asked{0};
+        FrameLimiter      background;
+        auto              ask = [&] {
+            asked++;
+            return away.load();
+        };
+        background.setBackground(4.0, ask);
+        start = clock::now();
+        for (int i = 0; i < 1000; i++)
+            background.wait();
+        CHECK(elapsedMs(start) < 50.0 && asked <= 1 && !background.background());
+        away = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(110));
+        background.wait();
+        start = clock::now();
+        background.wait();
+        const double slowed = elapsedMs(start);
+        CHECK(background.background() && slowed > 245.0 && slowed < 300.0 && asked <= 6);
+        std::thread comesBack([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            away = false;
+        });
+        start = clock::now();
+        background.wait();
+        const double back = elapsedMs(start);
+        comesBack.join();
+        CHECK(!background.background() && back < 150.0);
+        // a background limit above the game's changes nothing, and none at all asks nobody
+        background.setLimit(100.0);
+        background.setBackground(500.0, ask);
+        away = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(110));
+        background.wait();
+        start = clock::now();
+        for (int i = 0; i < 5; i++)
+            background.wait();
+        CHECK(elapsedMs(start) > 49.0 && elapsedMs(start) < 80.0);
+        background.setBackground(0.0, ask);
+        asked = 0;
+        std::this_thread::sleep_for(std::chrono::milliseconds(110));
+        background.wait();
+        CHECK(asked == 0 && !background.background());
+
         Sandbox sandbox;
         sandbox.write("vkPost.conf", "effects = cas\nfpsLimit = 60\nfpsLimitMethod = early\n");
         Config         config;
@@ -3508,6 +3556,144 @@ namespace
         CHECK(resolveReshadeEffect(&config, frameGenerationEffectName(2, 4)).embedded != nullptr);
         CHECK(resolveReshadeEffect(&config, frameGenerationEffect).embedded != nullptr);
         CHECK(resolveReshadeEffect(&config, temporalUpscaleEffectName(640, 360, 0)).embedded != nullptr);
+    }
+
+    // upscaling in OpenGL games made for Linux: a screen with fewer pixels
+    void testUpscaledScreen()
+    {
+        const auto screenOf = [](std::initializer_list<std::pair<const char*, const char*>> options) {
+            Config config;
+            for (const auto& [name, value] : options)
+                config.setOverride(name, value);
+            return upscaledScreen(&config);
+        };
+        const auto size = [](const Supersampling& s, uint32_t w, uint32_t h) {
+            s.scale(w, h);
+            return std::to_string(w) + "x" + std::to_string(h);
+        };
+        CHECK(!screenOf({}).on() && !screenOf({{"renderScale", "0.5"}}).on() && !screenOf({{"upscale", "dlss"}}).on());
+        CHECK(!screenOf({{"upscale", "fsr"}, {"renderScale", "1"}}).on());
+        CHECK(size(screenOf({{"upscale", "fsr"}}), 1920, 1080) == "1440x810" && size(screenOf({{"upscale", "integer"}}), 1920, 1080) == "960x540");
+        CHECK(size(screenOf({{"upscale", "nis"}, {"renderScale", "0.6"}}), 2560, 1440) == "1536x864");
+        CHECK(size(screenOf({{"upscale", "temporal"}, {"renderResolution", "1280x720"}}), 1920, 1080) == "1280x720");
+        CHECK(size(screenOf({{"upscale", "fsr"}, {"renderResolution", "1280x720"}}), 1024, 768) == "1024x720"); // never more than it has
+        CHECK(size(screenOf({{"upscale", "fsr"}}), 1, 1) == "1x1");
+
+        // as text, for the programs that a game starts
+        for (const char* text : {"2", "1.25", "3840x2160"})
+            CHECK(size(Supersampling::ofText(parseSupersampling(text).text()), 1920, 1080) == size(parseSupersampling(text), 1920, 1080));
+        for (const auto& screen : {screenOf({{"upscale", "fsr"}}), screenOf({{"upscale", "fsr"}, {"renderScale", "0.333"}}), screenOf({{"upscale", "fsr"}, {"renderResolution", "1280x720"}})})
+        {
+            const Supersampling again = Supersampling::ofText(screen.text());
+            CHECK(again.smaller && again.on() && size(again, 1920, 1080) == size(screen, 1920, 1080) && size(again, 3440, 1440) == size(screen, 3440, 1440));
+        }
+        for (const char* wrong : {"smaller", "smaller ", "smaller 2", "smaller -0.5", "smaller nan", "smaller 0", "smaller 0x0", "smaller 1280x", "smaller x"})
+            CHECK(!Supersampling::ofText(wrong).on() || !Supersampling::ofText(wrong).smaller || size(Supersampling::ofText(wrong), 1920, 1080) == "1920x1080");
+
+        for (const char* scale : {"0.25", "0.33", "0.5", "0.59", "0.67", "0.75", "0.9", "0.99"})
+            for (const auto& [monitorWidth, monitorHeight] : {std::pair{1920, 1080}, {1366, 768}, {1280, 800}, {2560, 1440}, {1080, 1920}, {3440, 1440}})
+            {
+                const LargerScreen screen(screenOf({{"upscale", "fsr"}, {"renderScale", scale}}), monitorWidth, monitorHeight);
+                CHECK(screen.on() && screen.smaller() && screen.width() < monitorWidth && screen.height() < monitorHeight);
+                CHECK(screen.largerWidth(monitorWidth) == screen.width() && screen.largerHeight(monitorHeight) == screen.height());
+                CHECK(screen.realWidth(screen.width()) == monitorWidth && screen.realHeight(screen.height()) == monitorHeight);
+                // each place and each size that the game can think of is one of its own again
+                bool places = true, sizes = true, order = true;
+                for (int x = 0; x < screen.width(); x++)
+                {
+                    places = places && screen.largerX(screen.realX(x)) == x && screen.realX(x) >= 0 && screen.realX(x) < monitorWidth;
+                    sizes  = sizes && screen.largerWidth(screen.realWidth(x + 1), x + 1) == x + 1;
+                    order  = order && (x == 0 || screen.realX(x) > screen.realX(x - 1));
+                }
+                CHECK(places && sizes && order);
+                CHECK(screen.largerWidth(1) >= 1 && screen.largerHeight(1) >= 1);
+                LargerPointer pointer;
+                const int     w = screen.width(), h = screen.height();
+                double        x = 0, y = 0;
+                int           realX = 0, realY = 0;
+                bool          found = true;
+                for (int at = 0; at < w; at++)
+                {
+                    pointer.warp(screen, 5, at, h / 2, realX, realY);
+                    pointer.position(screen, 5, realX, realY, monitorWidth, monitorHeight, w, h, x, y);
+                    found = found && x == at && y == h / 2 && realX >= 0 && realX < monitorWidth;
+                }
+                CHECK(found);
+            }
+
+        // whether a game draws the smaller picture that it is told, in a picture of its window's own size
+        using Answer = gl::OwnSizeWatch::Answer;
+        using gl::Drawn;
+        const auto watch = [](int frames, auto at) {
+            gl::OwnSizeWatch watch;
+            watch.begin(400, 300);
+            for (int i = 0; i < frames; i++)
+                if (watch.due())
+                    watch.seeSmaller(at(i));
+            return watch.answer();
+        };
+        CHECK(watch(200, [](int) { return Drawn::LowerLeft; }) == Answer::Follows);
+        CHECK(watch(200, [](int) { return Drawn::Everywhere; }) == Answer::OwnSize);
+        CHECK(watch(200, [](int) { return Drawn::Unknown; }) == Answer::Unknown);
+        CHECK(watch(1, [](int) { return Drawn::Everywhere; }) == Answer::Unknown); // (what it drew before it knew its size)
+    }
+
+    // anisotropicFiltering and textureLodBias
+    void testTextureSettings()
+    {
+        for (const auto& [text, times] : {std::pair{"off", 0.0f}, {"", 0.0f}, {"1", 0.0f}, {"2", 2.0f}, {"4x", 4.0f}, {"8", 8.0f}, {"16X", 16.0f}, {"on", 16.0f}})
+        {
+            std::string error;
+            CHECK(parseAnisotropy(text, &error) == times && error.empty());
+        }
+        for (const char* wrong : {"3", "32", "-2", "nan", "many", "2.5", "x"})
+        {
+            std::string error;
+            CHECK(parseAnisotropy(wrong, &error) == 0.0f && !error.empty());
+        }
+        const auto bias = [](std::initializer_list<std::pair<const char*, const char*>> options, uint32_t screenWidth) {
+            Config config;
+            for (const auto& [name, value] : options)
+                config.setOverride(name, value);
+            return textureSettings(&config, upscaledTextureScale(&config, parseUpscaleMode(config.getOption<std::string>("upscale", "off")), screenWidth)).lodBias;
+        };
+        CHECK(bias({}, 1920) == 0.0f && bias({{"textureLodBias", "-0.5"}}, 1920) == -0.5f && bias({{"textureLodBias", "-99"}}, 1920) == -4.0f);
+        CHECK(std::fabs(bias({{"upscale", "fsr"}, {"renderScale", "0.5"}}, 1920) + 1.0f) < 0.001f);
+        CHECK(std::fabs(bias({{"upscale", "nis"}, {"renderScale", "0.5"}, {"textureLodBias", "0.25"}}, 1920) + 0.75f) < 0.001f);
+        CHECK(std::fabs(bias({{"upscale", "temporal"}, {"renderResolution", "1280x720"}}, 1920) - std::log2(1280.0f / 1920.0f)) < 0.001f);
+        CHECK(bias({{"upscale", "temporal"}, {"renderResolution", "1280x720"}}, 0) == 0.0f); // the screen isn't known
+        CHECK(bias({{"upscale", "integer"}, {"renderScale", "0.5"}}, 1920) == 0.0f && bias({{"upscale", "sharp"}}, 1920) == 0.0f);
+        CHECK(bias({{"renderScale", "0.5"}}, 1920) == 0.0f);
+
+        // which samplers of a game they're for
+        const auto sampler = [](VkFilter filter, float maxLod, VkSamplerAddressMode address) {
+            VkSamplerCreateInfo info = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+            info.magFilter = info.minFilter = filter;
+            info.mipmapMode                 = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+            info.maxLod                     = maxLod;
+            info.addressModeU = info.addressModeV = info.addressModeW = address;
+            return info;
+        };
+        const TextureSettings both = {16.0f, -0.5f}, none;
+        constexpr auto        REPEAT = VK_SAMPLER_ADDRESS_MODE_REPEAT, CLAMP = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        VkSamplerCreateInfo   info = sampler(VK_FILTER_LINEAR, 12.0f, REPEAT);
+        CHECK(applyTextureSettings(info, both, 16.0f, 15.0f) && info.anisotropyEnable && info.maxAnisotropy == 16.0f && info.mipLodBias == -0.5f);
+        CHECK(!applyTextureSettings(info = sampler(VK_FILTER_LINEAR, 12.0f, REPEAT), none, 16.0f, 15.0f));
+        CHECK(applyTextureSettings(info = sampler(VK_FILTER_LINEAR, 12.0f, REPEAT), both, 8.0f, 15.0f) && info.maxAnisotropy == 8.0f); // what the card can do
+        CHECK(applyTextureSettings(info = sampler(VK_FILTER_LINEAR, 12.0f, REPEAT), both, 0.0f, 15.0f) && !info.anisotropyEnable && info.mipLodBias == -0.5f);
+        CHECK(applyTextureSettings(info = sampler(VK_FILTER_LINEAR, 12.0f, CLAMP), both, 16.0f, 15.0f) && info.anisotropyEnable && info.mipLodBias == 0.0f);
+        CHECK(!applyTextureSettings(info = sampler(VK_FILTER_NEAREST, 12.0f, REPEAT), both, 16.0f, 15.0f) && !info.anisotropyEnable);
+        CHECK(!applyTextureSettings(info = sampler(VK_FILTER_LINEAR, 0.0f, REPEAT), both, 16.0f, 15.0f));
+        info               = sampler(VK_FILTER_LINEAR, 12.0f, REPEAT);
+        info.compareEnable = VK_TRUE;
+        CHECK(!applyTextureSettings(info, both, 16.0f, 15.0f) && info.mipLodBias == 0.0f);
+        // the game's own is better already
+        info                  = sampler(VK_FILTER_LINEAR, 12.0f, REPEAT);
+        info.anisotropyEnable = VK_TRUE;
+        info.maxAnisotropy    = 16.0f;
+        CHECK(!applyTextureSettings(info, {8.0f, 0.0f}, 16.0f, 15.0f) && info.maxAnisotropy == 16.0f);
+        info.mipLodBias = -14.8f;
+        CHECK(applyTextureSettings(info, both, 16.0f, 15.0f) && info.mipLodBias == -15.0f);
     }
 
     void testSupersampling()
@@ -4390,6 +4576,8 @@ int main(int argc, char** argv)
     }
     testConfigParsing();
     testSupersampling();
+    testUpscaledScreen();
+    testTextureSettings();
     testCrashGuard();
     testConfigOverridesAndSaving();
     testSettings();

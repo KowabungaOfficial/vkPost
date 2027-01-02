@@ -3,6 +3,7 @@
 #include <initializer_list>
 
 #include <dlfcn.h>
+#include <link.h>
 
 namespace vkPost::gl
 {
@@ -51,6 +52,41 @@ namespace vkPost::gl
             __atomic_store_n(&real, function, __ATOMIC_RELAXED);
         }
         return function(handle, name);
+    }
+
+    VKPOST_NO_SANITIZE bool nextFor(const void* caller, const char* name, void*& function)
+    {
+        const auto mapOf = [](const void* address) VKPOST_NO_SANITIZE {
+            Dl_info   info = {};
+            link_map* map  = nullptr;
+            return dladdr1(address, &info, reinterpret_cast<void**>(&map), RTLD_DL_LINKMAP) ? map : nullptr;
+        };
+        const auto isBehind = [](const link_map* map, const link_map* other) VKPOST_NO_SANITIZE {
+            while (other && other != map)
+                other = other->l_next;
+            return other != nullptr;
+        };
+        link_map* const own    = mapOf(reinterpret_cast<const void*>(&nextFor));
+        link_map* const behind = mapOf(caller);
+        if (!own || !behind || behind == own || !isBehind(behind, own))
+            return false;
+        // (mostly it's in a library that comes after that one anyway)
+        link_map* const map = function ? mapOf(function) : nullptr;
+        if (!function || !map || (map != behind && isBehind(map, behind)))
+            return true;
+        function = nullptr;
+        for (link_map* next = behind->l_next; next && !function; next = next->l_next)
+        {
+            void* const handle = next->l_name && *next->l_name ? dlopen(next->l_name, RTLD_LAZY | RTLD_NOLOAD) : nullptr;
+            if (!handle)
+                continue;
+            // (it also looks in the libraries that this one needs)
+            void* const found = realDlsym(handle, name);
+            dlclose(handle);
+            if (found && mapOf(found) == next)
+                function = found;
+        }
+        return true;
     }
 
     VKPOST_NO_SANITIZE void keepLoaded(void* function)

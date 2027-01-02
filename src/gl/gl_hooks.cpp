@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <initializer_list>
 #include <cstdint>
 #include <cstdlib>
@@ -20,11 +21,14 @@
 #include <unistd.h>
 
 #include "gl_runtime.hpp"
+#include "frame_limiter.hpp"
 #include "logger.hpp"
 #include "offscreen.hpp"
+#include "texture_hooks.hpp"
 #include "program_end.hpp"
 #include "real_function.hpp"
 #include "supersampled_modes.hpp"
+#include "swap_interval.hpp"
 #include "wine_scale.hpp"
 #include "x11_screen.hpp"
 
@@ -81,8 +85,11 @@ namespace
         void* after()
         {
             // it called vkPost again, instead of OpenGL: that's what it wanted
-            if (inside)
-                return openGL();
+            return inside ? openGL() : throughOthers();
+        }
+
+        void* throughOthers()
+        {
             void* f = __atomic_load_n(&next, __ATOMIC_RELAXED);
             if (!f)
             {
@@ -267,22 +274,73 @@ namespace
 
 namespace
 {
-    // The game shows a frame: the effects, the frame limit, and show(), which calls the function with what it is to show
+    // the current context of GLX or EGL
+    void* currentContext()
+    {
+        if (auto glx = as<GLXContext (*)()>(realGlXGetCurrentContext.get()))
+            if (GLXContext context = glx())
+                return context;
+        auto egl = as<EGLContext (*)()>(realEglGetCurrentContext.get());
+        return egl ? egl() : nullptr;
+    }
+
+    uint64_t nowNs()
+    {
+        return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+
+    // A frame of vkPost's own is shown. ours: by OpenGL itself, nothing is drawn over it (black frames)
+    void showOwn(void* display, unsigned long window, bool egl, bool ours)
+    {
+        if (egl)
+        {
+            if (auto show = as<EGLBoolean (*)(EGLDisplay, EGLSurface)>(ours ? realEglSwapBuffers.openGL() : realEglSwapBuffers.throughOthers()))
+                show(display, EGLSurface(window));
+        }
+        else if (auto show = as<void (*)(Display*, GLXDrawable)>(ours ? realGlXSwapBuffers.openGL() : realGlXSwapBuffers.throughOthers()))
+        {
+            show(static_cast<Display*>(display), window);
+        }
+    }
+
+    // The game shows a frame: the effects, the frame limit, and show(), which calls the function with what it is to show. Then
+    // the frames that vkPost shows besides it
     template<typename Show>
     void showFrame(void* display, unsigned long drawable, bool egl, void* function, Show&& show)
     {
         offscreen::Frame frame;
         const bool       larger = offscreen::beginFrame(display, drawable, egl, frame);
         beforeSwap(display, drawable, egl, larger ? &frame : nullptr);
-        vkPost::gl::limitFrame(false, drawable);
+        vkPost::gl::limitFrame(false, drawable, egl ? 0 : uint32_t(drawable));
         if (larger)
             offscreen::beforeShow(frame, !ofOpenGL(function));
-        show(larger ? frame.window : egl ? drawable : offscreen::shown(display, drawable));
+
+        const unsigned long           window  = larger ? frame.window : egl ? drawable : offscreen::shown(display, drawable);
+        void* const                   context = larger ? frame.context : currentContext();
+        const vkPost::gl::ExtraFrames extra   = vkPost::gl::extraFrames(context);
+        if (extra.count && extra.everyOne)
+            vkPost::gl::swapInterval::hold(display, window, egl);
+        else
+            vkPost::gl::swapInterval::release(display, window, egl);
+        const bool     spaced = extra.count && !extra.everyOne && vkPost::gl::swapInterval::now(display, window, egl) == 0;
+        const uint64_t start  = extra.count ? nowNs() : 0;
+        show(window);
+        for (int i = 1; i <= extra.count; i++)
+        {
+            if (spaced)
+                vkPost::sleepUntilNs(start + uint64_t(i) * extra.spacingNs);
+            if (!vkPost::gl::nextFrame(context))
+                break;
+            showOwn(display, window, egl, extra.black);
+        }
+        if (extra.count)
+            vkPost::gl::framesShown(context, nowNs() - start);
+
         if (larger)
             offscreen::endFrame(frame);
         else
             offscreen::adopt(display, drawable, egl);
-        vkPost::gl::limitFrame(true, drawable);
+        vkPost::gl::limitFrame(true, drawable, egl ? 0 : uint32_t(drawable));
     }
 } // namespace
 
@@ -332,6 +390,9 @@ VKPOST_EXPORT void glXQueryDrawable(Display* display, GLXDrawable drawable, int 
         real(display, offscreen::shown(display, drawable), attribute, value);
     if (attribute == GLX_BACK_BUFFER_AGE_EXT && value && vkPost::gl::enabled())
         *value = 0;
+    constexpr int swapIntervalExt = 0x20F1; // GLX_SWAP_INTERVAL_EXT
+    if (int interval = 0; attribute == swapIntervalExt && value && vkPost::gl::swapInterval::games(interval))
+        *value = unsigned(interval < 0 ? -interval : interval);
 }
 
 VKPOST_EXPORT void glXDestroyContext(Display* display, GLXContext context)
@@ -610,18 +671,6 @@ VKPOST_EXPORT void* eglGetProcAddress(const char* name)
     return function;
 }
 
-namespace
-{
-    // the current context of GLX or EGL
-    void* currentContext()
-    {
-        if (auto glx = as<GLXContext (*)()>(realGlXGetCurrentContext.get()))
-            if (GLXContext context = glx())
-                return context;
-        auto egl = as<EGLContext (*)()>(realEglGetCurrentContext.get());
-        return egl ? egl() : nullptr;
-    }
-} // namespace
 
 // depthBeforeClear: what is drawn between the clears of the depth buffer, and the clears. (The usual functions: a game
 // that only draws with others is seen as one that draws nothing, and its depth is read at the end of the frame.)
@@ -737,6 +786,8 @@ VKPOST_EXPORT void vkPostGlZinkUsesVulkanLayer()
 VKPOST_EXPORT VKPOST_NO_SANITIZE void* dlsym(void* __restrict handle, const char* __restrict name) noexcept
 {
     void* function = realDlsym(handle, name);
+    if (handle == RTLD_NEXT && vkPost::gl::nextFor(__builtin_return_address(0), name, function))
+        return function;
     if (!function || (name[0] != 'g' && name[0] != 'e' && name[0] != 'w' && name[0] != 'X') || !hookDlsym())
         return function;
     if (void* hook = hookFor(name, function))
@@ -780,6 +831,8 @@ namespace
             return hook;
         if (std::strcmp(name, "glBlitFramebuffer") == 0)
             return wineScale::hookFor(name, real);
+        if (void* hook = textureHooks::hookFor(name, real))
+            return hook;
 #define VKPOST_GL_HOOK(name, parameters, arguments, value) {#name, reinterpret_cast<void*>(&name), &real_##name},
         static const Hook drawHooks[] = {VKPOST_GL_DRAWS(VKPOST_GL_HOOK) VKPOST_GL_DEPTH_CLEARS(VKPOST_GL_HOOK)};
         if (std::strncmp(name, "glDraw", 6) != 0 && std::strncmp(name, "glMultiDraw", 11) != 0 && std::strncmp(name, "glC", 3) != 0

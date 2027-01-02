@@ -28,6 +28,8 @@ unit_tests = executable('vkpost-unit-tests',
     '../src/settings.cpp',
     '../src/setting_check.cpp',
     '../src/supersampling.cpp',
+    '../src/texture_settings.cpp',
+    '../src/upscaling.cpp',
     '../src/larger_screen.cpp',
     '../src/wine_window.cpp',
     '../src/gl/own_size.cpp',
@@ -61,6 +63,18 @@ if vulkan_dep.found()
     executable('vkpost-stress-test',
         'stress_test.cpp',
         dependencies : [vulkan_dep, dependency('threads')],
+        install : false)
+    # anisotropicFiltering and textureLodBias
+    texture_test_shaders = []
+    foreach stage : ['vert', 'frag']
+        texture_test_shaders += custom_target('texture_test.' + stage + '.h',
+            input : 'shaders/texture_test.' + stage,
+            output : 'texture_test.' + stage + '.h',
+            command : [find_program('glslangValidator'), '-V', '@INPUT@', '-o', '@OUTPUT@', '--vn', 'texture_test_' + stage])
+    endforeach
+    executable('vkpost-vulkan-texture-test',
+        'vulkan_texture_test.cpp', texture_test_shaders,
+        dependencies : [vulkan_dep],
         install : false)
     # depth capture: render passes, dynamic rendering and the layouts games leave the depth buffer in
     executable('vkpost-depth-test',
@@ -117,16 +131,28 @@ if get_option('opengl') and gl_dep.found() and egl_dep.found()
         'gl/gl_test_app.c',
         dependencies : [gl_dep, egl_dep, x11_dep, dependency('dl')],
         install : false)
+    executable('vkpost-gl-texture-test',
+        'gl/gl_texture_test.c',
+        dependencies : [gl_dep, x11_dep],
+        install : false)
     executable('vkpost-gl-stress-test',
         'gl/gl_stress_test.c',
         dependencies : [gl_dep, egl_dep, x11_dep, dependency('threads')],
         install : false)
     shared_library('vkpost-gl-overlay',
         'gl/overlay.c',
-        dependencies : [dependency('dl')],
+        dependencies : [dependency('dl'), x11_dep.partial_dependency(compile_args : true, includes : true)],
         install : false)
     shared_library('vkpost-gl-between',
         'gl/between.c',
+        dependencies : [dependency('dl')],
+        install : false)
+    shared_library('vkpost-gl-swap-control',
+        'gl/swap_control.c',
+        dependencies : [dependency('dl'), x11_dep],
+        install : false)
+    shared_library('vkpost-gl-next-test',
+        'gl/next_test.c',
         dependencies : [dependency('dl')],
         install : false)
     # the structures of X11's extension libraries that vkPost has copies of

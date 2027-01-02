@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.7.0
+
+OpenGL games get what only Vulkan and DirectX games had: upscaling, frame generation, black frames and the CRT beam. And there are sharper textures, protection for OLED screens, and a lower frame rate in the background.
+
+### New
+- **Upscaling in OpenGL games**: `upscale = fsr`, `nis`, `temporal`, `sharp`, `integer` and `bilinear`, started with `vkpost %command%`. Games made for Linux see a screen with fewer pixels, render at them by themselves, and vkPost upscales the picture, in fullscreen, borderless and in windows. Games for Windows: set the game to fullscreen at a lower resolution, and vkPost upscales it where Proton would stretch it, on X11 and in Proton's Wayland mode. The upscaler and its sharpness change while the game runs
+- **Frame generation in OpenGL games**: `frameGeneration = on`, `3`, `4` and `adaptive`, also with upscaling and with the HUD kept sharp (`hud`)
+- **Black frame insertion and the CRT beam simulator in OpenGL games** (`bfi`, `crtBeam`). vkPost turns vsync on for them, and the game's own setting comes back when they're turned off
+- **Sharper textures**: `anisotropicFiltering = 2` to `16` for games that don't have it, so that roads, floors and walls stay sharp far away, and `textureLodBias`. In Vulkan, DirectX and OpenGL games, from the next start of the game on
+- With `upscale = fsr`, `nis` or `temporal` textures are as sharp as at the full resolution by themselves. Before, they stayed those of the smaller picture
+- **`oled`**, an effect against burn-in: what stands still for a while, like health bars, maps and scores, is slowly dimmed (`oledDimming`, `oledDelay`), and as bright as before as soon as it changes. `oledShow` shows in red what it dims
+- **`fpsLimitBackground`**: another frame rate limit while another window is active, for less power and quiet fans. Off unless you set it. On X11, XWayland and native Wayland
+- All of it is in the settings menu, the settings app and the config file
+
+### Changed
+- `upscale`, `frameGeneration`, `bfi` and `crtBeam` in your config for all games now apply to OpenGL games too. Set them to `off` in a [per-game config](https://github.com/KowabungaOfficial/vkPost#per-game-configs) where you don't want them
+
+### Fixed
+- OpenGL: a library that is loaded after vkPost's and hooks a function (some overlays and capture tools) could get its own function instead of the next one, and the game hung or crashed
+- Vulkan: programs without a window got device extensions that only ones with a window can have, which the specification forbids
+- A setting that works only from the next start of the game on says so in your language
+
+### Tests
+- `tests/run-gl-upscaling-tests.sh`: what an OpenGL game sees of its screen with upscaling, and that each of its pixels is where it belongs
+- `tests/gl_frames_test.py`: every picture that an OpenGL program shows with generated and black frames and the CRT beam, and which vsync a driver is asked for
+- `tests/run-texture-tests.sh`: which textures get sharper in Vulkan and OpenGL, and which stay as they are
+- The OpenGL stress tests with extra frames, upscaling and all of them changed while the program runs; GE-Proton with upscaled OpenGL games
+
+### Packages
+- The Gentoo overlay has the ebuild of 1.6.2
+
 ## 1.6.2
 
 Every setting was tested in Vulkan and OpenGL programs: at the start, changed with the config and with `vkpost set` while the program runs, at its lowest and highest value, with values that are wrong, and in SDR, HDR10 and scRGB.

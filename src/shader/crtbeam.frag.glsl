@@ -24,21 +24,21 @@ layout(location = 0) out vec4 fragColor;
 
 void main()
 {
-    const vec4 color  = texture(img, textureCoord);
-    const vec3 signal = toSignal(color.rgb);
-    const bool hdr    = pq || colorEncoding == 1;
+    vec4 color  = texture(img, textureCoord);
+    vec3 signal = toSignal(color.rgb);
+    bool hdr    = pq || colorEncoding == 1;
     vec3       light  = hdr ? pqDecode(max(signal, vec3(0.0))) : pow(clamp(signal, 0.0, 1.0), vec3(gamma));
 
-    const float n = float(subframes);
+    float n = float(subframes);
     // the subframes since the beam passed this row (0 to n), its whole part is the schedule, its fraction the blend
     // with the next one
-    const float since = mod(float(subframe) - textureCoord.y * n, n);
-    const float first = floor(since);
-    const float next  = mod(first + 1.0, n);
-    const float blend = since - first;
-    const vec3  fill  = clamp(light, 0.0, 1.0) * n;
-    const vec3  lit   = mix(clamp(fill - first, 0.0, 1.0), clamp(fill - next, 0.0, 1.0), blend);
+    float since = mod(float(subframe) - textureCoord.y * n, n);
+    float first = floor(since);
+    float next  = mod(first + 1.0, n);
+    float blend = since - first;
+    vec3  fill  = clamp(light, 0.0, 1.0) * n;
+    vec3  lit   = mix(clamp(fill - first, 0.0, 1.0), clamp(fill - next, 0.0, 1.0), blend);
 
-    const vec3 shown = hdr ? pqEncode(lit) : pow(lit, vec3(1.0 / gamma));
+    vec3 shown = hdr ? pqEncode(lit) : pow(lit, vec3(1.0 / gamma));
     fragColor        = vec4(fromSignal(shown), color.a);
 }

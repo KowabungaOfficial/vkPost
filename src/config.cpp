@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <fcntl.h>
 #include <sys/stat.h>
 
@@ -710,7 +711,7 @@ namespace vkPost
 
     namespace
     {
-        const char* const builtins[] = {"cas", "rcas", "dls", "fxaa", "smaa", "deband", "color", "lut", "grain", "vignette", "colorblind", "nis", "taa", "cmaa2", "autohdr", "hdrtonemap", "screenprofile", "hud"};
+        const char* const builtins[] = {"cas", "rcas", "dls", "fxaa", "smaa", "deband", "color", "lut", "grain", "vignette", "colorblind", "nis", "taa", "cmaa2", "autohdr", "hdrtonemap", "screenprofile", "hud", "oled"};
     }
 
     std::vector<std::string> builtinEffectNames()

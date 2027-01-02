@@ -67,6 +67,8 @@
           <dt>Anti-aliasing</dt><dd>FXAA, SMAA with luma, color or depth edges, CMAA 2, and TAA with motion estimation for games that have none.</dd>
           <dt>Color</dt><dd>Brightness, contrast, gamma, saturation, vibrance, temperature and tint, 3D LUTs (.cube and .png), debanding, film grain and vignette.</dd>
           <dt>A clean HUD</dt><dd>Sharpening, grain and CRT shaders stay off the game's health bars, maps and text.</dd>
+          <dt>Sharper textures</dt><dd>16x anisotropic filtering for games that don't have it: roads, floors and walls stay sharp far away.</dd>
+          <dt>OLED protection</dt><dd>Health bars, maps and other parts that never move are slowly dimmed, against burn-in.</dd>
           <dt>Colorblind filters</dt><dd>Correct or simulate protanopia, deuteranopia, tritanopia and achromatopsia.</dd>
           <dt>Your screen's profile</dt><dd>An ICC profile or a .cube LUT per monitor, for every game.</dd>
         </dl>
@@ -90,11 +92,11 @@
       <div class="group">
         <h3>Frames</h3>
         <dl>
-          <dt>Upscaling</dt><dd>The game renders smaller and vkPost upscales it: FSR 1, NIS, temporal, sharp bilinear and integer scaling.</dd>
+          <dt>Upscaling</dt><dd>The game renders smaller and vkPost upscales it: FSR 1, NIS, temporal, sharp bilinear and integer scaling. Vulkan, DirectX and OpenGL games.</dd>
           <dt>Supersampling</dt><dd>Older games render at up to four times your screen's width and height, for smooth edges and calm detail, in fullscreen, borderless and in windows. Linux games with Vulkan or OpenGL, and Windows games with Proton.</dd>
-          <dt>Frame generation</dt><dd>One to three frames between the game's, or adaptive to your refresh rate.</dd>
+          <dt>Frame generation</dt><dd>One to three frames between the game's, or adaptive to your refresh rate, in Vulkan, DirectX and OpenGL games.</dd>
           <dt>Sharper motion</dt><dd>Black frame insertion and a CRT beam simulator for high refresh rate screens.</dd>
-          <dt>Pacing</dt><dd>A frame rate limiter and a low latency mode.</dd>
+          <dt>Pacing</dt><dd>A frame rate limiter, a lower limit while another window is active, and a low latency mode.</dd>
           <dt>Performance mode</dt><dd>Leaves out the most expensive effects while the game is below a frame rate you choose, and brings them back.</dd>
         </dl>
       </div>

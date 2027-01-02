@@ -120,6 +120,7 @@ def core_test():
     # effects: hud comes after what it is for, corrections for the screen after it
     check(core.insert_effect(["cas", "hud"], "grain") == ["cas", "grain", "hud"], "a new effect before hud")
     check(core.insert_effect(["cas", "colorblind"], "hud") == ["cas", "hud", "colorblind"], "hud before colorblind")
+    check(core.insert_effect(["cas", "hud"], "oled") == ["cas", "hud", "oled"], "oled after hud")
     check(core.insert_effect(["cas", "hud"], "colorblind") == ["cas", "hud", "colorblind"], "colorblind after hud")
     check(core.insert_effect([], "cas") == ["cas"], "the first effect")
     check(core.split_effects("none") == [] and core.join_effects([]) == "none", "no effects")

@@ -107,7 +107,8 @@ sweep images "effects=smaa:lut:grain:dls;lutFile=$WORK/lut.cube"
 sweep reshade "effects=taa:cmaa2"
 sweep generated "effects=cas;frameGeneration=2"
 sweep supersampling "effects=cas;supersampling=1.5"
-sweep upscale "effects=cas;upscale=fsr;renderScale=0.5"
+# (textureLodBias: the textures stay as they are, so the samplers that the game makes don't come from vkPost)
+sweep upscale "effects=cas;upscale=fsr;renderScale=0.5;textureLodBias=1"
 sweep overlay "effects=cas;osd=on;osdOnLaunch=on;splitViewOnLaunch=on"
 
 echo "== changing the config fails while the game runs"
@@ -367,6 +368,13 @@ if [ "${FAULTS_ONLY:-0}" != 1 ] && [ -f "$NO_MEMORY" ]; then
     if [ -x "$BUILD_DIR/tests/vkpost-gl-test-app" ] && [ -f "$BUILD_DIR/src/libvkpost-gl.so" ]; then
         no_memory no-memory-opengl env -u ENABLE_VKPOST -u VK_INSTANCE_LAYERS LD_PRELOAD="$NO_MEMORY:$BUILD_DIR/src/libvkpost-gl.so" \
             "$BUILD_DIR/tests/vkpost-gl-test-app" --frames 20 --resize-at 10
+    fi
+    if [ -x "$BUILD_DIR/tests/vkpost-gl-test-app" ] && [ -f "$BUILD_DIR/src/libvkpost-gl.so" ]; then
+        # (a window as large as the screen that the game is told, upscaled, with frames between its own)
+        printf 'effects = cas:hud:oled\nupscale = fsr\nrenderScale = 0.5\nframeGeneration = 3\nanisotropicFiltering = 8\n%s\n' "${PLAIN//;/$'\n'}" >"$WORK/memory.conf"
+        SCREEN="$(xdpyinfo | awk '/dimensions:/ { split($2, size, "x"); print int(size[1] / 2) "x" int(size[2] / 2); exit }')"
+        no_memory no-memory-upscaling env -u ENABLE_VKPOST -u VK_INSTANCE_LAYERS LD_PRELOAD="$NO_MEMORY:$BUILD_DIR/src/libvkpost-gl.so" \
+            "$BUILD_DIR/tests/vkpost-gl-test-app" --frames 8 --size "$SCREEN"
     fi
     if [ -x "$BUILD_DIR/tests/vkpost-gl-random-windows-test" ] && [ -f "$BUILD_DIR/src/libvkpost-gl.so" ]; then
         # (1: the window isn't what the test expects, vkPost having turned itself off. The program went on)

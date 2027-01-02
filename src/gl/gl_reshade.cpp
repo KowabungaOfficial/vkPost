@@ -196,14 +196,15 @@ namespace vkPost::gl
         class ReshadeEffect : public Effect
         {
         public:
-            ReshadeEffect(Device& device, Config* config, const std::string& effectName, uint32_t width, uint32_t height, GLenum format) :
+            ReshadeEffect(Device& device, Config* config, const std::string& effectName, uint32_t width, uint32_t height, GLenum format, bool hudAlpha) :
                 width(width), height(height), format(format)
             {
                 const std::string shaderFile = reshadeShaderFile(config, effectName);
 
                 ReshadeTarget target;
-                target.width  = width;
-                target.height = height;
+                target.width    = width;
+                target.height   = height;
+                target.hudAlpha = hudAlpha;
                 switch (format)
                 {
                     case GL_RGB10_A2:
@@ -805,8 +806,8 @@ namespace vkPost::gl
     } // namespace
 
     std::unique_ptr<Effect>
-    createReshadeEffect(Device& device, Config* config, const std::string& name, uint32_t width, uint32_t height, GLenum format)
+    createReshadeEffect(Device& device, Config* config, const std::string& name, uint32_t width, uint32_t height, GLenum format, bool hudAlpha)
     {
-        return std::make_unique<ReshadeEffect>(device, config, name, width, height, format);
+        return std::make_unique<ReshadeEffect>(device, config, name, width, height, format, hudAlpha);
     }
 } // namespace vkPost::gl

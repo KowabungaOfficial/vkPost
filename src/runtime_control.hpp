@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -144,8 +145,11 @@ namespace vkPost
         uint64_t              frameCount    = 0;
         std::vector<uint64_t> screenshotFrames; // automatic screenshots, e.g. for comparing presets in scripts
 
-        // fpsLimit, fpsLimitMethod: the present calls wait with limiter.wait()
+        // fpsLimit, fpsLimitMethod, fpsLimitBackground: the present calls wait with limiter.wait()
         FrameLimiter limiter;
+        // The game's X window, or another thing of its connection (an OpenGL drawable), 0: unknown. To see whether the game is
+        // in the background, by the thread that waits.
+        std::atomic<uint32_t> focusWindow{0};
         // performanceTarget, performanceKeep: effects are left out while the game is too slow (the runtime does what
         // performance.paused() says)
         PerformanceMode performance;
@@ -235,6 +239,13 @@ namespace vkPost
         bool         pointerPolled = false; // since the menu opened
         bool         menuBlocksGame = true;  // the menu's keys, clicks and controller buttons don't reach the game
         bool         inputHeld      = false; // they don't now
+        // settings that count from the next start of the game on: as they were when it started, and the last one that was said so for
+        struct NextStart
+        {
+            std::string atStart, told;
+        };
+        std::map<std::string, NextStart> nextStart;
+        std::atomic<bool> hadFocus{false}; // the game had the focus (inBackground)
         // the game gets its input again: the menu is closed, or no window is left
         void releaseInput();
         // the same after a crash, from any state: no locks, no memory
@@ -243,6 +254,8 @@ namespace vkPost
         bool         pointerInjected = false;
         // the window of this frame (a runtime calls it before update())
         void setWindow(uint32_t x11Window, uint32_t width, uint32_t height);
+        // whether another program has the keyboard focus (false until the game had it once, and if that can't be seen)
+        bool inBackground();
         std::string          menuStatus;        // a line under the menu
         std::map<std::string, std::string> unchangedValues; // a changed setting's value before its first change
         uint64_t             menuStatusUntilNs = 0;

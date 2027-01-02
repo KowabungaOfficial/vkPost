@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 
+#include "texture_settings.hpp"
 #include "gl_api.hpp"
 
 struct wl_display;
@@ -15,26 +16,42 @@ namespace vkPost::gl
     // getProcAddress loads the context's functions (the application's glXGetProcAddress or eglGetProcAddress).
     // Supersampling: gameWidth and gameHeight are the size of the game's picture. It's read from the drawable that is current
     // for reading, scaled to the window's size and drawn into the one for drawing (offscreen.hpp). False if that wasn't done.
+    // How the frame that was just drawn is shown: with frames of vkPost's own before or after it (presentation.hpp)
+    struct ExtraFrames
+    {
+        int      count     = 0;     // besides the one that beforeSwap() drew
+        bool     everyOne  = false; // each refresh of the screen shows one of them (black frames, the CRT beam): with vsync
+        bool     black     = false; // the others are black
+        uint64_t spacingNs = 0;     // the time between them without vsync
+    };
+    ExtraFrames extraFrames(void* context);
+    // draws the next one into the window, false: there is none
+    bool nextFrame(void* context);
+    // how long it took to show all of them, for the adaptive mode
+    void framesShown(void* context, uint64_t ns);
+
     bool beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress, uint32_t gameWidth = 0, uint32_t gameHeight = 0);
 
-    // Supersampling in OpenGL games for Windows, whose picture Wine scales to the window: vkPost's filter instead. The picture is
+    // Supersampling and upscaling in OpenGL games for Windows, whose picture Wine scales to the window: vkPost does it. The picture is
     // in a framebuffer object of Wine's and goes into the window's back buffer, or it's a texture, and the result is one. 0 if
     // that couldn't be done and nothing has changed, else the texture or 1
-    struct ScaleDown
+    struct WinePicture
     {
         uint32_t framebuffer = 0, texture = 0;
         uint32_t gameWidth = 0, gameHeight = 0;
         uint32_t width = 0, height = 0;
     };
-    uint32_t scaleDown(void* context, Functions::GetProcAddress getProcAddress, const ScaleDown& what);
+    uint32_t scaleForWine(void* context, Functions::GetProcAddress getProcAddress, const WinePicture& what);
+
+    // anisotropicFiltering and textureLodBias as they were when the game started, none if vkPost isn't to do anything in it
+    TextureSettings textureSettingsAtStart();
 
     // a message on the screen, with the next frame
     void notify(const std::string& message);
 
     // fpsLimit: called right before the real swap (afterSwap = false) and right after it (true); waits there as the limit
-    // and fpsLimitMethod say
-    // fpsLimit, for the drawable (GLX) or surface (EGL) that is swapped
-    void limitFrame(bool afterSwap, uint64_t window);
+    // and fpsLimitMethod say, for the drawable (GLX) or surface (EGL) that is swapped. x11Drawable: GLX's again, else 0
+    void limitFrame(bool afterSwap, uint64_t window, uint32_t x11Drawable);
 
     // forgets a context the application destroyed (its objects went with it)
     void contextDestroyed(void* context);

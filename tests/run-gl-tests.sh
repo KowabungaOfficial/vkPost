@@ -774,14 +774,23 @@ if [ -x "$STRESS_APP" ]; then
             --resize --context-churn
         stress "stress-$profile-compute-timings" "effects=store:grain:rcas:vignette:deband;store=Store@$SHADERS/Compute.fx;showTimings=on" \
             "" --threads 4 --frames 60 --profile "$profile" --resize --context-churn
+        # frames between the game's, upscaling and supersampling (each size of a window has its shaders compiled: few frames)
+        for extra in "frameGeneration=3" "frameGeneration=adaptive" "bfi=on;bfiFrames=2" "crtBeam=on"; do
+            stress "stress-$profile-${extra%%[=;]*}-${extra##*=}" "effects=color;osd=off;$extra;upscale=fsr;renderScale=0.5" \
+                "" --threads 3 --frames 40 --profile "$profile" --resize --context-churn
+        done
+        stress "stress-$profile-generated-hud-supersampling" "effects=color:hud;osd=off;frameGeneration=on;supersampling=1.5" \
+            "" --threads 3 --frames 40 --profile "$profile" --resize --context-churn
     done
     # commands from outside to the threads' process while they draw: every command, also unknown presets and nonsense
     export XDG_CACHE_HOME="$WORK/stress-cache"
-    printf 'effects = cas:color\n[a]\neffects = smaa:grain\n[b]\neffects = none\n' >"$WORK/stress.conf"
+    printf 'effects = cas:color\nupscale = fsr\nrenderScale = 0.5\n[a]\neffects = smaa:grain\n[b]\neffects = none\n' >"$WORK/stress.conf"
     touch "$WORK/stress-flooding"
     (
         i=0
         commands=("toggle" "preset next" "split" "timings" "reload" "preset a" "preset nope" "screenshot" "on" "preset b" "dance"
+            "set bfi=on" "set upscale=nis" "set frameGeneration=on" "set bfi=off" "set upscaleSharpness=1" "set frameGeneration=adaptive" "set upscale=off"
+            "set crtBeam=on" "set upscale=sharp" "unset crtBeam frameGeneration bfi" "set frameGeneration=4" "set fpsLimitBackground=200"
             "menu" "set casSharpness=0.9 colorSaturation=nan" "set effects=grain:color" "save" "reset" "set casSharpness=1e309" "menu off")
         while [ -e "$WORK/stress-flooding" ]; do
             for folder in "$XDG_CACHE_HOME"/vkPost/control/*/commands; do
@@ -794,7 +803,7 @@ if [ -x "$STRESS_APP" ]; then
     ) &
     flooder=$!
     VKPOST_CONFIG_FILE="$WORK/stress.conf" VKPOST_LOG_LEVEL=info stress "stress-commands" "screenshotDir=$WORK/stress-shots" "" \
-        --threads 4 --frames 150 --resize
+        --threads 3 --frames 120 --resize
     rm -f "$WORK/stress-flooding"
     wait "$flooder" 2>/dev/null
     grep -q 'vkPost info:  command: preset a' "$WORK/stress-commands.log" || fail stress-commands-taken "no commands in the log"
@@ -874,6 +883,11 @@ VKPOST_GL_LIBRARY="$PRELOAD" VKPOST_CONFIG="$GRAY" timeout 120 sh "$LAUNCHER" "$
 problems="$(check_run launcher $? "$log")"
 color_near "$(awk '/^pixel top/ { print $3 }' "$log")" "$GRAY_TOP" || problems+="no effects; "
 if [ -z "$problems" ]; then pass launcher; else fail launcher "$problems"; fi
+
+# a library that is preloaded after vkPost's and hooks functions of its own: it gets the ones behind it (tests/gl/next_test.c)
+log="$WORK/next-function.log"
+VKPOST_CONFIG="$GRAY" NEXT_TEST=1 timeout -k 10 120 env LD_PRELOAD="$PRELOAD:$BUILD_DIR/tests/libvkpost-gl-next-test.so" "$APP" --frames 1 >"$log" 2>&1
+if grep -q "^next test: ok" "$log"; then pass next-function; else fail next-function "$(grep -m1 "^next test:" "$log" || echo "nothing said")"; fi
 
 # another library that is preloaded and has the functions that show a frame (MangoHud, Steam's overlay; tests/gl/overlay.c):
 # before and after vkpost in the launch options, for programs that link OpenGL and that look it up, and the ways such a

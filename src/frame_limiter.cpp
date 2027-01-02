@@ -1,8 +1,10 @@
 #include "frame_limiter.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <ctime>
+#include <utility>
 
 #include <sched.h>
 
@@ -19,6 +21,14 @@ namespace vkPost
 
         // how early the sleep ends: the kernel's timer slack and the wake-up of the thread, waited for actively
         constexpr uint64_t spinNs = 300000;
+
+        // how often it's looked whether the game is in the background, also while a frame waits there
+        constexpr uint64_t askEveryNs = 100000000;
+
+        uint64_t intervalOf(double fps)
+        {
+            return std::isfinite(fps) && fps > 0.0 ? uint64_t(1e9 / std::min(fps, 10000.0)) : 0;
+        }
     } // namespace
 
     void sleepUntilNs(uint64_t deadline)
@@ -40,7 +50,7 @@ namespace vkPost
     void FrameLimiter::setLimit(double fps)
     {
         std::lock_guard<std::mutex> lock(mutex);
-        const uint64_t              interval = std::isfinite(fps) && fps > 0.0 ? uint64_t(1e9 / std::min(fps, 10000.0)) : 0;
+        const uint64_t              interval = intervalOf(fps);
         if (interval != intervalNs)
             nextNs.clear(); // a new limit starts with the next frame
         intervalNs = interval;
@@ -64,11 +74,52 @@ namespace vkPost
         return waitEarly;
     }
 
+    void FrameLimiter::setBackground(double fps, std::function<bool()> ask)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const uint64_t              interval = intervalOf(fps);
+        if (interval != backgroundNs)
+            nextNs.clear();
+        backgroundNs  = interval;
+        askBackground = std::move(ask);
+        if (!backgroundNs || !askBackground)
+            inBackground = false;
+    }
+
+    bool FrameLimiter::background() const
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return inBackground;
+    }
+
+    bool FrameLimiter::checkBackground()
+    {
+        std::function<bool()> ask;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            const uint64_t              now = monotonicNs();
+            if (!backgroundNs || !askBackground || now - askedNs < askEveryNs)
+                return inBackground;
+            askedNs = now;
+            ask     = askBackground;
+        }
+        const bool                  answer = ask();
+        std::lock_guard<std::mutex> lock(mutex);
+        if (answer != inBackground && backgroundNs)
+        {
+            inBackground = answer;
+            nextNs.clear();
+        }
+        return inBackground;
+    }
+
     void FrameLimiter::wait(uint64_t window)
     {
         uint64_t deadline;
+        bool     slowed = checkBackground();
         {
             std::lock_guard<std::mutex> lock(mutex);
+            const uint64_t              intervalNs = slowed ? std::max(this->intervalNs, backgroundNs) : this->intervalNs;
             if (intervalNs == 0)
                 return;
             if (nextNs.size() >= maxWindows && nextNs.find(window) == nextNs.end())
@@ -80,6 +131,14 @@ namespace vkPost
                 next = now;
             deadline = next;
             next += intervalNs;
+        }
+        // (a frame of the background can wait for a second: somebody who comes back to the game doesn't)
+        for (uint64_t now = monotonicNs(); slowed && deadline > now + askEveryNs; now = monotonicNs())
+        {
+            sleepUntilNs(now + askEveryNs);
+            slowed = checkBackground();
+            if (!slowed)
+                return;
         }
         sleepUntilNs(deadline);
     }

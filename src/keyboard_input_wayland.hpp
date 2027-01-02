@@ -40,6 +40,10 @@ namespace vkPost
     void* waylandHiddenSurface();
     void  destroyWaylandSurface(void* surface);
 
+    // whether one of the game's windows has the keyboard focus: 1 or 0, -1 if that isn't known (no Wayland display, or none of
+    // them ever had it)
+    int waylandFocus();
+
     // reads pending Wayland events, returns false if no Wayland display is known
     bool pollWaylandKeyboard();
 

@@ -318,7 +318,9 @@ static void* run(void* argument)
         p_glFinish();
         XSync(x, False);
         const int points[2][2] = {{width / 2, height / 4}, {width / 2, height * 3 / 4}};
-        for (int p = 0; p < 2; p++)
+        // (a window that isn't on the screen has no picture to read)
+        const int onScreen = 340 * (index % 3) + width <= DisplayWidth(x, DefaultScreen(x)) && 330 * (index / 3) + height <= DisplayHeight(x, DefaultScreen(x));
+        for (int p = 0; p < 2 && onScreen; p++)
         {
             XImage* image = XGetImage(x, window, points[p][0], points[p][1], 1, 1, AllPlanes, ZPixmap);
             if (!image)

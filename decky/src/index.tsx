@@ -215,6 +215,7 @@ const EFFECT_NAMES: Record<string, string> = {
   autohdr: "Auto HDR (autohdr)",
   hdrtonemap: "HDR tone mapping (hdrtonemap)",
   hud: "Keep the HUD clean (hud)",
+  oled: "OLED protection (oled)",
 };
 
 function builtinOf(name: string): string {

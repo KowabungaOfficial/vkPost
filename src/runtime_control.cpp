@@ -403,6 +403,12 @@ namespace vkPost
     {
         if (!performance.on() || !effectsActive())
             return;
+        // (the background's frame rate is the limiter's)
+        if (limiter.background())
+        {
+            performance.pause();
+            return;
+        }
         performance.frame(now);
         bool show = false;
         if (const std::string text = performance.takeMessage(show); !text.empty())
@@ -920,6 +926,7 @@ namespace vkPost
             Logger::info(fps > 0.0 ? "frame rate limited to " + formatNumber(fps, fps == std::floor(fps) ? 1.0 : 0.1) + " fps" : "no frame rate limit");
         limiter.setLimit(fps);
         limiter.setEarly(toLowerCopy(config->getOption<std::string>("fpsLimitMethod", "late")) == "early");
+        limiter.setBackground(config->getOption<float>("fpsLimitBackground", 0.0f), [this] { return inBackground(); });
         const int latency = std::clamp(config->getOption<int32_t>("maxFrameLatency", 0), 0, 3);
         if (latency != maxFrameLatency)
             Logger::info(latency ? "low latency mode: at most " + std::to_string(latency) + " frame" + (latency > 1 ? "s" : "") + " ahead of the GPU"
@@ -936,6 +943,20 @@ namespace vkPost
         const std::string* asked       = config->findOverride("hdrCalibration");
         const std::string  calibration = asked ? toLowerCopy(*asked) : "off";
         hdrCalibration                = calibration == "peak" ? 1 : calibration == "paperwhite" ? 2 : 0;
+        // (the game's textures keep what they were made with)
+        for (const char* option : {"anisotropicFiltering", "textureLodBias"})
+        {
+            const std::string value = config->getOption<std::string>(option, "");
+            auto              known = nextStart.find(option);
+            if (known == nextStart.end())
+                nextStart[option] = {value, value};
+            else if (known->second.told != value)
+            {
+                known->second.told = value;
+                if (value != known->second.atStart)
+                    notify(tr("%1: from the next start of the game on", {option}));
+            }
+        }
         hdrScreenPeak                 = screenPeakBrightness(config);
         hdrScreenPaperWhite           = screenPaperWhite(config);
     }
@@ -1004,6 +1025,28 @@ namespace vkPost
         windowId     = x11Window;
         windowWidth  = width;
         windowHeight = height;
+        if (x11Window)
+            focusWindow.store(x11Window, std::memory_order_relaxed);
+    }
+
+    bool RuntimeControl::inBackground()
+    {
+        int focused = -1;
+#if VKPOST_WAYLAND
+        focused = waylandFocus();
+#endif
+#if VKPOST_XCB
+#if VKPOST_WAYLAND
+        if (!hasWaylandDisplay())
+#endif
+            focused = x11::hasFocus(focusWindow.load(std::memory_order_relaxed));
+#endif
+        if (focused > 0)
+            hadFocus.store(true, std::memory_order_relaxed);
+        const bool background = focused == 0 && hadFocus.load(std::memory_order_relaxed);
+        if (background != limiter.background())
+            Logger::info(background ? "the game is in the background: it's limited to fpsLimitBackground" : "the game is in the foreground again");
+        return background;
     }
 
     void RuntimeControl::holdInput()
@@ -1280,18 +1323,16 @@ namespace vkPost
         }
         // hud is for the effects before it: a new one goes there too, but corrections for the screen or the eyes don't
         const std::string builtin = builtinEffectName(config, name);
-        auto              at      = effects.end();
-        if (builtin != "colorblind" && builtin != "screenprofile" && builtin != "autohdr" && builtin != "hdrtonemap" && builtin != "hud")
+        const auto        atTheEnd = [](const std::string& kind) {
+            return kind == "colorblind" || kind == "screenprofile" || kind == "autohdr" || kind == "hdrtonemap" || kind == "oled";
+        };
+        auto at = effects.end();
+        if (!atTheEnd(builtin) && builtin != "hud")
             at = std::find_if(effects.begin(), effects.end(), [&](const std::string& e) { return builtinEffectName(config, e) == "hud"; });
         // and hud before those that are at the end
         else if (builtin == "hud")
-            while (at != effects.begin())
-            {
-                const std::string before = builtinEffectName(config, *std::prev(at));
-                if (before != "colorblind" && before != "screenprofile" && before != "autohdr" && before != "hdrtonemap")
-                    break;
+            while (at != effects.begin() && atTheEnd(builtinEffectName(config, *std::prev(at))))
                 --at;
-            }
         effects.insert(at, name);
         setChain(config, effects, tr("added %1", {name}));
     }

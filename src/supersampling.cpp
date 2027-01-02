@@ -60,6 +60,12 @@ namespace vkPost
     {
         if (!w || !h || !on())
             return;
+        if (smaller)
+        {
+            w = std::clamp<uint32_t>(width ? width : uint32_t(std::lround(w * factor)), 1, w);
+            h = std::clamp<uint32_t>(width ? height : uint32_t(std::lround(h * factor)), 1, h);
+            return;
+        }
         if (width)
         {
             w = std::max(w, std::min(width, mostSize));
@@ -70,6 +76,36 @@ namespace vkPost
         const double times = std::max(1.0, std::min({factor, double(mostSize) / w, double(mostSize) / h}));
         w                  = std::max(w, uint32_t(std::lround(w * times)));
         h                  = std::max(h, uint32_t(std::lround(h * times)));
+    }
+
+    std::string Supersampling::text() const
+    {
+        return (smaller ? "smaller " : "") + (width ? std::to_string(width) + "x" + std::to_string(height) : numberText(factor, 9));
+    }
+
+    Supersampling Supersampling::ofText(const std::string& text)
+    {
+        constexpr const char* word = "smaller ";
+        const size_t          length = std::strlen(word);
+        if (text.compare(0, length, word) != 0)
+            return parseSupersampling(text);
+        Supersampling result;
+        unsigned      w = 0, h = 0;
+        char          rest = 0;
+        if (std::sscanf(text.c_str() + length, "%5ux%5u%c", &w, &h, &rest) == 2 && w > 0 && h > 0)
+        {
+            result.width  = w;
+            result.height = h;
+        }
+        else
+        {
+            std::istringstream stream(text.substr(length));
+            stream.imbue(std::locale::classic());
+            if (!(stream >> result.factor) || !(result.factor > 0.0 && result.factor <= 1.0))
+                return {};
+        }
+        result.smaller = true;
+        return result;
     }
 
     std::string supersamplingChoice(const std::string& text)

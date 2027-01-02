@@ -7,6 +7,7 @@
 
 #include "gl_api.hpp"
 #include "../settings.hpp"
+#include "../upscaling.hpp"
 
 namespace vkPost
 {
@@ -127,6 +128,37 @@ namespace vkPost::gl
         Image                   across; // scaled in one direction, linear light
         uint32_t                outputHeight = 0;
     };
+
+    // Upscaling: the game's picture (with the effects) into the window's size, with the shaders of the Vulkan layer
+    class Upscaler
+    {
+    public:
+        // throws if it can't be made. hudMask: the picture's alpha says where the HUD is (temporal)
+        void create(Device& device, Config* config, UpscaleMode mode, const ScaledSize& size, GLenum format, float sharpness, bool hudMask = false);
+        void apply(Device& device, const Image& input, const Image& output);
+        void destroy(Device& device);
+
+        bool fits(UpscaleMode otherMode, const ScaledSize& other, GLenum otherFormat, float otherSharpness, bool otherMask = false) const
+        {
+            return !passes.empty() && mode == otherMode && size.width == other.width && size.height == other.height && size.shownWidth == other.shownWidth
+                   && size.shownHeight == other.shownHeight && format == otherFormat && sharpness == otherSharpness && hudMask == otherMask;
+        }
+
+    private:
+        std::vector<std::unique_ptr<Effect>> passes;
+        Image                                between; // FSR: before its sharpening
+        UpscaleMode                          mode = UpscaleMode::Off;
+        ScaledSize                           size;
+        GLenum                               format    = GL_NONE;
+        float                                sharpness = 0.0f;
+        bool                                 hudMask   = false;
+    };
+
+    // one of the frames that the CRT beam simulator shows for each of the game's (crtbeam.frag.glsl)
+    std::unique_ptr<Effect> createBeamEffect(Device& device, uint32_t subframe, uint32_t subframes, float gamma, GLenum format);
+    // a ReShade effect, or one of vkPost's own with a name of reshade_common.hpp. hudAlpha: see ReshadeTarget
+    std::unique_ptr<Effect>
+    createReshadeEffect(Device& device, Config* config, const std::string& name, uint32_t width, uint32_t height, GLenum format, bool hudAlpha = false);
 
     // sRGB encoding of writes into sRGB images: switched on desktop OpenGL, always on in OpenGL ES (and kept on there)
     void setSrgbWrites(Device& device, bool on);

@@ -171,6 +171,25 @@ static VkResult VKAPI_CALL CreateSwapchainKHR(VkDevice device, const VkSwapchain
     return ((PFN_vkCreateSwapchainKHR) nextGetDeviceProcAddr(device, "vkCreateSwapchainKHR"))(device, info, allocator, swapchain);
 }
 
+// VKPOST_TEST_DESCRIPTOR_HEAP=1: a driver with VK_EXT_descriptor_heap's function that writes samplers into memory. Here the
+// anisotropy (0 without) and the bias are what it writes
+struct Range
+{
+    void*  address;
+    size_t size;
+};
+static VkResult VKAPI_CALL writeSamplerDescriptors(VkDevice device, uint32_t count, const VkSamplerCreateInfo* samplers, const struct Range* ranges)
+{
+    (void) device;
+    for (uint32_t i = 0; i < count; i++)
+    {
+        const float written[2] = {samplers[i].anisotropyEnable ? samplers[i].maxAnisotropy : 0.0f, samplers[i].mipLodBias};
+        if (ranges[i].size >= sizeof(written))
+            memcpy(ranges[i].address, written, sizeof(written));
+    }
+    return VK_SUCCESS;
+}
+
 EXPORT PFN_vkVoidFunction VKAPI_CALL vkPostTestFault_GetDeviceProcAddr(VkDevice device, const char* name);
 
 static PFN_vkVoidFunction own(const char* name)
@@ -188,6 +207,8 @@ static PFN_vkVoidFunction own(const char* name)
 
 EXPORT PFN_vkVoidFunction VKAPI_CALL vkPostTestFault_GetDeviceProcAddr(VkDevice device, const char* name)
 {
+    if (getenv("VKPOST_TEST_DESCRIPTOR_HEAP") && !strcmp(name, "vkWriteSamplerDescriptorsEXT"))
+        return (PFN_vkVoidFunction) writeSamplerDescriptors;
     PFN_vkVoidFunction function = own(name);
     if (function)
         return function;

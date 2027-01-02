@@ -1,6 +1,7 @@
 #include "own_size.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 namespace vkPost::gl
@@ -60,6 +61,25 @@ namespace vkPost::gl
         // (the first frames may still be of the size from before)
         const int frame = frames++;
         return frame >= 2 && frame % (corners ? 5 : frame < 600 ? 10 : 60) == 2;
+    }
+
+    OwnSizeWatch::Answer OwnSizeWatch::seeSmaller(Drawn drawn)
+    {
+        if (known != Answer::Unknown)
+            return known;
+        if (drawn == Drawn::Everywhere)
+        {
+            everywhere = 0;
+            if (++corners >= 3)
+                known = Answer::OwnSize;
+        }
+        else if (drawn != Drawn::Unknown)
+        {
+            corners = 0;
+            if (++everywhere >= 2)
+                known = Answer::Follows;
+        }
+        return known;
     }
 
     OwnSizeWatch::Answer OwnSizeWatch::see(Drawn drawn, bool ownViewport, double now)

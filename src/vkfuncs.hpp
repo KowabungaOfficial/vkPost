@@ -1,4 +1,10 @@
 
+#ifndef VK_EXT_descriptor_heap
+// (headers before 1.4.340) DXVK 3 and VKD3D-Proton write their samplers into memory with it, instead of making them
+struct VkHostAddressRangeEXT;
+typedef VkResult(VKAPI_PTR* PFN_vkWriteSamplerDescriptorsEXT)(VkDevice, uint32_t, const VkSamplerCreateInfo*, const VkHostAddressRangeEXT*);
+#endif
+
 #define VK_INSTANCE_FUNCS \
     FORVKFUNC(CreateWaylandSurfaceKHR) \
     FORVKFUNC(CreateXcbSurfaceKHR) \
@@ -161,4 +167,5 @@
     FORVKFUNC(ResetFences) \
     FORVKFUNC(UnmapMemory) \
     FORVKFUNC(UpdateDescriptorSets) \
+    FORVKFUNC(WriteSamplerDescriptorsEXT) \
     FORVKFUNC(WaitForFences)

@@ -1,5 +1,6 @@
 #include "vulkan_include.hpp"
 
+#include <cstdio>
 #include <mutex>
 #include <shared_mutex>
 #include <map>
@@ -24,6 +25,7 @@
 #include "app_info.hpp"
 #include "keyboard_input.hpp"
 #include "runtime_control.hpp"
+#include "sampler_settings.hpp"
 #include "screenshot.hpp"
 #if VKPOST_WAYLAND
 #include "keyboard_input_wayland.hpp"
@@ -99,6 +101,7 @@ namespace vkPost
     // later
     bool depthHooksEnabled = false;
     bool protonFilterWanted = false; // a Windows game with supersampling, see proton_scale.hpp
+    bool textureHooksEnabled = false; // the game's samplers are changed, see texture_settings.hpp
     // depthCapture is on now (the config can change it while the game runs)
     bool depthCaptureOn = false;
     // whether draws are counted, to copy depth before the game clears it (depthBeforeClear): with depthCapture on when the
@@ -253,6 +256,9 @@ namespace vkPost
         depthCaptureOn    = !bypassEnabled && pConfig->getOption<bool>("depthCapture", false);
         // (turned on later it needs a new start of the game anyway)
         protonFilterWanted = !bypassEnabled && inWine() && parseSupersampling(pConfig->getOption<std::string>("supersampling", "off")).on();
+        // (with upscaling it depends on the size, which is looked at for each device)
+        textureHooksEnabled = !bypassEnabled
+                              && textureSettings(pConfig.get(), upscaledTextureScale(pConfig.get(), parseUpscaleMode(pConfig->getOption<std::string>("upscale", "off")), 16384)).on();
         depthHooksEnabled  = !bypassEnabled && (depthCaptureOn || pConfig->getOption<bool>("depthCaptureLive", true));
         drawHooksEnabled  = depthCaptureOn && pConfig->getOption<bool>("depthBeforeClear", true);
     }
@@ -774,6 +780,38 @@ namespace vkPost
             if (!error.empty() && errors)
                 errors->push_back(error);
         return mode;
+    }
+
+    // what the samplers of this device's game are changed to
+    void setUpTextures(LogicalDevice* pLogicalDevice, const VkPhysicalDeviceLimits& limits, bool anisotropyEnabled)
+    {
+        const bool zink = pLogicalDevice->instance != VK_NULL_HANDLE && zinkInstances.count(GetKey(pLogicalDevice->instance));
+        // (an OpenGL game's textures are the OpenGL library's, if it's there)
+        if (zink && dlsym(RTLD_DEFAULT, "vkPostGlZinkUsesVulkanLayer"))
+            return;
+        UpscaleMode mode = zink ? UpscaleMode::Off : parseUpscaleMode(pConfig->getOption<std::string>("upscale", "off"));
+        if (parseSupersampling(pConfig->getOption<std::string>("supersampling", "off")).on())
+            mode = UpscaleMode::Off;
+        uint32_t   screenWidth = 0, screenHeight = 0, renderWidth = 0, renderHeight = 0;
+        const bool resolution  = configuredRenderResolution(pConfig.get(), renderWidth, renderHeight);
+        // (a DirectX game renders at the resolution that the player sets in it, whatever renderScale is)
+        if (!resolution && pLogicalDevice->instance != VK_NULL_HANDLE && d3dInstances.count(GetKey(pLogicalDevice->instance)))
+            mode = UpscaleMode::Off;
+#if VKPOST_XCB
+        if (mode != UpscaleMode::Off && resolution)
+            x11::monitorSize(screenWidth, screenHeight);
+#endif
+        pLogicalDevice->textures      = textureSettings(pConfig.get(), upscaledTextureScale(pConfig.get(), mode, screenWidth));
+        pLogicalDevice->maxAnisotropy = anisotropyEnabled ? limits.maxSamplerAnisotropy : 0.0f;
+        pLogicalDevice->maxLodBias    = limits.maxSamplerLodBias;
+        if (pLogicalDevice->textures.anisotropy > 1.0f && !anisotropyEnabled)
+            Logger::warn("anisotropicFiltering: the graphics card doesn't have it");
+        static bool told = false;
+        if (pLogicalDevice->textures.on() && !std::exchange(told, true))
+            Logger::info("the game's textures: "
+                         + (pLogicalDevice->textures.anisotropy > 1.0f && anisotropyEnabled ? std::to_string(int(pLogicalDevice->textures.anisotropy)) + "x anisotropic filtering, "
+                                                                                            : std::string())
+                         + "level of detail " + numberText(pLogicalDevice->textures.lodBias, 3));
     }
 
     bool isD3d(const LogicalDevice* pLogicalDevice)
@@ -1655,6 +1693,9 @@ namespace vkPost
                                                              modifiedCreateInfo.ppEnabledExtensionNames + modifiedCreateInfo.enabledExtensionCount);
         }
 
+        // (both are for swapchains: a program that only computes, or draws into files, has none)
+        if (std::none_of(enabledExtensionNames.begin(), enabledExtensionNames.end(), [](const char* e) { return std::strcmp(e, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0; }))
+            supportsMutableFormat = supportsHdrMetadata = false;
         if (supportsMutableFormat)
         {
             Logger::debug("activating mutable_format");
@@ -1678,8 +1719,10 @@ namespace vkPost
         // must stay NULL then.
         VkPhysicalDeviceFeatures supportedFeatures = {};
         vki.GetPhysicalDeviceFeatures(physicalDevice, &supportedFeatures);
-        constexpr VkBool32 VkPhysicalDeviceFeatures::*wantedFeatures[] = {&VkPhysicalDeviceFeatures::shaderImageGatherExtended,
-                                                                          &VkPhysicalDeviceFeatures::shaderStorageImageExtendedFormats};
+        std::vector<VkBool32 VkPhysicalDeviceFeatures::*> wantedFeatures = {&VkPhysicalDeviceFeatures::shaderImageGatherExtended,
+                                                                            &VkPhysicalDeviceFeatures::shaderStorageImageExtendedFormats};
+        if (textureHooksEnabled)
+            wantedFeatures.push_back(&VkPhysicalDeviceFeatures::samplerAnisotropy);
 
         VkPhysicalDeviceFeatures2* appFeatures2 = nullptr;
         for (auto pNext = (const VkBaseInStructure*) pCreateInfo->pNext; pNext; pNext = pNext->pNext)
@@ -1781,6 +1824,8 @@ namespace vkPost
                 pLogicalDevice->hdrMetadata           = supportsHdrMetadata;
                 pLogicalDevice->gpuName               = deviceProps.deviceName;
                 pLogicalDevice->driverName            = driver;
+                if (textureHooksEnabled)
+                    setUpTextures(pLogicalDevice.get(), deviceProps.limits, enabledFeatures.samplerAnisotropy);
 
                 fillDispatchTableDevice(*pDevice, gdpa, &pLogicalDevice->vkd);
                 initConfig();
@@ -2066,18 +2111,14 @@ namespace vkPost
         {
             const VkExtent2D asked = pCreateInfo->imageExtent;
             const bool       native = capabilities.currentExtent.width == 0xFFFFFFFF;
-            if (zink && larger)
+            if (zink)
             {
                 // vkPost's OpenGL library does it, before Zink gets the picture
                 using Asked = int (*)();
                 auto asks   = reinterpret_cast<Asked>(dlsym(RTLD_DEFAULT, "vkPostGlSupersamples"));
                 scaledBefore = asks && asks();
                 if (!scaledBefore)
-                    upscaleError = "supersampling: OpenGL games need vkPost's OpenGL library for it, start them with vkpost %command% (without --zink)";
-            }
-            else if (zink)
-            {
-                upscaleError = option + ": not for OpenGL games";
+                    upscaleError = option + ": OpenGL games need vkPost's OpenGL library for it, start them with vkpost %command% (without --zink)";
             }
             else if (!haveCapabilities)
             {
@@ -3185,7 +3226,7 @@ namespace vkPost
             // adaptive frame generation: the game's own time for a frame (the time between its presents without what vkPost's
             // presents took, the fps limiter's waits count as the game's) against the screen's refresh rate, looked at every
             // second; another number of frames builds its passes again
-            if (extraMode.kind == PresentationMode::FrameGeneration && extraMode.adaptive)
+            if (extraMode.kind == PresentationMode::FrameGeneration && extraMode.adaptive && !control.limiter.background())
             {
                 if (pLogicalSwapchain->lastIntervalNs > 0.0)
                 {
@@ -4229,6 +4270,39 @@ namespace vkPost
         return pLogicalDevice->vkd.CreateShaderModule(device, pCreateInfo, pAllocator, pShaderModule);
     }
 
+    // anisotropicFiltering, textureLodBias (textureHooksEnabled): the samplers the game makes
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_CreateSampler(VkDevice                     device,
+                                                        const VkSamplerCreateInfo*   pCreateInfo,
+                                                        const VkAllocationCallbacks* pAllocator,
+                                                        VkSampler*                   pSampler)
+    {
+        LogicalDevice*      pLogicalDevice = findHookDevice(GetKey(device));
+        VkSamplerCreateInfo info           = *pCreateInfo;
+        if (!turnedOff && applyTextureSettings(info, pLogicalDevice->textures, pLogicalDevice->maxAnisotropy, pLogicalDevice->maxLodBias)
+            && pLogicalDevice->vkd.CreateSampler(device, &info, pAllocator, pSampler) == VK_SUCCESS)
+            return VK_SUCCESS;
+        return pLogicalDevice->vkd.CreateSampler(device, pCreateInfo, pAllocator, pSampler);
+    }
+
+    // the same for VK_EXT_descriptor_heap, with which DXVK 3 and VKD3D-Proton make no samplers: they are written into memory
+    VKAPI_ATTR VkResult VKAPI_CALL vkPost_WriteSamplerDescriptorsEXT(VkDevice                     device,
+                                                                     uint32_t                     samplerCount,
+                                                                     const VkSamplerCreateInfo*   pSamplers,
+                                                                     const VkHostAddressRangeEXT* pDescriptors)
+    {
+        LogicalDevice* pLogicalDevice = findHookDevice(GetKey(device));
+        bool           written        = false;
+        if (!turnedOff)
+            beside([&]() {
+                std::vector<VkSamplerCreateInfo> infos(pSamplers, pSamplers + samplerCount);
+                bool                             changed = false;
+                for (VkSamplerCreateInfo& info : infos)
+                    changed = applyTextureSettings(info, pLogicalDevice->textures, pLogicalDevice->maxAnisotropy, pLogicalDevice->maxLodBias) || changed;
+                written = changed && pLogicalDevice->vkd.WriteSamplerDescriptorsEXT(device, samplerCount, infos.data(), pDescriptors) == VK_SUCCESS;
+            });
+        return written ? VK_SUCCESS : pLogicalDevice->vkd.WriteSamplerDescriptorsEXT(device, samplerCount, pSamplers, pDescriptors);
+    }
+
     // Upscaling: the game is told that the window is smaller (renderScale, renderResolution), so it renders at that size, or
     // larger for supersampling;
     // the swapchain gets the window's size (vkPost_CreateSwapchainKHR). On X11 and XWayland that size is known; on native
@@ -4577,6 +4651,10 @@ extern "C"
     { \
         GETPROCADDR(CreateShaderModule); \
     } \
+    if (vkPost::textureHooksEnabled) \
+    { \
+        GETPROCADDR(CreateSampler); \
+    } \
     GETPROCADDR(CreateWaylandSurfaceKHR); \
     GETPROCADDR(CreateXlibSurfaceKHR); \
     GETPROCADDR(CreateXcbSurfaceKHR); \
@@ -4642,6 +4720,10 @@ extern "C"
             if (!vkPost::bypassEnabled)
             {
                 GETPROCADDR_IF_SUPPORTED(AcquireNextImage2KHR);
+            }
+            if (vkPost::textureHooksEnabled)
+            {
+                GETPROCADDR_IF_SUPPORTED(WriteSamplerDescriptorsEXT);
             }
             if (vkPost::depthHooksEnabled)
             {
