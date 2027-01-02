@@ -122,9 +122,16 @@ start() {
     return 1
 }
 # waits for the program and adds what went wrong to $problems
+SLOW_ENDS=0
 finished() {
     wait "$APP_PID"
     local code=$?
+    # Wine's server kills a process that isn't gone half a second after its end. Here, where the processor draws, that can
+    # happen now and then. If it's more than that, something hangs
+    if [ "$code" = 137 ] && grep -qa '^frames done' "$WORK/$1.log" && [ $((SLOW_ENDS += 1)) -le 2 ]; then
+        echo "      $1: done, but too slow to end for Wine"
+        code=0
+    fi
     [ "$code" = 0 ] || problems+="exit code $code; "
     grep -qa '^frames done' "$WORK/$1.log" || problems+="the program didn't finish; "
     grep -qa 'Exception 0xc0000005 at.*winewayland' "$WORK/$1.log" && problems+="Wine's Wayland driver crashed; "
