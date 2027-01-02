@@ -16,9 +16,9 @@ namespace vkPost::gl::swapInterval
     {
         constexpr int unknown = -1000; // (GLX_EXT_swap_control_tear has intervals below 0)
 
-        std::atomic<int>           games{unknown}; // the last one the game set
+        std::atomic<int>           wanted{unknown}; // the last one the game set
         std::atomic<unsigned long> held{0};        // the window it's vkPost's for
-        int                        before = unknown;
+        std::atomic<int>           before{unknown};
 
         RealFunction real_ext{"glXSwapIntervalEXT", GLX}, real_mesa{"glXSwapIntervalMESA", GLX}, real_sgi{"glXSwapIntervalSGI", GLX}, real_getMesa{"glXGetSwapIntervalMESA", GLX},
             real_query{"glXQueryDrawable", GLX}, real_egl{"eglSwapInterval", EGL}, real_getProc{"glXGetProcAddressARB", GLX},
@@ -88,13 +88,22 @@ namespace vkPost::gl::swapInterval
 
     bool asked(int interval)
     {
-        games.store(interval, std::memory_order_relaxed);
+        wanted.store(interval, std::memory_order_relaxed);
         return held.load(std::memory_order_relaxed) != 0;
+    }
+
+    bool games(int& interval)
+    {
+        if (!held.load(std::memory_order_relaxed))
+            return false;
+        const int asked = wanted.load(std::memory_order_relaxed);
+        interval        = asked != unknown ? asked : before.load(std::memory_order_relaxed);
+        return true;
     }
 
     int now(void* display, unsigned long window, bool egl)
     {
-        if (const int asked = games.load(std::memory_order_relaxed); asked != unknown)
+        if (const int asked = wanted.load(std::memory_order_relaxed); asked != unknown)
             return asked;
         if (egl)
             return 1;
@@ -130,7 +139,7 @@ namespace vkPost::gl::swapInterval
         if (held.load(std::memory_order_relaxed) != window)
             return;
         held.store(0, std::memory_order_relaxed);
-        const int asked = games.load(std::memory_order_relaxed);
-        set(display, window, egl, asked != unknown ? asked : before);
+        const int asked = wanted.load(std::memory_order_relaxed);
+        set(display, window, egl, asked != unknown ? asked : before.load(std::memory_order_relaxed));
     }
 } // namespace vkPost::gl::swapInterval

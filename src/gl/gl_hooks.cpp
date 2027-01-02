@@ -390,6 +390,9 @@ VKPOST_EXPORT void glXQueryDrawable(Display* display, GLXDrawable drawable, int 
         real(display, offscreen::shown(display, drawable), attribute, value);
     if (attribute == GLX_BACK_BUFFER_AGE_EXT && value && vkPost::gl::enabled())
         *value = 0;
+    constexpr int swapIntervalExt = 0x20F1; // GLX_SWAP_INTERVAL_EXT
+    if (int interval = 0; attribute == swapIntervalExt && value && vkPost::gl::swapInterval::games(interval))
+        *value = unsigned(interval < 0 ? -interval : interval);
 }
 
 VKPOST_EXPORT void glXDestroyContext(Display* display, GLXContext context)

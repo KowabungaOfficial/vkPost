@@ -1207,6 +1207,8 @@ VKPOST_EXPORT int glXSwapIntervalSGI(int interval)
 
 VKPOST_EXPORT int glXGetSwapIntervalMESA()
 {
+    if (int interval = 0; swapInterval::games(interval))
+        return interval;
     auto current = as<GLXDrawable (*)()>(real_glXGetCurrentDrawable.get());
     if (const auto target = current && active() ? targetOfPicture(current(), false) : nullptr)
         return target->interval;

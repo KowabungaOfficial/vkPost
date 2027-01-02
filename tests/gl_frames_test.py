@@ -163,8 +163,71 @@ def tests(runner, wanted):
                 problems.append("all of its pictures are the same")
         report(name, problems, failed)
         passed += not problems
+    for name, problems in vsync(runner, wanted):
+        report(name, problems, failed)
+        passed += not problems
     print("%d passed, %d failed: %s" % (passed, len(failed), " ".join(failed)))
     return 1 if failed else 0
+
+
+def vsync(runner, wanted):
+    """how many refreshes of the screen the frames wait for, with a driver that can do that (tests/gl/swap_control.c): with black
+    frames and the CRT beam one, whatever the game asks for, and what the game wants again when they're off. The frames of frame
+    generation wait as the game's do; without vsync vkPost spaces them out"""
+    def run(way, config, extra=(), later=None):
+        file = os.path.join(runner.work, "vsync.conf")
+        with open(file, "w", encoding="utf-8") as text:
+            text.write("effects=none\nosd=off\n" + config + "\n")
+        preload = [os.environ.get("SANITIZER_PRELOAD"), os.path.join(runner.build, "src/libvkpost-gl.so"), os.path.join(runner.build, "tests/libvkpost-gl-swap-control.so")]
+        environment = dict(os.environ, LD_PRELOAD=":".join(filter(None, preload)), SWAP_CONTROL=way, VKPOST_CONFIG_FILE=file, XDG_CACHE_HOME=os.path.join(runner.work, "cache"),
+                           VKPOST_LOG_LEVEL="info", VKPOST_CRASH_GUARD="0")
+        command = [os.path.join(runner.build, "tests/vkpost-gl-test-app"), "--frames", "60" if later else "20", "--wait-ms", "60", "--size", "%dx%d" % (WIDTH, HEIGHT),
+                   "--api", "egl" if way == "egl" else "glx", *extra]
+        with subprocess.Popen(["timeout", "60", *command], env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace") as program:
+            if later:
+                time.sleep(1.5)
+                with open(file + ".new", "w", encoding="utf-8") as text:
+                    text.write("effects=none\nosd=off\n" + later + "\n")
+                os.replace(file + ".new", file)
+            log = program.communicate()[0]
+        lines = [line for line in log.splitlines() if re.match(r"(interval|frame|game|it has) ", line)]
+        return lines, ["ended with %d" % program.returncode] if program.returncode else []
+
+    def waits(lines):
+        return [int(line.split()[1]) for line in lines if line.startswith("frame")]
+    for way in ("ext", "mesa", "sgi", "egl", "ext mesa sgi"):
+        for name, config in (("black", "bfi=on"), ("beam", "crtBeam=on")):
+            name = "vsync-%s-%s" % (way.replace(" ", "-"), name)
+            if wanted and not any(w in name for w in wanted):
+                continue
+            # the game wants no vsync (SGI's can't say that: every second refresh), then every second refresh, and they're turned off
+            own = way.split()[0]
+            first = 2 if way == "sgi" else 0
+            lines, problems = run(way, config, ("--interval", "0:%s:%d" % (own, first), "--interval", "10:%s:3" % own), "bfi=off")
+            frames = waits(lines)
+            if len(frames) < 70 or any(f != 1 for f in frames[2:40]):
+                problems.append("frames that wait for %s" % sorted(set(frames[2:40])))
+            if not frames or frames[-1] != 3:
+                problems.append("turned off, they wait for %s instead of the game's 3" % (frames[-1] if frames else None))
+            if own == "mesa" and "it has 3" not in lines:
+                problems.append("the game doesn't get its own interval: %s" % [line for line in lines if line.startswith("it has")])
+            yield name, problems
+    for name, way, config, extra, waiting in (("vsync-generated", "ext", "frameGeneration=on", ("--interval", "0:ext:1"), 1), ("no-vsync-generated", "ext", "frameGeneration=on", ("--interval", "0:ext:0"), 0),
+                                              ("no-vsync-generated-3", "mesa", "frameGeneration=3", ("--interval", "0:mesa:0"), 0), ("no-vsync-generated-egl", "egl", "frameGeneration=on", ("--interval", "0:egl:0"), 0)):
+        if wanted and not any(w in name for w in wanted):
+            continue
+        lines, problems = run(way, config, extra)
+        frames, times = waits(lines), [float(line.split()[2]) for line in lines if line.startswith("frame")]
+        each = 3 if config.endswith("3") else 2
+        if len(frames) != 20 * each or any(f != waiting for f in frames):
+            problems.append("%d frames that wait for %s" % (len(frames), sorted(set(frames))))
+        elif not waiting:
+            # (the median: another program may hold one of them up)
+            gaps = numpy.diff(times)[5 * each:len(times) // each * each - 1]
+            parts = [float(numpy.median(gaps[k::each])) for k in range(each)]
+            if min(parts) < 0.5 * max(parts):
+                problems.append("the time between the frames isn't even: %s ms" % ["%.1f" % p for p in parts])
+        yield name, problems
 
 
 def report(name, problems, failed):

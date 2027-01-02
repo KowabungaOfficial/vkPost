@@ -8,6 +8,8 @@ namespace vkPost::gl
     {
         // The game sets it. True: it's vkPost's now, the game's is for later
         bool asked(int interval);
+        // The game asks for it. True: it's vkPost's now, and interval becomes the game's
+        bool games(int& interval);
         // as it is for the window that is shown and current; 1 if that isn't known, the default of GLX and EGL
         int  now(void* display, unsigned long window, bool egl);
         // one refresh for each frame of this window, until release()

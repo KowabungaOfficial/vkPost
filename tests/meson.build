@@ -147,6 +147,10 @@ if get_option('opengl') and gl_dep.found() and egl_dep.found()
         'gl/between.c',
         dependencies : [dependency('dl')],
         install : false)
+    shared_library('vkpost-gl-swap-control',
+        'gl/swap_control.c',
+        dependencies : [dependency('dl'), x11_dep],
+        install : false)
     shared_library('vkpost-gl-next-test',
         'gl/next_test.c',
         dependencies : [dependency('dl')],
