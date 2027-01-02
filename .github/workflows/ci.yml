@@ -351,6 +351,7 @@ jobs:
           PATH="/tmp/sanitizer-bin:$PATH" FAULTS_ONLY=1 tests/run-crash-tests.sh build 20
 
       - name: OpenGL tests
+        timeout-minutes: 90
         env:
           ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
