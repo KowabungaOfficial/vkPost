@@ -1,3 +1,12 @@
+vkpost (1.7.0-1) unstable; urgency=medium
+
+  * Upscaling, frame generation, black frames and the CRT beam in OpenGL games
+  * Sharper textures: anisotropic filtering and the level of detail
+  * oled dims what never moves, against burn-in
+  * A lower frame rate while another window is active (fpsLimitBackground)
+
+ -- Kowabunga <77234307+KowabungaOfficial@users.noreply.github.com>  Sat, 02 Jan 2027 02:00:00 -0600
+
 vkpost (1.6.2-1) unstable; urgency=medium
 
   * Every setting was tested, and those that did nothing or the wrong thing

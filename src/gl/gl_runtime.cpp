@@ -1984,9 +1984,12 @@ void main()
             UpscaleMode mode = parseUpscaleMode(c->getOption<std::string>("upscale", "off"));
             if (parseSupersampling(c->getOption<std::string>("supersampling", "off")).on())
                 mode = UpscaleMode::Off;
-            uint32_t screenWidth = 0, screenHeight = 0;
+            uint32_t   screenWidth = 0, screenHeight = 0, width = 0, height = 0;
+            const bool resolution  = configuredRenderResolution(c, width, height);
+            if (inWine() && !resolution) // the player sets the resolution in the game, renderScale isn't used
+                mode = UpscaleMode::Off;
 #if VKPOST_XCB
-            if (uint32_t width, height; mode != UpscaleMode::Off && configuredRenderResolution(c, width, height))
+            if (mode != UpscaleMode::Off && resolution)
                 x11::monitorSize(screenWidth, screenHeight);
 #endif
             result = textureSettings(c, upscaledTextureScale(c, mode, screenWidth));

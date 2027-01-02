@@ -791,9 +791,13 @@ namespace vkPost
         UpscaleMode mode = zink ? UpscaleMode::Off : parseUpscaleMode(pConfig->getOption<std::string>("upscale", "off"));
         if (parseSupersampling(pConfig->getOption<std::string>("supersampling", "off")).on())
             mode = UpscaleMode::Off;
-        uint32_t screenWidth = 0, screenHeight = 0;
+        uint32_t   screenWidth = 0, screenHeight = 0, renderWidth = 0, renderHeight = 0;
+        const bool resolution  = configuredRenderResolution(pConfig.get(), renderWidth, renderHeight);
+        // (a DirectX game renders at the resolution that the player sets in it, whatever renderScale is)
+        if (!resolution && pLogicalDevice->instance != VK_NULL_HANDLE && d3dInstances.count(GetKey(pLogicalDevice->instance)))
+            mode = UpscaleMode::Off;
 #if VKPOST_XCB
-        if (uint32_t renderWidth, renderHeight; mode != UpscaleMode::Off && configuredRenderResolution(pConfig.get(), renderWidth, renderHeight))
+        if (mode != UpscaleMode::Off && resolution)
             x11::monitorSize(screenWidth, screenHeight);
 #endif
         pLogicalDevice->textures      = textureSettings(pConfig.get(), upscaledTextureScale(pConfig.get(), mode, screenWidth));

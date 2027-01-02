@@ -109,7 +109,7 @@
       {"key": "fpsLimitBackground", "type": "float", "title": "Frame rate in the background", "min": 0, "max": 240, "step": 1, "slider": 60, "default": 0, "zero": "As in the foreground", "unit": "fps", "about": "While another window is active. Saves power and keeps the computer quiet"},
       {"key": "performanceTarget", "type": "float", "title": "Performance mode", "min": 0, "max": 1000, "step": 5, "slider": 240, "default": 0, "zero": "Off", "unit": "fps", "about": "Leaves out the most expensive effects while the game is below this frame rate"},
       {"key": "maxFrameLatency", "type": "int", "title": "Low latency", "min": 0, "max": 3, "step": 1, "default": 0, "zero": "Off", "unit": "frames", "about": "How far the game may be ahead of the GPU. 1 reacts fastest"}]},
-    {"title": "Upscaling", "about": "For Vulkan and DirectX games. The game renders smaller and vkPost makes the picture as big as the window, for more frames.", "options": [
+    {"title": "Upscaling", "about": "The game renders smaller and vkPost makes the picture as big as the window, for more frames. OpenGL games made for Linux: start the game again. Games for Windows: set the game to fullscreen with a lower resolution than your screen's.", "options": [
       {"key": "upscale", "type": "choice", "title": "Method", "choices": ["off", "fsr", "nis", "temporal", "sharp", "integer", "bilinear"], "names": ["Off", "FSR 1", "NVIDIA Image Scaling", "Temporal", "Sharp bilinear (pixel art)", "Whole factors (pixel art)", "Bilinear"], "default": "off"},
       {"key": "renderScale", "type": "float", "title": "Render scale", "min": 0.25, "max": 1, "step": 0.05, "default": 0.75, "percent": true},
       {"key": "upscaleSharpness", "type": "float", "title": "Sharpness", "min": 0, "max": 1, "step": 0.05, "default": 0.8}]},
@@ -120,7 +120,7 @@
       {"key": "supersampling", "type": "choice", "title": "Resolution", "choices": ["off", "1.25", "1.5", "1.75", "2", "2.5", "3", "4"], "names": ["Off", "1.25x", "1.5x", "1.75x", "2x (4K on a 1080p screen)", "2.5x", "3x", "4x"], "default": "off", "about": "Times the width and the height. 2x is four times the pixels"},
       {"key": "supersamplingSharpness", "type": "float", "title": "Sharpness", "min": 0, "max": 1, "step": 0.05, "default": 0.7}]},
     {"title": "Frames", "options": [
-      {"key": "frameGeneration", "type": "choice", "title": "Frame generation", "choices": ["off", "on", "3", "4", "adaptive"], "names": ["Off", "2x", "3x", "4x", "Adaptive (up to your screen's refresh rate)"], "default": "off", "about": "Frames between the game's. For Vulkan and DirectX games that already run at 50 fps or more"},
+      {"key": "frameGeneration", "type": "choice", "title": "Frame generation", "choices": ["off", "on", "3", "4", "adaptive"], "names": ["Off", "2x", "3x", "4x", "Adaptive (up to your screen's refresh rate)"], "default": "off", "about": "Frames between the game's. For games that already run at 50 fps or more"},
       {"key": "bfi", "type": "bool", "title": "Black frame insertion", "default": false, "about": "Sharper motion on high refresh rate screens. Flickers"},
       {"key": "crtBeam", "type": "bool", "title": "CRT beam simulator", "default": false, "about": "Sharper motion without much flicker, from 120 Hz"}]},
     {"title": "Your screen", "options": [
