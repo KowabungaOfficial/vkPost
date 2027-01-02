@@ -1594,11 +1594,16 @@ void main()
             initConfig();
             if (bypassed)
                 return nullptr;
-            auto& slot = contexts[context];
-            if (!slot)
+            auto       known = contexts.find(context);
+            const bool isNew = known == contexts.end();
+            if (isNew) // (made before it's put there: without memory for it there must be no empty one)
             {
                 watchForEnd(true);
-                slot         = std::make_unique<ContextState>();
+                known = contexts.emplace(context, std::make_unique<ContextState>()).first;
+            }
+            auto& slot = known->second;
+            if (isNew)
+            {
                 slot->usable = contained([&]() { return initContext(*slot, getProcAddress, scales); },
                                          [&](const std::string& what) {
                                              turnOff("setting up an OpenGL context", what);

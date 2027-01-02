@@ -369,6 +369,13 @@ if [ "${FAULTS_ONLY:-0}" != 1 ] && [ -f "$NO_MEMORY" ]; then
         no_memory no-memory-opengl env -u ENABLE_VKPOST -u VK_INSTANCE_LAYERS LD_PRELOAD="$NO_MEMORY:$BUILD_DIR/src/libvkpost-gl.so" \
             "$BUILD_DIR/tests/vkpost-gl-test-app" --frames 20 --resize-at 10
     fi
+    if [ -x "$BUILD_DIR/tests/vkpost-gl-test-app" ] && [ -f "$BUILD_DIR/src/libvkpost-gl.so" ]; then
+        # (a window as large as the screen that the game is told, upscaled, with frames between its own)
+        printf 'effects = cas:hud:oled\nupscale = fsr\nrenderScale = 0.5\nframeGeneration = 3\nanisotropicFiltering = 8\n%s\n' "${PLAIN//;/$'\n'}" >"$WORK/memory.conf"
+        SCREEN="$(xdpyinfo | awk '/dimensions:/ { split($2, size, "x"); print int(size[1] / 2) "x" int(size[2] / 2); exit }')"
+        no_memory no-memory-upscaling env -u ENABLE_VKPOST -u VK_INSTANCE_LAYERS LD_PRELOAD="$NO_MEMORY:$BUILD_DIR/src/libvkpost-gl.so" \
+            "$BUILD_DIR/tests/vkpost-gl-test-app" --frames 8 --size "$SCREEN"
+    fi
     if [ -x "$BUILD_DIR/tests/vkpost-gl-random-windows-test" ] && [ -f "$BUILD_DIR/src/libvkpost-gl.so" ]; then
         # (1: the window isn't what the test expects, vkPost having turned itself off. The program went on)
         printf 'effects = cas\nsupersampling = 2\n' >"$WORK/memory.conf"

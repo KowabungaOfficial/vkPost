@@ -37,9 +37,10 @@ class Runner:
         os.makedirs(folder)
         preload = [os.environ.get("SANITIZER_PRELOAD"), os.path.join(self.build, "src/libvkpost-gl.so"), os.path.join(self.build, "tests/libvkpost-gl-overlay.so")]
         environment = dict(os.environ, LD_PRELOAD=":".join(filter(None, preload)), OVERLAY_SAVE=folder, OVERLAY_CALLS="next", VKPOST_CONFIG_FILE="/dev/null",
-                           XDG_CACHE_HOME=os.path.join(self.work, "cache"), VKPOST_LOG_LEVEL="info", VKPOST_CRASH_GUARD="0", VKPOST_CONFIG="osd=off;" + config, **(environment or {}))
+                           XDG_CACHE_HOME=os.path.join(self.work, "cache"), VKPOST_LOG_LEVEL="info", VKPOST_CRASH_GUARD="0", VKPOST_TEST_FRAME_MS="16", VKPOST_CONFIG="osd=off;" + config, **(environment or {}))
         command = [os.path.join(self.build, "tests/vkpost-gl-test-app"), "--frames", str(frames), "--size", "%dx%d" % (WIDTH, HEIGHT), "--picture", self.picture,
                    "--moving", str(moving), "--debug", *extra]
+        # (a clock of its own: after a pause of a quarter of a second, on a busy machine, frame generation starts anew)
         # (stopped after a while: what goes wrong mustn't fill the disk)
         result = subprocess.run(["timeout", "-k", "5", "60", *command], env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
         log = result.stdout.decode(errors="replace")
