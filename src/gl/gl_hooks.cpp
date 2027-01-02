@@ -22,6 +22,7 @@
 #include "gl_runtime.hpp"
 #include "logger.hpp"
 #include "offscreen.hpp"
+#include "texture_hooks.hpp"
 #include "program_end.hpp"
 #include "real_function.hpp"
 #include "supersampled_modes.hpp"
@@ -780,6 +781,8 @@ namespace
             return hook;
         if (std::strcmp(name, "glBlitFramebuffer") == 0)
             return wineScale::hookFor(name, real);
+        if (void* hook = textureHooks::hookFor(name, real))
+            return hook;
 #define VKPOST_GL_HOOK(name, parameters, arguments, value) {#name, reinterpret_cast<void*>(&name), &real_##name},
         static const Hook drawHooks[] = {VKPOST_GL_DRAWS(VKPOST_GL_HOOK) VKPOST_GL_DEPTH_CLEARS(VKPOST_GL_HOOK)};
         if (std::strncmp(name, "glDraw", 6) != 0 && std::strncmp(name, "glMultiDraw", 11) != 0 && std::strncmp(name, "glC", 3) != 0

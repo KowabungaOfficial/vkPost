@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 
+#include "texture_settings.hpp"
 #include "gl_api.hpp"
 
 struct wl_display;
@@ -27,6 +28,9 @@ namespace vkPost::gl
         uint32_t width = 0, height = 0;
     };
     uint32_t scaleDown(void* context, Functions::GetProcAddress getProcAddress, const ScaleDown& what);
+
+    // anisotropicFiltering and textureLodBias as they were when the game started, none if vkPost isn't to do anything in it
+    TextureSettings textureSettingsAtStart();
 
     // a message on the screen, with the next frame
     void notify(const std::string& message);

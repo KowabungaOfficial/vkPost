@@ -115,6 +115,8 @@ namespace vkPost
                 {generalSettingsGroup, "upscale", T::Choice, 0, 0, 6, 1, {"off", "fsr", "nis", "temporal", "sharp", "integer", "bilinear"}},
                 {generalSettingsGroup, "renderScale", T::Float, 0.75, 0.25, 1.0, 0.05, {}},
                 {generalSettingsGroup, "upscaleSharpness", T::Float, 0.8, 0.0, 1.0, 0.05, {}},
+                {generalSettingsGroup, "anisotropicFiltering", T::Choice, 0, 0, 4, 1, {"off", "2", "4", "8", "16"}},
+                {generalSettingsGroup, "textureLodBias", T::Float, 0.0, -3.0, 3.0, 0.1, {}},
                 {generalSettingsGroup, "supersampling", T::Choice, 0, 0, 7, 1, {"off", "1.25", "1.5", "1.75", "2", "2.5", "3", "4"}},
                 {generalSettingsGroup, "supersamplingSharpness", T::Float, 0.7, 0.0, 1.0, 0.05, {}},
                 {generalSettingsGroup, "frameGeneration", T::Choice, 0, 0, 4, 1, {"off", "on", "3", "4", "adaptive"}},
@@ -163,6 +165,9 @@ namespace vkPost
                 {"frameGeneration", "4x", "4"},      {"frameGeneration", "auto", "adaptive"}, {"smaaEdgeDetection", "colour", "color"},
                 {"colorblindType", "protan", "protanopia"}, {"colorblindType", "protanomaly", "protanopia"},
                 {"colorblindType", "deutan", "deuteranopia"}, {"colorblindType", "deuteranomaly", "deuteranopia"},
+                {"anisotropicFiltering", "2x", "2"}, {"anisotropicFiltering", "4x", "4"}, {"anisotropicFiltering", "8x", "8"},
+                {"anisotropicFiltering", "16x", "16"}, {"anisotropicFiltering", "on", "16"}, {"anisotropicFiltering", "no", "off"},
+                {"anisotropicFiltering", "false", "off"}, {"anisotropicFiltering", "0", "off"}, {"anisotropicFiltering", "1", "off"},
                 {"colorblindType", "tritan", "tritanopia"}, {"colorblindType", "tritanomaly", "tritanopia"},
                 {"colorblindType", "monochromacy", "achromatopsia"}, {"colorblindType", "grayscale", "achromatopsia"},
             };

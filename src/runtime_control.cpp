@@ -943,6 +943,20 @@ namespace vkPost
         const std::string* asked       = config->findOverride("hdrCalibration");
         const std::string  calibration = asked ? toLowerCopy(*asked) : "off";
         hdrCalibration                = calibration == "peak" ? 1 : calibration == "paperwhite" ? 2 : 0;
+        // (the game's textures keep what they were made with)
+        for (const char* option : {"anisotropicFiltering", "textureLodBias"})
+        {
+            const std::string value = config->getOption<std::string>(option, "");
+            auto              known = nextStart.find(option);
+            if (known == nextStart.end())
+                nextStart[option] = {value, value};
+            else if (known->second.told != value)
+            {
+                known->second.told = value;
+                if (value != known->second.atStart)
+                    notify(tr("%1: from the next start of the game on", {option}));
+            }
+        }
         hdrScreenPeak                 = screenPeakBrightness(config);
         hdrScreenPaperWhite           = screenPaperWhite(config);
     }

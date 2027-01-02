@@ -10,6 +10,7 @@
 #include "vulkan_include.hpp"
 #include "vkdispatch.hpp"
 #include "depth_tracker.hpp"
+#include "texture_settings.hpp"
 
 namespace vkPost
 {
@@ -45,6 +46,9 @@ namespace vkPost
         VkPipelineCache          pipelineCache = VK_NULL_HANDLE; // see pipeline_cache.hpp
         std::string              pipelineCachePath;
         size_t                   pipelineCacheSavedSize = 0;
+        TextureSettings          textures;             // anisotropicFiltering, textureLodBias: for the game's samplers
+        float                    maxAnisotropy = 0.0f; // 0: the device is made without it
+        float                    maxLodBias    = 0.0f;
         std::string              gpuName; // for the record of this run (run_record.hpp)
         std::string              driverName;
     };

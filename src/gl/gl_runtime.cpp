@@ -27,12 +27,14 @@
 #include "config_paths.hpp"
 #include "guarded.hpp"
 #include "logger.hpp"
+#include "number_text.hpp"
 #include "pixels.hpp"
 #include "program_end.hpp"
 #include "run_record.hpp"
 #include "runtime_control.hpp"
 #include "screenshot.hpp"
 #include "supersampling.hpp"
+#include "x11_client.hpp"
 #include "x11_screen.hpp"
 #if VKPOST_WAYLAND
 #include "keyboard_input_wayland.hpp"
@@ -1121,7 +1123,7 @@ void main()
                 return;
             told = value;
             if (value != atStart)
-                control.notify("supersampling: from the next start of the game on");
+                control.notify(tr("%1: from the next start of the game on", {"supersampling"}));
         }
 
         bool renderWithState(ContextState& state, uint32_t width, uint32_t height, bool larger)
@@ -1616,6 +1618,30 @@ void main()
             countDrawn();
         drawnVertices   = 0;
         drawFramebuffer = framebuffer;
+    }
+
+    TextureSettings textureSettingsAtStart()
+    {
+        static const TextureSettings settings = [] {
+            TextureSettings result;
+            if (!enabled())
+                return result;
+            Config*     c    = config.get();
+            UpscaleMode mode = parseUpscaleMode(c->getOption<std::string>("upscale", "off"));
+            if (parseSupersampling(c->getOption<std::string>("supersampling", "off")).on())
+                mode = UpscaleMode::Off;
+            uint32_t screenWidth = 0, screenHeight = 0;
+#if VKPOST_XCB
+            if (uint32_t width, height; mode != UpscaleMode::Off && configuredRenderResolution(c, width, height))
+                x11::monitorSize(screenWidth, screenHeight);
+#endif
+            result = textureSettings(c, upscaledTextureScale(c, mode, screenWidth));
+            if (result.on())
+                Logger::info("the game's textures: " + (result.anisotropy > 1.0f ? std::to_string(int(result.anisotropy)) + "x anisotropic filtering, " : std::string())
+                             + "level of detail " + numberText(result.lodBias, 3));
+            return result;
+        }();
+        return settings;
     }
 
     bool followsDepth()

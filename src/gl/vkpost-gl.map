@@ -155,6 +155,28 @@
         glClear;
         glClearBufferfv;
         glClearBufferfi;
+        glTexParameterf;
+        glTexParameteri;
+        glTexParameterfv;
+        glTexParameteriv;
+        glTexParameterIiv;
+        glTexParameterIuiv;
+        glSamplerParameterf;
+        glSamplerParameteri;
+        glSamplerParameterfv;
+        glSamplerParameteriv;
+        glSamplerParameterIiv;
+        glSamplerParameterIuiv;
+        glTextureParameterf;
+        glTextureParameteri;
+        glTextureParameterfv;
+        glTextureParameteriv;
+        glTextureParameterIiv;
+        glTextureParameterIuiv;
+        glTextureParameterfEXT;
+        glTextureParameteriEXT;
+        glTextureParameterfvEXT;
+        glTextureParameterivEXT;
     local:
         *;
 };

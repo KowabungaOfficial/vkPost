@@ -239,6 +239,12 @@ namespace vkPost
         bool         pointerPolled = false; // since the menu opened
         bool         menuBlocksGame = true;  // the menu's keys, clicks and controller buttons don't reach the game
         bool         inputHeld      = false; // they don't now
+        // settings that count from the next start of the game on: as they were when it started, and the last one that was said so for
+        struct NextStart
+        {
+            std::string atStart, told;
+        };
+        std::map<std::string, NextStart> nextStart;
         std::atomic<bool> hadFocus{false}; // the game had the focus (inBackground)
         // the game gets its input again: the menu is closed, or no window is left
         void releaseInput();

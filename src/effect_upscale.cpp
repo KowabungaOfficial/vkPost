@@ -12,62 +12,18 @@
 #include "fake_swapchain.hpp"
 #include "image.hpp"
 #include "image_view.hpp"
-#include "nis_coefficients.hpp"
 #include "logger.hpp"
 #include "shader_sources.hpp"
 #include "spec_info.hpp"
 #include "supersampling.hpp"
 #include "util.hpp"
-#include "number_text.hpp"
 
 namespace vkPost
 {
-    UpscaleMode parseUpscaleMode(const std::string& value, std::string* error)
-    {
-        std::string lower = value;
-        lower = lowerCase(lower);
-        if (lower.empty() || lower == "off" || lower == "0" || lower == "false" || lower == "no")
-            return UpscaleMode::Off;
-        if (lower == "fsr" || lower == "fsr1" || lower == "easu" || lower == "on")
-            return UpscaleMode::Fsr;
-        if (lower == "nis")
-            return UpscaleMode::Nis;
-        if (lower == "temporal" || lower == "taau")
-            return UpscaleMode::Temporal;
-        if (lower == "sharp" || lower == "sharp-bilinear" || lower == "sharpbilinear")
-            return UpscaleMode::Sharp;
-        if (lower == "integer" || lower == "int" || lower == "nearest")
-            return UpscaleMode::Integer;
-        if (lower == "bilinear" || lower == "linear")
-            return UpscaleMode::Bilinear;
-        if (error)
-            *error = "upscale: unknown upscaler \"" + value + "\" (fsr, nis, temporal, sharp, integer, bilinear or off)";
-        return UpscaleMode::Off;
-    }
-
     VkExtent2D upscaleRenderSize(Config* config, UpscaleMode mode, VkExtent2D window)
     {
-        VkExtent2D size = window;
-        if (mode == UpscaleMode::Supersample)
-        {
-            parseSupersampling(config->getOption<std::string>("supersampling", "off")).scale(size.width, size.height);
-            return size;
-        }
-        const std::string resolution = lowerCase(config->getOption<std::string>("renderResolution", ""));
-        unsigned          width = 0, height = 0;
-        char              rest = 0;
-        if (!resolution.empty() && std::sscanf(resolution.c_str(), "%ux%u%c", &width, &height, &rest) == 2 && width > 0 && height > 0)
-        {
-            size = {width, height};
-        }
-        else
-        {
-            const float scale = std::clamp(config->getOption<float>("renderScale", mode == UpscaleMode::Integer ? 0.5f : 0.75f), 0.25f, 1.0f);
-            size              = {uint32_t(std::lround(window.width * scale)), uint32_t(std::lround(window.height * scale))};
-        }
-        size.width  = std::clamp<uint32_t>(size.width, 1, std::max(1u, window.width));
-        size.height = std::clamp<uint32_t>(size.height, 1, std::max(1u, window.height));
-        return size;
+        upscaleRenderSize(config, mode, window.width, window.height);
+        return window;
     }
 
     namespace
@@ -91,13 +47,8 @@ namespace vkPost
                 pVertexSpecInfo                                                  = nullptr;
                 pFragmentSpecInfo                                                = &fragmentSpecializationInfo;
 
-                // 6 taps wide, the 64 phases of the scaler and then the 64 of the sharpening
-                std::vector<float> texels;
-                for (const auto& row : nisCoefScale)
-                    texels.insert(texels.end(), row, row + 6);
-                for (const auto& row : nisCoefUsm)
-                    texels.insert(texels.end(), row, row + 6);
-                const VkExtent3D extent = {6, 128, 1};
+                const std::vector<float> texels = nisFilters();
+                const VkExtent3D         extent = {nisFilterWidth, nisFilterHeight, 1};
                 coefficientImage        = createImages(pLogicalDevice,
                                                 1,
                                                 extent,
@@ -148,28 +99,6 @@ namespace vkPost
             VkDescriptorPool      coefficientPool   = VK_NULL_HANDLE;
             VkDescriptorSet       coefficientSet    = VK_NULL_HANDLE;
         };
-
-        // ffxFsrPopulateEasuConstants for the whole image
-        SpecConstants easuConstants(VkExtent2D in, VkExtent2D out)
-        {
-            const float   inW = float(in.width), inH = float(in.height), outW = float(out.width), outH = float(out.height);
-            SpecConstants constants;
-            constants.addFloat(inW / outW);
-            constants.addFloat(inH / outH);
-            constants.addFloat(0.5f * inW / outW - 0.5f);
-            constants.addFloat(0.5f * inH / outH - 0.5f);
-            constants.addFloat(1.0f / inW);
-            constants.addFloat(1.0f / inH);
-            constants.addFloat(1.0f / inW);
-            constants.addFloat(-1.0f / inH);
-            constants.addFloat(-1.0f / inW);
-            constants.addFloat(2.0f / inH);
-            constants.addFloat(1.0f / inW);
-            constants.addFloat(2.0f / inH);
-            constants.addFloat(0.0f / inW);
-            constants.addFloat(4.0f / inH);
-            return constants;
-        }
     } // namespace
 
     UpscaleEffect::UpscaleEffect(LogicalDevice*                  pLogicalDevice,
@@ -185,9 +114,10 @@ namespace vkPost
                                  std::shared_ptr<Effect>         before,
                                  bool                            hudMask) : pLogicalDevice(pLogicalDevice), before(std::move(before))
     {
+        const ScaledSize size      = {inputExtent.width, inputExtent.height, outputExtent.width, outputExtent.height};
+        const float      sharpness = upscaleSharpness(pConfig, mode);
         if (mode == UpscaleMode::Fsr)
         {
-            const float          sharpness   = std::clamp(pConfig->getOption<float>("upscaleSharpness", 0.8f), 0.0f, 1.0f);
             std::vector<VkImage> easuOutputs = outputImages;
             if (sharpness > 0.0f)
             {
@@ -199,29 +129,22 @@ namespace vkPost
                 easuOutputs                   = fullImages;
             }
             passes.push_back(std::make_shared<FragmentEffect>(
-                pLogicalDevice, format, outputExtent, inputImages, easuOutputs, pConfig, easu_frag, easuConstants(inputExtent, outputExtent)));
+                pLogicalDevice, format, outputExtent, inputImages, easuOutputs, pConfig, easu_frag, easuConstants(size)));
             if (sharpness > 0.0f)
-            {
-                SpecConstants rcas;
-                rcas.addFloat(sharpness);
-                rcas.addBool(false);
-                rcas.addInt(encoding == 1 ? 1 : 0);
-                rcas.addBool(encoding != 0); // HDR: no highlights brighter than the picture's
-                passes.push_back(
-                    std::make_shared<FragmentEffect>(pLogicalDevice, format, outputExtent, fullImages, outputImages, pConfig, rcas_frag, rcas));
-            }
+                passes.push_back(std::make_shared<FragmentEffect>(
+                    pLogicalDevice, format, outputExtent, fullImages, outputImages, pConfig, rcas_frag, easuSharpenConstants(sharpness, encoding)));
         }
         else if (mode == UpscaleMode::Temporal)
         {
             // a ReShade FX effect of the window's size reading the game's picture of its size (sampled by coordinates)
-            const int sharpness = int(std::lround(std::clamp(pConfig->getOption<float>("upscaleSharpness", 0.5f), 0.0f, 1.0f) * 100.0f));
+            const int percent = int(std::lround(sharpness * 100.0f));
             passes.push_back(std::make_shared<ReshadeEffect>(pLogicalDevice,
                                                              format,
                                                              outputExtent,
                                                              inputImages,
                                                              outputImages,
                                                              pConfig,
-                                                             temporalUpscaleEffectName(inputExtent.width, inputExtent.height, sharpness, hudMask),
+                                                             temporalUpscaleEffectName(inputExtent.width, inputExtent.height, percent, hudMask),
                                                              encoding == 1   ? VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
                                                              : encoding == 2 ? VK_COLOR_SPACE_HDR10_ST2084_EXT
                                                                              : VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
@@ -229,23 +152,13 @@ namespace vkPost
         }
         else if (mode == UpscaleMode::Nis)
         {
-            SpecConstants constants = nisConstantsFor(pConfig->getOption<float>("upscaleSharpness", 0.5f), encoding);
-            constants.addFloat(float(inputExtent.width));
-            constants.addFloat(float(inputExtent.height));
-            constants.addFloat(float(outputExtent.width));
-            constants.addFloat(float(outputExtent.height));
-            passes.push_back(std::make_shared<NisScaleEffect>(pLogicalDevice, format, outputExtent, inputImages, outputImages, pConfig, constants));
+            passes.push_back(std::make_shared<NisScaleEffect>(
+                pLogicalDevice, format, outputExtent, inputImages, outputImages, pConfig, nisScaleConstants(sharpness, encoding, size)));
         }
         else
         {
-            SpecConstants constants;
-            constants.addInt(mode == UpscaleMode::Sharp ? 1 : mode == UpscaleMode::Integer ? 2 : 0);
-            constants.addFloat(float(inputExtent.width));
-            constants.addFloat(float(inputExtent.height));
-            constants.addFloat(float(outputExtent.width));
-            constants.addFloat(float(outputExtent.height));
-            passes.push_back(
-                std::make_shared<FragmentEffect>(pLogicalDevice, format, outputExtent, inputImages, outputImages, pConfig, upscale_frag, constants));
+            passes.push_back(std::make_shared<FragmentEffect>(
+                pLogicalDevice, format, outputExtent, inputImages, outputImages, pConfig, upscale_frag, plainUpscaleConstants(mode, size)));
         }
     }
 

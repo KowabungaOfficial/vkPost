@@ -10,26 +10,11 @@
 #include "config.hpp"
 #include "effect.hpp"
 #include "logical_device.hpp"
+#include "upscaling.hpp"
 
 namespace vkPost
 {
-    // upscale = fsr | nis | temporal | sharp | integer | bilinear: Off when off or unknown (error: what was wrong)
-    enum class UpscaleMode
-    {
-        Off,
-        Fsr,
-        Nis,
-        Temporal,
-        Sharp,
-        Integer,
-        Bilinear,
-        Supersample, // not one of upscale's: supersampling (supersampling.hpp), the game renders larger than the window
-    };
-    UpscaleMode parseUpscaleMode(const std::string& value, std::string* error = nullptr);
-
-    // The size the game renders at with upscaling for a window of this size: renderResolution (WIDTHxHEIGHT), or the
-    // window's size times renderScale (0.25 to 1.0, default 0.5 for integer and 0.75 for the others); at least 1x1, at most
-    // the window's size. With Supersample that of supersampling, at least the window's
+    // upscaleRenderSize of upscaling.hpp
     VkExtent2D upscaleRenderSize(Config* config, UpscaleMode mode, VkExtent2D window);
 
     // The last pass with upscaling: the picture the game rendered (and the effects processed) at its smaller size into the
