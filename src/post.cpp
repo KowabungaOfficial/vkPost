@@ -2106,18 +2106,14 @@ namespace vkPost
         {
             const VkExtent2D asked = pCreateInfo->imageExtent;
             const bool       native = capabilities.currentExtent.width == 0xFFFFFFFF;
-            if (zink && larger)
+            if (zink)
             {
                 // vkPost's OpenGL library does it, before Zink gets the picture
                 using Asked = int (*)();
                 auto asks   = reinterpret_cast<Asked>(dlsym(RTLD_DEFAULT, "vkPostGlSupersamples"));
                 scaledBefore = asks && asks();
                 if (!scaledBefore)
-                    upscaleError = "supersampling: OpenGL games need vkPost's OpenGL library for it, start them with vkpost %command% (without --zink)";
-            }
-            else if (zink)
-            {
-                upscaleError = option + ": not for OpenGL games";
+                    upscaleError = option + ": OpenGL games need vkPost's OpenGL library for it, start them with vkpost %command% (without --zink)";
             }
             else if (!haveCapabilities)
             {

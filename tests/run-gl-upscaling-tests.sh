@@ -272,5 +272,79 @@ if [ "$MANAGER" = 1 ]; then
     done
 fi
 
+if [ -f "$LAYER" ] && [ -f "$VULKAN_GAME" ] && command -v vulkaninfo >/dev/null && vulkaninfo --summary >/dev/null 2>&1; then
+    echo "== with the Vulkan layer"
+    mkdir -p "$WORK/data/vulkan/implicit_layer.d"
+    sed "s#\"library_path\": *\"[^\"]*\"#\"library_path\": \"$LAYER\"#" "$BUILD_DIR/config/vkPost.json" >"$WORK/data/vulkan/implicit_layer.d/vkPost.json"
+    both() { XDG_DATA_HOME="$WORK/data" ENABLE_VKPOST=1 "$@"; }
+    if [ "$MANAGER" = 1 ]; then
+        # a game that draws with Vulkan: upscaling is the layer's, its window is what it is. From the second start on it isn't
+        # told anything else
+        for n in 1 2; do
+            LOG="$WORK/vulkan-$n.log"
+            both env VKPOST_CONFIG="effects=;upscale=fsr;renderScale=0.5" LD_PRELOAD="$PRELOAD" timeout 100 "$VULKAN_GAME" --fullscreen --swapchain >"$LOG" 2>&1
+            problems="$(expect window 1280x720)$(expect swapchain 640x360)"
+            [ "$n" = 1 ] || problems+="$(expect desktop 1280x720)"
+            finish_test "vulkan-start-$n" "$problems"
+        done
+        LOG="$WORK/vulkan-window.log"
+        rm -rf "$XDG_CACHE_HOME/vkPost/games"
+        both env VKPOST_CONFIG="effects=;upscale=fsr;renderScale=0.5" LD_PRELOAD="$PRELOAD" timeout 100 "$VULKAN_GAME" >"$LOG" 2>&1
+        finish_test vulkan-window "$(expect window 800x600)$(expect swapchain 400x300)"
+    fi
+    if command -v glxinfo >/dev/null && LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink __GLX_VENDOR_LIBRARY_NAME=mesa glxinfo -B 2>/dev/null | grep -q 'renderer string: zink'; then
+        export LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink __GLX_VENDOR_LIBRARY_NAME=mesa
+        INTEGER=2 both full zink "effects=;upscale=integer" 640x360
+        both full zink-fsr "effects=cas;upscale=fsr;renderScale=0.5" 640x360
+        INTEGER=2 full zink-without-the-layer "effects=;upscale=integer" 640x360
+        unset LIBGL_ALWAYS_SOFTWARE MESA_LOADER_DRIVER_OVERRIDE __GLX_VENDOR_LIBRARY_NAME
+    else
+        echo "== skipping Zink (needs glxinfo and Mesa's Zink)"
+    fi
+else
+    echo "== skipping games with Vulkan (needs the Vulkan layer built, SDL with Vulkan and a driver)"
+fi
+
+if command -v sway >/dev/null && command -v grim >/dev/null && command -v Xwayland >/dev/null; then
+    echo "== a Wayland session"
+    RUNTIME="$WORK/runtime"
+    mkdir -p "$RUNTIME"
+    chmod 700 "$RUNTIME"
+    printf 'output HEADLESS-1 resolution 1280x720\ndefault_border none\nxwayland force\n' >"$WORK/sway.conf"
+    env -u DISPLAY XDG_RUNTIME_DIR="$RUNTIME" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway -c "$WORK/sway.conf" >"$WORK/sway.log" 2>&1 &
+    PIDS+=($!)
+    sleep 4
+    SOCKET="$(cd "$RUNTIME" && ls wayland-* 2>/dev/null | grep -v lock | head -n1)"
+    # sway says which X display is its own to the programs that it starts
+    env XDG_RUNTIME_DIR="$RUNTIME" SWAYSOCK="$(ls "$RUNTIME"/sway-ipc.*.sock 2>/dev/null | head -n1)" swaymsg -q exec "sh -c 'echo \$DISPLAY >$WORK/xwayland'"
+    sleep 1
+    XWAYLAND="$(cat "$WORK/xwayland" 2>/dev/null)"
+    # wayland <name> <driver SDL is told> <driver it uses> <size>: what the screen shows is the same, upscaled or not
+    wayland() {
+        local name="$1" told="$2" uses="$3" size="$4" problems=""
+        (
+            export XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY="$SOCKET" DISPLAY="$XWAYLAND" XDG_SESSION_TYPE=wayland SDL_VIDEODRIVER="$told"
+            start "$name" "effects=;upscale=integer"
+            grim "$WORK/$name.png"
+            kill "$GAME_PID"
+        ) 2>/dev/null
+        LOG="$WORK/$name.log"
+        problems="$(expect driver "$uses")$(expect window "$size")$(expect wrong 0)"
+        near "$(pixel "$WORK/$name.png" 1240 700)" 0,255,0 || problems+="lower right $(pixel "$WORK/$name.png" 1240 700); "
+        near "$(pixel "$WORK/$name.png" 1240 40)" 255,0,0 || problems+="upper right $(pixel "$WORK/$name.png" 1240 40); "
+        finish_test "$name" "$problems"
+    }
+    if [ -n "$SOCKET" ] && [ -n "$XWAYLAND" ]; then
+        wayland wayland-to-x11 "wayland,x11" x11 640x360
+        wayland xwayland x11 x11 640x360
+        # (it's told to use Wayland only: it does, without upscaling)
+        wayland wayland-only wayland wayland 1280x720
+    else
+        fail wayland "sway or Xwayland didn't start"
+    fi
+else
+    echo "== skipping a Wayland session (needs sway, grim and Xwayland)"
+fi
+
 echo "$PASSED passed, $FAILED failed${FAILED_NAMES[*]:+: ${FAILED_NAMES[*]}}"
 [ "$FAILED" -eq 0 ]
