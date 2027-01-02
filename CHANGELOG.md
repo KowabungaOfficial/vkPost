@@ -14,6 +14,9 @@ OpenGL games get what only Vulkan and DirectX games had: upscaling, frame genera
 - **`fpsLimitBackground`**: another frame rate limit while another window is active, for less power and quiet fans. Off unless you set it. On X11, XWayland and native Wayland
 - All of it is in the settings menu, the settings app and the config file
 
+### Changed
+- `upscale`, `frameGeneration`, `bfi` and `crtBeam` in your config for all games now apply to OpenGL games too. Set them to `off` in a [per-game config](https://github.com/KowabungaOfficial/vkPost#per-game-configs) where you don't want them
+
 ### Fixed
 - OpenGL: a library that is loaded after vkPost's and hooks a function (some overlays and capture tools) could get its own function instead of the next one, and the game hung or crashed
 - Vulkan: programs without a window got device extensions that only ones with a window can have, which the specification forbids
