@@ -523,6 +523,9 @@ VKPOST_EXPORT wl_display* wl_display_connect(const char* name)
     return real ? real(name) : nullptr;
 }
 
+// Wine was told not to scale pictures, see below
+static std::atomic<bool> protonScalingOff{false};
+
 // GLFW (Minecraft) asks for the kind of session, and then has no second choice. And Proton whether to scale the pictures of
 // Vulkan and Direct3D games on Wayland, which vkPost does with upscale. Every program and its libraries call this: nothing but
 // these two names is looked at
@@ -540,6 +543,7 @@ VKPOST_EXPORT VKPOST_NO_SANITIZE char* getenv(const char* name) noexcept
     if (value && name[0] == 'W' && std::strcmp(name, "WINE_DISABLE_VULKAN_FULLSCREEN_HACK") == 0 && vkPost::gl::scalesForProton(__builtin_return_address(0)))
     {
         static char disabled[] = "1";
+        protonScalingOff       = true;
         return disabled;
     }
     if (!value || name[0] != 'X' || std::strcmp(name, "XDG_SESSION_TYPE") != 0 || std::strcmp(value, "wayland") != 0)
@@ -608,6 +612,12 @@ VKPOST_EXPORT int32_t NtSetValueKey(void* key, const WindowsString* name, uint32
     if (name && vkPost::gl::largerDesktop(key, name->text, name->bytes, data, bytes, value, caller))
         data = value;
     return real(key, name, index, type, data, bytes);
+}
+
+// Whether Wine was told not to scale pictures to the screen, because vkPost does it (scalesForProton())
+VKPOST_EXPORT int vkPostProtonScalingOff()
+{
+    return protonScalingOff;
 }
 
 // for the Vulkan layer: the size of the Windows desktop, see supersampled_modes.hpp

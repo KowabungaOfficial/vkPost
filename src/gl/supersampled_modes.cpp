@@ -93,7 +93,10 @@ namespace vkPost::gl
 
     namespace
     {
+        // of the first screen, where games are
         std::atomic<uint64_t> currentMode{0}, screenSize{0}, largerSize{0};
+        // of the screen whose list was made last
+        thread_local uint64_t listedScreen = 0, listedLarger = 0;
 
         const Supersampling& configuredOnce(const char* library)
         {
@@ -141,7 +144,8 @@ namespace vkPost::gl
     {
         // Wine finds a screen: "Physical" is what it really has. The first time "Registry" follows, the desktop's resolution
         // (which it goes back to after a game), then "Current", what programs see now. Later "Registry" isn't written there,
-        // and "Current" is what a program has chosen
+        // and "Current" is what a program has chosen. But after every change of a screen it finds all of them again, and puts
+        // those beside the first one where they really are
         thread_local const void*    screen = nullptr;
         thread_local ScreenSettings real;
         thread_local bool           first = false;
@@ -165,39 +169,56 @@ namespace vkPost::gl
             const char* library = windowLibrary(caller);
             if (!library)
                 return false;
-            if (current)
+            const bool firstScreen = settings.x == 0 && settings.y == 0;
+            if (current && firstScreen)
                 currentMode = uint64_t(settings.width) << 32 | settings.height;
             if (physical)
             {
                 screen = key;
                 real   = settings;
                 first  = false;
+                if (firstScreen && listedScreen == (uint64_t(real.width) << 32 | real.height))
+                {
+                    screenSize = listedScreen;
+                    largerSize = listedLarger;
+                }
                 return false;
             }
             // what a program has chosen, for the log
             static std::atomic<uint64_t> told{0};
-            if (current && !(screen && screen == key) && told.exchange(currentMode) != currentMode && configuredOnce(library).on())
+            if (current && firstScreen && !(screen && screen == key) && told.exchange(currentMode) != currentMode && configuredOnce(library).on())
                 Logger::info("supersampling: the resolution is " + std::to_string(settings.width) + "x" + std::to_string(settings.height) + " now");
-            const bool found = screen && screen == key;
+            const bool found = screen && screen == key, asItIs = settings.width == real.width && settings.height == real.height;
             if (!current)
-                first = found;
+                first = found && asItIs;
             else
                 screen = nullptr;
-            if (!found || !first || settings.width != real.width || settings.height != real.height)
+            if (!found)
                 return false;
             const Supersampling supersampling = configuredOnce(library);
             if (!supersampling.on())
                 return false;
             thread_local ScreenSettings primary, primaryLarger;
-            if (!settings.enlarge(supersampling, primary, primaryLarger))
+            ScreenSettings              larger = real;
+            if (!larger.enlarge(supersampling, primary, primaryLarger))
                 return false;
-            if (current)
-                currentMode = uint64_t(settings.width) << 32 | settings.height;
             if (real.x == 0 && real.y == 0)
             {
                 primary       = real;
-                primaryLarger = settings;
+                primaryLarger = larger;
             }
+            const bool enlarged = settings.width == larger.width && settings.height == larger.height;
+            if (enlarged && settings.x == real.x && settings.y == real.y && (larger.x != real.x || larger.y != real.y))
+            {
+                std::memcpy(value, data, bytes);
+                larger.write(value);
+                return true;
+            }
+            if (!first || !asItIs)
+                return false;
+            settings = larger;
+            if (current && firstScreen)
+                currentMode = uint64_t(settings.width) << 32 | settings.height;
             std::memcpy(value, data, bytes);
             settings.write(value);
             if (current)
@@ -220,14 +241,21 @@ namespace vkPost::gl
                 return;
             static std::mutex           mutex;
             std::lock_guard<std::mutex> lock(mutex);
-            static const Supersampling  supersampling = ofTheDesktop() ? Supersampling{} : configured(library);
             uint32_t                    width = 0, height = 0, screenWidth = 0, screenHeight = 0;
-            if (!vkPost::addSupersampledMode(modes, count, size, supersampling, width, height, &screenWidth, &screenHeight))
+            if (!vkPost::addSupersampledMode(modes, count, size, configuredOnce(library), width, height, &screenWidth, &screenHeight))
                 return;
-            screenSize = uint64_t(screenWidth) << 32 | screenHeight;
-            largerSize = uint64_t(width) << 32 | height;
-            static uint32_t toldWidth = 0, toldHeight = 0;
-            if (width != toldWidth || height != toldHeight)
+            listedScreen = uint64_t(screenWidth) << 32 | screenHeight;
+            listedLarger = uint64_t(width) << 32 | height;
+            // (the first screen's list is the first one)
+            if (!screenSize)
+            {
+                screenSize = listedScreen;
+                largerSize = listedLarger;
+            }
+            // (Wine's desktop sets the one that it starts with)
+            static const bool desktop   = ofTheDesktop();
+            static uint32_t   toldWidth = 0, toldHeight = 0;
+            if (!desktop && (width != toldWidth || height != toldHeight))
                 Logger::info("supersampling: " + std::to_string(width) + "x" + std::to_string(height)
                              + " is in the game's list of resolutions");
             toldWidth  = width;

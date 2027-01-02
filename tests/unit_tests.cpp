@@ -25,6 +25,7 @@
 #include "wine_window.hpp"
 #include "gl/own_size.hpp"
 #include "supersampling.hpp"
+#include "proton_scale.hpp"
 #include "effect_params.hpp"
 #include "frame_limiter.hpp"
 #include "gamepad_input.hpp"
@@ -3825,6 +3826,33 @@ namespace
         CHECK(larger("2", settings(1920, 0, 1280, 720)) == settings(3840, 0, 2560, 1440)); // before the first one is known
         ScreenSettings nothing;
         CHECK(!nothing.read(settings(0, 0, 1920, 1080).data(), 147) && !nothing.read(settings(0, 0, 0, 1080).data(), 148) && !nothing.read(nullptr, 148));
+
+        // whether Proton scales the picture into a swapchain itself, on a screen of 1920x1080
+        const auto byProton = [](VkImageUsageFlags usage, uint32_t width, uint32_t height, const char* disabled, VkFormat format = VK_FORMAT_B8G8R8A8_UNORM,
+                                 VkColorSpaceKHR colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, VkExtent2D screen = {1920, 1080}) {
+            VkSwapchainCreateInfoKHR info = {};
+            info.imageUsage               = usage;
+            info.imageExtent              = {width, height};
+            info.imageFormat              = format;
+            info.imageColorSpace          = colorSpace;
+            return scaledByProton(info, disabled, screen);
+        };
+        constexpr VkImageUsageFlags write = VK_IMAGE_USAGE_STORAGE_BIT, draw = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, copyTo = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                    copyFrom = VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        // alone, and with what MangoHud, OBS and frame generation add, with GE-Proton's variable and without one
+        for (const VkImageUsageFlags added : {VkImageUsageFlags(0), VkImageUsageFlags(draw), VkImageUsageFlags(copyFrom), VkImageUsageFlags(draw | copyFrom | copyTo)})
+            for (const char* disabled : {static_cast<const char*>(nullptr), "0", ""})
+                CHECK(byProton(write | added, 1920, 1080, disabled) && byProton(write | added, 1280, 720, disabled));
+        CHECK(byProton(write | draw, 1920, 1080, "0", VK_FORMAT_B8G8R8A8_SRGB)); // (with its FSR)
+        CHECK(byProton(write | draw, 5760, 1080, "0"));                          // a window on three screens
+        CHECK(byProton(write, 1920, 1080, nullptr, VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, {0, 0}));
+        // not what DXVK and VKD3D-Proton ask for, a game that writes into its pictures itself, or HDR, which Proton leaves alone
+        CHECK(!byProton(draw | copyTo, 3840, 2160, "0") && !byProton(draw | copyTo, 1920, 1080, nullptr) && !byProton(draw | copyTo | copyFrom, 1920, 1080, "1"));
+        CHECK(!byProton(write | draw | copyTo, 3840, 2160, nullptr) && !byProton(write | draw, 1920, 2160, nullptr));
+        CHECK(!byProton(write | draw, 1920, 1080, "1") && !byProton(write, 1920, 1080, "1"));
+        CHECK(!byProton(write | draw, 1920, 1080, "0", VK_FORMAT_R8G8B8A8_UNORM) && !byProton(write | draw, 1920, 1080, nullptr, VK_FORMAT_R16G16B16A16_SFLOAT));
+        CHECK(!byProton(write | draw, 1920, 1080, "0", VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_HDR10_ST2084_EXT));
+        CHECK(!byProton(write | draw, 1920, 1080, nullptr, VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, {0, 0}));
 
         // and what its monitor says about itself: 1920x1080 at 144 Hz, as GE-Proton makes it up (with a second block for HDR)
         std::vector<unsigned char> edid = {
