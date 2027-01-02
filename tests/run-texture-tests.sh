@@ -21,11 +21,11 @@ export VKPOST_CONFIG_FILE=/dev/null XDG_CACHE_HOME="$WORK/cache" VKPOST_LOG_LEVE
 
 PASSED=0
 FAILED=0
-# expect <name> <way> <levels>: what the program printed for this way
+# expect <name> <way> <levels>: what the program printed for this way (drivers round the levels in their own ways)
 expect() {
     local found
     found="$(sed -n "s/^$2 //p" "$WORK/out")"
-    if [ "$found" = "$3" ]; then
+    if awk -v a="$found" -v b="$3" 'BEGIN { n = split(a, x, " "); if (n != split(b, y, " ")) exit 1; for (i = 1; i <= n; i++) { d = x[i] - y[i]; if (d < -0.11 || d > 0.11) exit 1 } exit 0 }'; then
         PASSED=$((PASSED + 1))
     else
         FAILED=$((FAILED + 1))

@@ -107,7 +107,8 @@ sweep images "effects=smaa:lut:grain:dls;lutFile=$WORK/lut.cube"
 sweep reshade "effects=taa:cmaa2"
 sweep generated "effects=cas;frameGeneration=2"
 sweep supersampling "effects=cas;supersampling=1.5"
-sweep upscale "effects=cas;upscale=fsr;renderScale=0.5"
+# (textureLodBias: the textures stay as they are, so the samplers that the game makes don't come from vkPost)
+sweep upscale "effects=cas;upscale=fsr;renderScale=0.5;textureLodBias=1"
 sweep overlay "effects=cas;osd=on;osdOnLaunch=on;splitViewOnLaunch=on"
 
 echo "== changing the config fails while the game runs"
