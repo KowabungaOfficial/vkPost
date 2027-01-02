@@ -5,8 +5,13 @@
 //   OVERLAY_CALLS=next     the real one is the next one after this library (Steam's overlay)
 //   OVERLAY_CALLS=opengl   it is taken from OpenGL's library (MangoHud)
 //   OVERLAY_CALLS=first    it is what a program would get: vkPost's when that is before this library
+//
+//   OVERLAY_SAVE=FOLDER    saves every picture that Mesa's software renderer puts on the screen (also those that don't come
+//                          through the functions above: vkPost's black frames) as FOLDER/0000.ppm, 0001.ppm, ...
 
 #define _GNU_SOURCE
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,4 +60,45 @@ __attribute__((visibility("default"))) unsigned eglSwapBuffers(void* display, vo
     const unsigned result = depth < 20 ? ((unsigned (*)(void*, void*)) real("eglSwapBuffers", "libEGL.so.1"))(display, surface) : 0;
     depth--;
     return result;
+}
+
+static void save(const XImage* image, int x, int y, unsigned width, unsigned height)
+{
+    static int  number;
+    const char* folder = getenv("OVERLAY_SAVE");
+    if (!folder || image->bits_per_pixel != 32 || width < 8 || height < 8)
+        return;
+    char name[4096];
+    snprintf(name, sizeof(name), "%s/%04d.ppm", folder, number++);
+    FILE* file = fopen(name, "wb");
+    if (!file)
+        return;
+    fprintf(file, "P6 %u %u 255\n", width, height);
+    for (unsigned row = 0; row < height; row++)
+    {
+        const unsigned char* pixels = (const unsigned char*) image->data + (size_t) (y + (int) row) * (size_t) image->bytes_per_line + 4 * (size_t) x;
+        for (unsigned i = 0; i < width; i++)
+        {
+            const unsigned char rgb[3] = {pixels[4 * i + 2], pixels[4 * i + 1], pixels[4 * i]};
+            fwrite(rgb, 1, 3, file);
+        }
+    }
+    fclose(file);
+}
+
+__attribute__((visibility("default"))) int XPutImage(Display* display, Drawable drawable, GC gc, XImage* image, int x, int y, int toX, int toY, unsigned width, unsigned height)
+{
+    save(image, x, y, width, height);
+    int (*put)(Display*, Drawable, GC, XImage*, int, int, int, int, unsigned, unsigned) =
+        (int (*)(Display*, Drawable, GC, XImage*, int, int, int, int, unsigned, unsigned)) dlsym(RTLD_NEXT, "XPutImage");
+    return put ? put(display, drawable, gc, image, x, y, toX, toY, width, height) : 0;
+}
+
+__attribute__((visibility("default"))) Bool XShmPutImage(Display* display, Drawable drawable, GC gc, XImage* image, int x, int y, int toX, int toY, unsigned width, unsigned height,
+                                                         Bool event)
+{
+    save(image, x, y, width, height);
+    Bool (*put)(Display*, Drawable, GC, XImage*, int, int, int, int, unsigned, unsigned, Bool) =
+        (Bool (*)(Display*, Drawable, GC, XImage*, int, int, int, int, unsigned, unsigned, Bool)) dlsym(RTLD_NEXT, "XShmPutImage");
+    return put ? put(display, drawable, gc, image, x, y, toX, toY, width, height, event) : 0;
 }

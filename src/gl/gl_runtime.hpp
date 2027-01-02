@@ -16,6 +16,20 @@ namespace vkPost::gl
     // getProcAddress loads the context's functions (the application's glXGetProcAddress or eglGetProcAddress).
     // Supersampling: gameWidth and gameHeight are the size of the game's picture. It's read from the drawable that is current
     // for reading, scaled to the window's size and drawn into the one for drawing (offscreen.hpp). False if that wasn't done.
+    // How the frame that was just drawn is shown: with frames of vkPost's own before or after it (presentation.hpp)
+    struct ExtraFrames
+    {
+        int      count     = 0;     // besides the one that beforeSwap() drew
+        bool     everyOne  = false; // each refresh of the screen shows one of them (black frames, the CRT beam): with vsync
+        bool     black     = false; // the others are black
+        uint64_t spacingNs = 0;     // the time between them without vsync
+    };
+    ExtraFrames extraFrames(void* context);
+    // draws the next one into the window, false: there is none
+    bool nextFrame(void* context);
+    // how long it took to show all of them, for the adaptive mode
+    void framesShown(void* context, uint64_t ns);
+
     bool beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress, uint32_t gameWidth = 0, uint32_t gameHeight = 0);
 
     // Supersampling in OpenGL games for Windows, whose picture Wine scales to the window: vkPost's filter instead. The picture is

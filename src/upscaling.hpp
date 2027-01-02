@@ -7,6 +7,7 @@
 
 #include "config.hpp"
 #include "effect_params.hpp"
+#include "supersampling.hpp"
 
 // What the upscalers of the Vulkan layer (effect_upscale.hpp) and of the OpenGL library (gl/gl_effects.hpp) have in common
 
@@ -32,6 +33,9 @@ namespace vkPost
     void upscaleRenderSize(Config* config, UpscaleMode mode, uint32_t& width, uint32_t& height);
     // renderResolution, false if it isn't set
     bool configuredRenderResolution(Config* config, uint32_t& width, uint32_t& height);
+
+    // upscale for OpenGL games made for Linux: they see a screen with fewer pixels than it has. Not on without upscaling
+    Supersampling upscaledScreen(Config* config);
 
     // the constants of the shaders for a picture of one size that is shown at another one. encoding: 0 SDR, 1 scRGB, 2 HDR10
     struct ScaledSize

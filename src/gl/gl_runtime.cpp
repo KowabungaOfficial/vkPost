@@ -3,6 +3,9 @@
 // reloading, messages, before/after view, screenshots), shared with it through runtime_control.cpp.
 
 #include "gl_runtime.hpp"
+
+#include <cmath>
+
 #include "../early_clear.hpp"
 #include "disk_cache.hpp"
 
@@ -19,6 +22,7 @@
 #include <vector>
 
 #include "gl_common.hpp"
+#include "presentation.hpp"
 #include "gl_state.hpp"
 #include "icc_profile.hpp"
 #include "translations.hpp"
@@ -30,6 +34,7 @@
 #include "number_text.hpp"
 #include "pixels.hpp"
 #include "program_end.hpp"
+#include "reshade_common.hpp"
 #include "run_record.hpp"
 #include "runtime_control.hpp"
 #include "screenshot.hpp"
@@ -109,6 +114,10 @@ void main()
             GLenum                   format = GL_NONE;
             bool                     built  = false;
             Image                    images[2];
+            uint32_t                 windowWidth = 0, windowHeight = 0; // the same as the chain's, but with upscaling
+            bool                     hudMask = false;    // the alpha of the chain's picture says where the HUD is
+            Upscaler                 upscaler, originalUpscaler;
+            Image                    upscaled, originalUpscaled; // of the window's size
             Downscaler               downscaler;         // supersampling
             Downscaler               wineDownscaler;     // for scaleDown(), which comes before the chain is made: not a part of it
             Image                    scaled;             // what comes out of that one
@@ -118,6 +127,22 @@ void main()
             Image                    text;               // on-screen messages
             std::vector<NamedEffect> effects;
             std::vector<std::string> errors;
+
+            // the frames of vkPost's own between the game's (presentation.hpp)
+            PresentationMode                     presentation;
+            std::vector<std::unique_ptr<Effect>> frameMakers;      // the generated frames, or the beam's subframes
+            Image                                madeFrame;        // what one of them has drawn
+            uint32_t                             frameFormat = GL_NONE, framesWidth = 0, framesHeight = 0;
+            bool                                 framesHudMask = false;
+            uint32_t                             generatedFrames = 0; // now, with the adaptive mode
+            const Image*                         shownPicture = nullptr; // this frame's, images[] or upscaled
+            std::string                          shownMessage;
+            std::deque<int>                      nextFrames; // what is still to be shown: a maker's number, or one of these
+            static constexpr int                 gameFrame = -1, blackFrame = -2;
+            bool                                 extraEveryOne = false, extraBlack = false;
+            uint64_t                             lastFrameNs = 0, ownNs = 0, adaptiveCheckNs = 0, refreshCheckNs = 0;
+            double                               frameNs = 0.0, gameFrameNs = 0.0, refreshHz = 0.0;
+            GLenum                               backBuffer = GL_BACK;
 
             // maxFrameLatency: fences after the last frames, the oldest first
             std::deque<GLsync> latencyFences;
@@ -318,6 +343,18 @@ void main()
             state.presentProgram = createProgram(device, presentVertexShader, presentFragmentShader, "", "vkPost present");
         }
 
+        void destroyFrameMakers(ContextState& state)
+        {
+            for (auto& maker : state.frameMakers)
+                maker->destroy(state.device);
+            state.frameMakers.clear();
+            state.nextFrames.clear();
+            state.shownPicture    = nullptr;
+            state.generatedFrames = 0;
+            state.frameFormat     = GL_NONE;
+            destroyImage(state.device, state.madeFrame);
+        }
+
         void destroyChain(ContextState& state)
         {
             for (auto& effect : state.effects)
@@ -333,8 +370,11 @@ void main()
             }
             for (bool& issued : state.timestampIssued)
                 issued = false;
+            destroyFrameMakers(state);
+            state.upscaler.destroy(state.device);
+            state.originalUpscaler.destroy(state.device);
             for (Image* image : {&state.images[0], &state.images[1], &state.original, &state.multisampleResolve, &state.text, &state.depth,
-                                 &state.depthResolve})
+                                 &state.depthResolve, &state.upscaled, &state.originalUpscaled})
             {
                 destroyImage(state.device, *image);
             }
@@ -375,14 +415,12 @@ void main()
                     }
                 }
             }
-            // upscaling and the frames presented in between are for Vulkan games only
-            static const std::vector<std::string> vulkanOnly = {"upscale", "renderScale", "upscaleSharpness", "frameGeneration", "bfi", "crtBeam", "hdrCalibration"};
             for (auto& setting : generalSettings(config.get()))
             {
-                // (Windows games find a larger desktop, see supersampled_modes.hpp)
-                if (inWine() && setting.key.compare(0, 13, "supersampling") == 0)
+                // (Windows games find a larger desktop, see supersampled_modes.hpp, and choose themselves how small they render)
+                if (inWine() && (setting.key.compare(0, 13, "supersampling") == 0 || setting.key == "renderScale"))
                     continue;
-                if (std::find(vulkanOnly.begin(), vulkanOnly.end(), setting.key) == vulkanOnly.end())
+                if (setting.key != "hdrCalibration") // (there is no HDR here)
                     result.push_back(std::move(setting));
             }
             return result;
@@ -403,7 +441,7 @@ void main()
             record.start(config.get(), "opengl");
             record.set("gpu", state.device.renderer);
             record.set("driver", state.device.version);
-            record.set("window", std::to_string(state.width) + "x" + std::to_string(state.height));
+            record.set("window", std::to_string(state.windowWidth) + "x" + std::to_string(state.windowHeight));
             std::vector<std::string> names;
             for (const auto& effect : state.effects)
                 names.push_back(effect.name);
@@ -446,6 +484,13 @@ void main()
                     Logger::err("effect \"" + name + "\" could not be loaded and is skipped: " + e.what());
                     state.errors.push_back(name + ": " + e.what());
                 }
+            }
+            // the built-in effects after hud keep the alpha as it is, a shader may write anything there
+            state.hudMask = false;
+            for (const auto& effect : state.effects)
+            {
+                const std::string builtin = builtinEffectName(config.get(), effect.name);
+                state.hudMask             = builtin == "hud" || (state.hudMask && !builtin.empty());
             }
             state.built = true;
             watchForEnd(true);
@@ -640,14 +685,14 @@ void main()
         }
 
         // the before/after view: the left part from the image without effects, and a divider
-        void drawSplit(ContextState& state, const Image& target)
+        void drawSplit(ContextState& state, const Image& original, const Image& target)
         {
             Functions&     gl     = *state.device;
             const uint32_t splitX = std::min(target.width, uint32_t(std::clamp(control.splitPosition, 0.0f, 1.0f) * target.width));
             if (splitX > 0)
             {
                 gl.CopyImageSubData(
-                    state.original.texture, GL_TEXTURE_2D, 0, 0, 0, 0, target.texture, GL_TEXTURE_2D, 0, 0, 0, 0, splitX, target.height, 1);
+                    original.texture, GL_TEXTURE_2D, 0, 0, 0, 0, target.texture, GL_TEXTURE_2D, 0, 0, 0, 0, splitX, target.height, 1);
             }
             // red with a white edge on both sides, like the Vulkan layer's
             const uint32_t dividerWidth = std::max(1u, (target.height + 270) / 540) + 2;
@@ -674,7 +719,7 @@ void main()
                 control.start(config.get(), allErrors());
             }
 
-            control.setWindow(0, state.width, state.height); // the window under the mouse that has the drawable's size
+            control.setWindow(0, state.windowWidth, state.windowHeight); // the window under the mouse that has the drawable's size
             const RuntimeControl::Action action = control.update(config.get());
             if (action == RuntimeControl::Action::Reload || action == RuntimeControl::Action::NextPreset)
             {
@@ -749,6 +794,8 @@ void main()
                 imageUnits       = std::max(imageUnits, named.effect ? named.effect->imageUnits() : 0);
                 textureUnitsUsed = std::max(textureUnitsUsed, named.effect ? named.effect->textureUnits() : 0);
             }
+            for (const auto& maker : state.frameMakers)
+                textureUnitsUsed = std::max(textureUnitsUsed, maker->textureUnits());
             state.state.capture(gl, state.device.compatibility, textureUnitsUsed, imageUnits);
             state.state.setDefaults(gl);
             const bool drawn = contained([&]() { return renderWithState(state, width, height, larger); },
@@ -1081,12 +1128,54 @@ void main()
             downscaler.apply(state.device, target);
         }
 
+        // The game renders fewer pixels than its window has: what it's scaled up with. (turned off while it runs, the game still
+        // does, until its next start)
+        UpscaleMode upscaleModeNow()
+        {
+            const UpscaleMode mode = parseUpscaleMode(config->getOption<std::string>("upscale", "off"));
+            return mode == UpscaleMode::Off ? UpscaleMode::Bilinear : mode;
+        }
+
+        void ensureImage(ContextState& state, Image& image, GLenum format, uint32_t width, uint32_t height)
+        {
+            if (image.texture && image.width == width && image.height == height && image.format == format)
+                return;
+            destroyImage(state.device, image);
+            image = createImage(state.device, format, width, height);
+        }
+
+        // a picture of the game's size into one of the window's
+        void upscale(ContextState& state, Upscaler& upscaler, const Image& from, Image& to, bool hudMask)
+        {
+            const UpscaleMode mode      = upscaleModeNow();
+            const ScaledSize  size      = {from.width, from.height, state.windowWidth, state.windowHeight};
+            const float       sharpness = upscaleSharpness(config.get(), mode);
+            hudMask                     = hudMask && mode == UpscaleMode::Temporal;
+            if (!upscaler.fits(mode, size, from.format, sharpness, hudMask))
+            {
+                upscaler.create(state.device, config.get(), mode, size, from.format, sharpness, hudMask);
+                if (&upscaler == &state.upscaler)
+                    Logger::info("upscaling (" + toLowerCopy(config->getOption<std::string>("upscale", "off")) + "): the game renders at " + std::to_string(size.width) + "x"
+                                 + std::to_string(size.height) + ", the window is " + std::to_string(size.shownWidth) + "x" + std::to_string(size.shownHeight));
+            }
+            ensureImage(state, to, from.format, state.windowWidth, state.windowHeight);
+            upscaler.apply(state.device, from, to);
+        }
+
         // into the back buffer, flipped back
         void present(ContextState& state, const Image& image, GLenum colorBuffer)
         {
             Functions& gl = *state.device;
             gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
             vkPost::gl::drawBuffer(gl, colorBuffer);
+            if (state.hudMask)
+            {
+                // the alpha is vkPost's own: the window gets an opaque one
+                const GLfloat opaque[] = {0.0f, 0.0f, 0.0f, 1.0f};
+                gl.ColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+                gl.ClearBufferfv(GL_COLOR, 0, opaque);
+                gl.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+            }
             gl.Viewport(0, 0, image.width, image.height);
             gl.UseProgram(state.presentProgram);
             gl.ActiveTexture(GL_TEXTURE0);
@@ -1094,36 +1183,193 @@ void main()
             gl.BindSampler(0, 0);
             gl.BindVertexArray(state.device.emptyVao);
             gl.DrawArrays(GL_TRIANGLES, 0, 3);
+            if (state.hudMask)
+                gl.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         }
 
-        // `supersampling` is for the start of a game: its windows and its settings are made for the screen that it saw then
-        void noteSupersampling(bool larger)
+        // the refresh rate of the screen, for the adaptive frame generation (as the Vulkan layer finds it)
+        double refreshRate(ContextState& state, uint64_t now)
         {
-            static std::string atStart, told;
-            static bool        first = true;
+            const double configured = config->getOption<float>("refreshRate", 0.0f);
+            if (configured > 0.0)
+                return std::clamp(configured, 24.0, 1000.0);
+            if (state.refreshHz > 0.0 && now - state.refreshCheckNs < 10000000000ull)
+                return state.refreshHz;
+            state.refreshCheckNs = now;
+            double found         = 0.0;
+#if VKPOST_XCB
+            found = x11::refreshRateOf(0);
+#endif
+#if VKPOST_WAYLAND
+            if (found <= 0.0)
+                found = waylandRefreshRate();
+#endif
+            state.refreshHz = found > 0.0 ? found : 60.0;
+            return state.refreshHz;
+        }
+
+        // The frames that are shown besides this one, as the config says now. picture: this one, of the window's size
+        void prepareExtraFrames(ContextState& state, const Image& picture, const std::string& message, bool screenshot)
+        {
+            const uint64_t now = nowNs();
+            const double   took = state.lastFrameNs ? double(now - state.lastFrameNs) : 0.0;
+            state.lastFrameNs  = now;
+            if (took > 0.0)
+                state.frameNs = state.frameNs > 0.0 ? 0.9 * state.frameNs + 0.1 * took : took;
+            const PresentationMode mode = configuredPresentation(config.get());
+            if (mode != state.presentation || mode.crtGamma != state.presentation.crtGamma)
+            {
+                destroyFrameMakers(state);
+                if (mode.kind != PresentationMode::None && (mode != state.presentation))
+                    Logger::info(mode.name() + " (" + mode.rate() + " the game's frames)");
+                state.presentation    = mode;
+                state.adaptiveCheckNs = now;
+                state.gameFrameNs     = 0.0;
+            }
+            state.nextFrames.clear();
+            if (mode.kind == PresentationMode::None || (screenshot && mode.kind == PresentationMode::FrameGeneration))
+                return;
+
+            uint32_t wanted = mode.extraFrames;
+            if (mode.adaptive)
+            {
+                // the game's own time for a frame: without what showing vkPost's frames took
+                if (took > 0.0)
+                {
+                    const double game = std::max(took - double(state.ownNs), 5e5);
+                    state.gameFrameNs = state.gameFrameNs > 0.0 ? 0.9 * state.gameFrameNs + 0.1 * game : game;
+                }
+                const uint32_t current = state.frameFormat == GL_NONE ? std::min(2u, mode.extraFrames + 1) : state.generatedFrames + 1;
+                wanted                 = current - 1;
+                if (now - state.adaptiveCheckNs > 1000000000ull && state.gameFrameNs > 0.0 && !control.limiter.background())
+                {
+                    state.adaptiveCheckNs = now;
+                    const double   hz     = refreshRate(state, now);
+                    const uint32_t fits   = adaptiveFrameRate(state.gameFrameNs, hz, mode.extraFrames + 1, current);
+                    if (fits != current)
+                        Logger::info("adaptive frame generation: " + std::to_string(fits) + "x (the game makes " + std::to_string(int(std::lround(1e9 / state.gameFrameNs)))
+                                     + " frames a second, the screen shows " + std::to_string(int(std::lround(hz))) + ")");
+                    wanted = fits - 1;
+                }
+            }
+
+            if (state.frameFormat != picture.format || state.framesWidth != picture.width || state.framesHeight != picture.height || state.framesHudMask != state.hudMask
+                || state.generatedFrames != wanted)
+            {
+                destroyFrameMakers(state);
+                state.errors.erase(std::remove_if(state.errors.begin(), state.errors.end(), [](const std::string& e) { return e.rfind("frameGeneration: ", 0) == 0; }),
+                                   state.errors.end());
+                state.frameFormat     = picture.format;
+                state.framesWidth     = picture.width;
+                state.framesHeight    = picture.height;
+                state.framesHudMask   = state.hudMask;
+                state.generatedFrames = wanted;
+                try
+                {
+                    if (mode.kind == PresentationMode::CrtBeam)
+                        for (uint32_t k = 0; k <= wanted; k++)
+                            state.frameMakers.push_back(createBeamEffect(state.device, k, wanted + 1, mode.crtGamma, picture.format));
+                    else if (mode.kind == PresentationMode::FrameGeneration)
+                        for (uint32_t k = 1; k <= wanted; k++)
+                            state.frameMakers.push_back(createReshadeEffect(state.device, config.get(), frameGenerationEffectName(k, wanted + 1, state.hudMask), picture.width, picture.height,
+                                                                            picture.format));
+                }
+                catch (const std::exception& e)
+                {
+                    for (auto& maker : state.frameMakers)
+                        maker->destroy(state.device);
+                    state.frameMakers.clear();
+                    Logger::err(mode.name() + " could not be set up: " + e.what());
+                    state.errors.push_back("frameGeneration: " + mode.name() + ": " + e.what());
+                }
+            }
+            state.shownPicture  = &picture;
+            state.shownMessage  = message;
+            state.extraEveryOne = mode.kind != PresentationMode::FrameGeneration;
+            state.extraBlack    = mode.kind == PresentationMode::BlackFrames;
+            if (mode.kind == PresentationMode::BlackFrames)
+            {
+                state.nextFrames.push_back(ContextState::gameFrame);
+                state.nextFrames.insert(state.nextFrames.end(), wanted, ContextState::blackFrame);
+            }
+            else
+            {
+                for (size_t k = 0; k < state.frameMakers.size(); k++)
+                    state.nextFrames.push_back(int(k));
+                // the generated frames are between the last one and this one, the beam's are this one
+                if (mode.kind == PresentationMode::FrameGeneration && !state.nextFrames.empty())
+                    state.nextFrames.push_back(ContextState::gameFrame);
+            }
+        }
+
+        // draws the first of them into the window
+        void showNextFrame(ContextState& state)
+        {
+            const int next = state.nextFrames.front();
+            state.nextFrames.pop_front();
+            if (next == ContextState::blackFrame)
+            {
+                Functions&    gl      = *state.device;
+                const GLfloat black[] = {0.0f, 0.0f, 0.0f, 1.0f};
+                gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+                vkPost::gl::drawBuffer(gl, state.backBuffer);
+                gl.ClearBufferfv(GL_COLOR, 0, black);
+                return;
+            }
+            const Image* picture = state.shownPicture;
+            if (next >= 0)
+            {
+                ensureImage(state, state.madeFrame, picture->format, picture->width, picture->height);
+                state.frameMakers[size_t(next)]->apply(state.device, *picture, state.madeFrame);
+                picture = &state.madeFrame;
+                // (the message isn't moved along with the picture: it's drawn on each)
+                if (state.presentation.kind == PresentationMode::FrameGeneration && !state.shownMessage.empty())
+                    drawText(state, *picture, state.shownMessage, false);
+            }
+            else if (state.presentation.kind == PresentationMode::FrameGeneration && !state.shownMessage.empty())
+            {
+                drawText(state, *picture, state.shownMessage, false);
+            }
+            present(state, *picture, state.backBuffer);
+        }
+
+        // `supersampling`, and how small a game renders for `upscale`, are for its start: its windows and its settings are made for
+        // the screen that it saw then
+        void noteScreenSettings(bool larger)
+        {
+            static std::map<std::string, std::string> atStart, told;
             if (inWine()) // (the resolution is in the game's own settings there, see supersampled_modes.hpp)
                 return;
-            const std::string value = config->getOption<std::string>("supersampling", "off");
-            if (first)
+            Config*                                  c    = config.get();
+            const bool                               many = parseSupersampling(c->getOption<std::string>("supersampling", "off")).on();
+            const Supersampling                      few  = many ? Supersampling() : upscaledScreen(c);
+            const std::map<std::string, std::string> now  = {{"supersampling", many ? c->getOption<std::string>("supersampling") : "off"},
+                                                             {"upscale", few.on() ? "on" : "off"},
+                                                             {"renderScale", few.on() ? few.text() : "1"}};
+            if (atStart.empty())
             {
-                // (a window can become a larger one after a few frames, see offscreen::adopt())
+                // (a window can become one of them after a few frames, see offscreen::adopt())
                 static int frames = 0;
-                const bool on     = parseSupersampling(value).on();
+                const bool on     = many || few.on();
                 if (!larger && on && ++frames < 10)
                     return;
-                first   = false;
-                atStart = told = value;
+                atStart = told = now;
                 if (larger || !on)
                     return;
                 if (const char* why = x11screen::whyNot())
-                    Logger::warn(std::string("supersampling: not in this window: ") + (*why ? why : "it wasn't opened with X11 by the game itself, SDL or GLFW"));
+                    Logger::warn(x11screen::setting() + ": not in this window: " + (*why ? why : "it wasn't opened with X11 by the game itself, SDL or GLFW"));
                 return;
             }
-            if (value == told)
-                return;
-            told = value;
-            if (value != atStart)
-                control.notify(tr("%1: from the next start of the game on", {"supersampling"}));
+            for (const char* option : {"supersampling", "upscale", "renderScale"})
+            {
+                const std::string& value = now.at(option);
+                if (value == told.at(option))
+                    continue;
+                told[option] = value;
+                // (a scale without upscaling means nothing, and with it turned on or off that's what is said)
+                if (value != atStart.at(option) && !(std::strcmp(option, "renderScale") == 0 && (now.at("upscale") == "off" || atStart.at("upscale") == "off")))
+                    control.notify(tr("%1: from the next start of the game on", {option}));
+            }
         }
 
         bool renderWithState(ContextState& state, uint32_t width, uint32_t height, bool larger)
@@ -1139,29 +1385,39 @@ void main()
             const GLenum format      = defaultFramebufferFormat(gl, device.es ? GL_BACK : doubleBuffered ? GL_BACK_LEFT : GL_FRONT_LEFT);
             GLint        samples     = 0;
             gl.GetIntegerv(GL_SAMPLE_BUFFERS, &samples);
+            // upscaling: the effects work on the game's pixels, which are fewer than the window's
+            const bool     upscales     = larger && (state.gameWidth < width || state.gameHeight < height);
+            const uint32_t chainWidth   = upscales ? state.gameWidth : width;
+            const uint32_t chainHeight  = upscales ? state.gameHeight : height;
+            state.windowWidth           = width;
+            state.windowHeight          = height;
+            state.backBuffer            = colorBuffer;
 
             if (state.onlyScales)
             {
                 if (!larger)
                     return true;
-                Image& image = state.images[0];
-                if (image.width != width || image.height != height || image.format != format)
+                ensureImage(state, state.images[0], format, chainWidth, chainHeight);
+                if (upscales)
                 {
-                    destroyImage(device, image);
-                    image = createImage(device, format, width, height);
+                    copyBackBuffer(state, state.images[0], colorBuffer, samples);
+                    upscale(state, state.upscaler, state.images[0], state.upscaled, false);
                 }
-                scaleGamePicture(state, colorBuffer, samples);
-                present(state, image, colorBuffer);
+                else
+                {
+                    scaleGamePicture(state, colorBuffer, samples);
+                }
+                present(state, upscales ? state.upscaled : state.images[0], colorBuffer);
                 return true;
             }
 
-            if (!state.built || state.width != width || state.height != height || state.format != format)
+            if (!state.built || state.width != chainWidth || state.height != chainHeight || state.format != format)
             {
-                buildChain(state, width, height, format);
+                buildChain(state, chainWidth, chainHeight, format);
             }
 
             handleControls(state);
-            noteSupersampling(larger);
+            noteScreenSettings(larger);
             control.updatePerformance(nowNs());
 
 #if VKPOST_TESTS
@@ -1175,6 +1431,7 @@ void main()
             }
 #endif
 
+            state.nextFrames.clear();
             const bool        effectsActive = control.effectsActive();
             const bool        split         = control.splitView && effectsActive;
             const bool        screenshot    = control.screenshotRequested;
@@ -1187,7 +1444,7 @@ void main()
             }
 
             // the back buffer, flipped into the chain's first image, or into the one that is scaled to it
-            if (larger)
+            if (larger && !upscales)
                 scaleGamePicture(state, colorBuffer, samples);
             else
                 copyBackBuffer(state, state.images[0], colorBuffer, samples);
@@ -1196,13 +1453,9 @@ void main()
             device.original          = Image();
             if ((split || (screenshot && control.screenshotOriginal) || needsOriginal) && effectsActive)
             {
-                if (state.original.width != width || state.original.height != height || state.original.format != format)
-                {
-                    destroyImage(device, state.original);
-                    state.original = createImage(device, format, width, height);
-                }
+                ensureImage(state, state.original, format, chainWidth, chainHeight);
                 gl.CopyImageSubData(
-                    state.images[0].texture, GL_TEXTURE_2D, 0, 0, 0, 0, state.original.texture, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
+                    state.images[0].texture, GL_TEXTURE_2D, 0, 0, 0, 0, state.original.texture, GL_TEXTURE_2D, 0, 0, 0, 0, chainWidth, chainHeight, 1);
                 device.original = state.original;
             }
 
@@ -1249,11 +1502,19 @@ void main()
                 control.timingsText.clear();
                 control.timingsUnavailable = "GPU time: the effects are off";
             }
-            const Image& result = state.images[current];
+            if (upscales)
+                upscale(state, state.upscaler, state.images[current], state.upscaled, effectsActive && state.hudMask);
+            const Image& result   = upscales ? state.upscaled : state.images[current];
+            const Image* original = &state.original;
+            if (upscales && effectsActive && (split || (screenshot && control.screenshotOriginal)))
+            {
+                upscale(state, state.originalUpscaler, state.original, state.originalUpscaled, false);
+                original = &state.originalUpscaled;
+            }
 
             if (split)
             {
-                drawSplit(state, result);
+                drawSplit(state, *original, result);
             }
             // screenshots are taken before the message is drawn, like in the Vulkan layer
             if (screenshot)
@@ -1263,7 +1524,7 @@ void main()
                     readImage(state, result), width, height, VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, base, control.screenshotOptions(false));
                 if (control.screenshotOriginal && effectsActive)
                 {
-                    ScreenshotWriter::queue(readImage(state, state.original),
+                    ScreenshotWriter::queue(readImage(state, *original),
                                             width,
                                             height,
                                             VK_FORMAT_R8G8B8A8_UNORM,
@@ -1272,12 +1533,20 @@ void main()
                                             control.screenshotOptions(true));
                 }
             }
-            if (!message.empty() || split)
+
+            if (effectsActive)
+                prepareExtraFrames(state, result, message, screenshot);
+            // (generated frames have the message drawn on them afterwards, and so has this one)
+            const bool messageLater = !state.nextFrames.empty() && state.presentation.kind == PresentationMode::FrameGeneration;
+            if ((!message.empty() && !messageLater) || split)
             {
-                drawText(state, result, message, split);
+                drawText(state, result, messageLater ? std::string() : message, split);
             }
 
-            present(state, result, colorBuffer);
+            if (!state.nextFrames.empty())
+                showNextFrame(state);
+            else
+                present(state, result, colorBuffer);
             return true;
         }
     } // namespace
@@ -1509,6 +1778,68 @@ void main()
         std::lock_guard<OwnedMutex> lock(mutex);
         if (config && !bypassed)
             control.notify(message);
+    }
+
+    namespace
+    {
+        // the context that has just drawn a frame, with the lock
+        ContextState* drawnContext(void* context)
+        {
+            const auto found = contexts.find(context);
+            return bypassed || found == contexts.end() || !found->second->usable ? nullptr : found->second.get();
+        }
+    } // namespace
+
+    ExtraFrames extraFrames(void* context)
+    {
+        ExtraFrames                 extra;
+        std::lock_guard<OwnedMutex> lock(mutex);
+        ContextState* const         state = drawnContext(context);
+        if (!state || state->nextFrames.empty())
+            return extra;
+        extra.count     = int(state->nextFrames.size());
+        extra.everyOne  = state->extraEveryOne;
+        extra.black     = state->extraBlack;
+        extra.spacingNs = uint64_t(std::min(state->frameNs / double(extra.count + 1), 50e6));
+        return extra;
+    }
+
+    bool nextFrame(void* context)
+    {
+        std::lock_guard<OwnedMutex> lock(mutex);
+        ContextState* const         state = drawnContext(context);
+        if (!state || state->nextFrames.empty())
+            return false;
+        Functions& gl    = *state->device;
+        int        units = textureUnits, images = 0;
+        for (const auto& maker : state->frameMakers)
+        {
+            units  = std::max(units, maker->textureUnits());
+            images = std::max(images, maker->imageUnits());
+        }
+        state->state.capture(gl, state->device.compatibility, units, images);
+        state->state.setDefaults(gl);
+        const bool drawn = contained(
+            [&]() {
+                showNextFrame(*state);
+                return true;
+            },
+            [](const std::string& what) {
+                turnOff("drawing a frame between the game's", what);
+                return false;
+            });
+        while (gl.GetError() != GL_NO_ERROR)
+        {
+        }
+        state->state.restore(gl);
+        return drawn;
+    }
+
+    void framesShown(void* context, uint64_t ns)
+    {
+        std::lock_guard<OwnedMutex> lock(mutex);
+        if (ContextState* const state = drawnContext(context))
+            state->ownNs = ns;
     }
 
     bool beforeSwap(void* context, uint32_t width, uint32_t height, Functions::GetProcAddress getProcAddress, uint32_t gameWidth, uint32_t gameHeight)

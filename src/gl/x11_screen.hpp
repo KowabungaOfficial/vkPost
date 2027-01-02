@@ -1,11 +1,12 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace vkPost::gl
 {
     // Supersampling for OpenGL games made for Linux, the part that the game sees: its X11 screen and windows are larger than
-    // they are (see larger_screen.hpp). A game asks for sizes and gets its mouse and window events from libX11 and its
+    // they are, or smaller for upscaling (see larger_screen.hpp). A game asks for sizes and gets its mouse and window events from libX11 and its
     // extension libraries, whose functions vkPost's library has in their place; the graphics driver asks the X server
     // itself and gets the real ones. What the game draws is as large as it thinks its window is, see offscreen.hpp.
     //
@@ -24,6 +25,8 @@ namespace vkPost::gl
 
         // whether this Display* is one of them
         bool isConnection(void* display);
+        // what it's for: "supersampling", or "upscale" (see LargerScreen::smaller())
+        std::string setting();
         // why this program doesn't have one, for the log: "" if it isn't known, nullptr if it's in the log already
         const char* whyNot();
 

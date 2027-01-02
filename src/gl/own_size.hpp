@@ -35,6 +35,9 @@ namespace vkPost::gl
         // whether this frame is to be looked at. Cheap: the answer is there after a few
         bool   due();
         Answer see(Drawn drawn, bool ownViewport, double now);
+        // The same with upscaling, where the game is told that its window is smaller than it made it. drawn: where there is
+        // something in a picture of the window's own size, the corner being what the game was told
+        Answer seeSmaller(Drawn drawn);
 
         Answer answer() const
         {

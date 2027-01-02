@@ -15,6 +15,7 @@
 //                            (with glClear, glClearBufferfv, only in a corner, or glClear in a query) and draws 6, like a
 //                            game its weapon
 //     --picture FILE.ppm     draws this picture (binary PPM) instead, at its size: --size is what it should be
+//     --moving N             the picture of --picture, which is wider, moves to the left by N pixels every frame
 //     --resize-at N          make the window larger at frame N
 //     --wait-ms N            wait after every frame (for screenshots and keys from outside)
 //     --debug                a debug context: OpenGL errors that vkPost causes are printed as "GL DEBUG ERROR: ..."
@@ -57,6 +58,7 @@ static const char* depthMode = "";
 static const char* weapon    = "";
 static int         resizeAt = -1;
 static int         waitMs  = 0;
+static int         moving  = 0;
 static int         debug   = 0;
 static int         partial = 0;
 static const char* pictureFile = "";
@@ -302,7 +304,9 @@ static void drawPictureFile(int h)
     p_glDisable(GL_SCISSOR_TEST);
     p_glBindFramebuffer(GL_READ_FRAMEBUFFER, pictureFbo);
     p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint) target);
-    p_glBlitFramebuffer(0, 0, pictureWidth, pictureHeight, 0, h, pictureWidth, h - pictureHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    static int at = 0;
+    p_glBlitFramebuffer(at, 0, pictureWidth, pictureHeight, 0, h, pictureWidth - at, h - pictureHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    at += moving;
     p_glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint) target);
     p_glEnable(GL_SCISSOR_TEST);
 }
@@ -599,6 +603,8 @@ int main(int argc, char** argv)
             resizeAt = atoi(next), i++;
         else if (!strcmp(argv[i], "--wait-ms"))
             waitMs = atoi(next), i++;
+        else if (!strcmp(argv[i], "--moving"))
+            moving = atoi(next), i++;
         else if (!strcmp(argv[i], "--debug"))
             debug = 1;
         else if (!strcmp(argv[i], "--partial"))

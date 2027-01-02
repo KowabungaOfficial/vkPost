@@ -11,6 +11,7 @@ namespace vkPost
     // Supersampling for OpenGL games made for Linux: the game is told that its screen has more pixels than it has, and sees
     // everything on it that much larger. These are the numbers, both ways: "real" is what the window system knows, "larger"
     // what the game is told. The same factor everywhere, so that sizes, positions and the mouse always fit together.
+    // Upscaling is the same with fewer pixels: what is called larger is smaller then.
     class LargerScreen
     {
     public:
@@ -20,7 +21,12 @@ namespace vkPost
 
         bool on() const
         {
-            return timesX > 1.0 || timesY > 1.0;
+            return timesX != 1.0 || timesY != 1.0;
+        }
+        // for upscaling: "larger" is smaller then, everywhere here
+        bool smaller() const
+        {
+            return timesX < 1.0 || timesY < 1.0;
         }
         // the monitor's size
         int width() const

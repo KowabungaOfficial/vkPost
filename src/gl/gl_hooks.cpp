@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <initializer_list>
 #include <cstdint>
 #include <cstdlib>
@@ -20,12 +21,14 @@
 #include <unistd.h>
 
 #include "gl_runtime.hpp"
+#include "frame_limiter.hpp"
 #include "logger.hpp"
 #include "offscreen.hpp"
 #include "texture_hooks.hpp"
 #include "program_end.hpp"
 #include "real_function.hpp"
 #include "supersampled_modes.hpp"
+#include "swap_interval.hpp"
 #include "wine_scale.hpp"
 #include "x11_screen.hpp"
 
@@ -82,8 +85,11 @@ namespace
         void* after()
         {
             // it called vkPost again, instead of OpenGL: that's what it wanted
-            if (inside)
-                return openGL();
+            return inside ? openGL() : throughOthers();
+        }
+
+        void* throughOthers()
+        {
             void* f = __atomic_load_n(&next, __ATOMIC_RELAXED);
             if (!f)
             {
@@ -268,7 +274,37 @@ namespace
 
 namespace
 {
-    // The game shows a frame: the effects, the frame limit, and show(), which calls the function with what it is to show
+    // the current context of GLX or EGL
+    void* currentContext()
+    {
+        if (auto glx = as<GLXContext (*)()>(realGlXGetCurrentContext.get()))
+            if (GLXContext context = glx())
+                return context;
+        auto egl = as<EGLContext (*)()>(realEglGetCurrentContext.get());
+        return egl ? egl() : nullptr;
+    }
+
+    uint64_t nowNs()
+    {
+        return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+
+    // A frame of vkPost's own is shown. ours: by OpenGL itself, nothing is drawn over it (black frames)
+    void showOwn(void* display, unsigned long window, bool egl, bool ours)
+    {
+        if (egl)
+        {
+            if (auto show = as<EGLBoolean (*)(EGLDisplay, EGLSurface)>(ours ? realEglSwapBuffers.openGL() : realEglSwapBuffers.throughOthers()))
+                show(display, EGLSurface(window));
+        }
+        else if (auto show = as<void (*)(Display*, GLXDrawable)>(ours ? realGlXSwapBuffers.openGL() : realGlXSwapBuffers.throughOthers()))
+        {
+            show(static_cast<Display*>(display), window);
+        }
+    }
+
+    // The game shows a frame: the effects, the frame limit, and show(), which calls the function with what it is to show. Then
+    // the frames that vkPost shows besides it
     template<typename Show>
     void showFrame(void* display, unsigned long drawable, bool egl, void* function, Show&& show)
     {
@@ -278,7 +314,28 @@ namespace
         vkPost::gl::limitFrame(false, drawable, egl ? 0 : uint32_t(drawable));
         if (larger)
             offscreen::beforeShow(frame, !ofOpenGL(function));
-        show(larger ? frame.window : egl ? drawable : offscreen::shown(display, drawable));
+
+        const unsigned long           window  = larger ? frame.window : egl ? drawable : offscreen::shown(display, drawable);
+        void* const                   context = larger ? frame.context : currentContext();
+        const vkPost::gl::ExtraFrames extra   = vkPost::gl::extraFrames(context);
+        if (extra.count && extra.everyOne)
+            vkPost::gl::swapInterval::hold(display, window, egl);
+        else
+            vkPost::gl::swapInterval::release(display, window, egl);
+        const bool     spaced = extra.count && !extra.everyOne && vkPost::gl::swapInterval::now(display, window, egl) == 0;
+        const uint64_t start  = extra.count ? nowNs() : 0;
+        show(window);
+        for (int i = 1; i <= extra.count; i++)
+        {
+            if (spaced)
+                vkPost::sleepUntilNs(start + uint64_t(i) * extra.spacingNs);
+            if (!vkPost::gl::nextFrame(context))
+                break;
+            showOwn(display, window, egl, extra.black);
+        }
+        if (extra.count)
+            vkPost::gl::framesShown(context, nowNs() - start);
+
         if (larger)
             offscreen::endFrame(frame);
         else
@@ -611,18 +668,6 @@ VKPOST_EXPORT void* eglGetProcAddress(const char* name)
     return function;
 }
 
-namespace
-{
-    // the current context of GLX or EGL
-    void* currentContext()
-    {
-        if (auto glx = as<GLXContext (*)()>(realGlXGetCurrentContext.get()))
-            if (GLXContext context = glx())
-                return context;
-        auto egl = as<EGLContext (*)()>(realEglGetCurrentContext.get());
-        return egl ? egl() : nullptr;
-    }
-} // namespace
 
 // depthBeforeClear: what is drawn between the clears of the depth buffer, and the clears. (The usual functions: a game
 // that only draws with others is seen as one that draws nothing, and its depth is read at the end of the frame.)

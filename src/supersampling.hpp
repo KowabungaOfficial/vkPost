@@ -15,13 +15,18 @@ namespace vkPost
     {
         double   factor = 1.0;
         uint32_t width = 0, height = 0; // instead of the factor
+        bool     smaller = false;       // the other way round, for upscaling in OpenGL games (larger_screen.hpp): fewer pixels
 
         bool on() const
         {
-            return factor > 1.0 || width;
+            return factor > 1.0 || width || smaller;
         }
-        // The size for a window (or a screen) of this size: at least its own, at most what graphics cards can do (16384)
+        // The size for a window (or a screen) of this size: at least its own, at most what graphics cards can do (16384).
+        // With smaller: at most its own
         void scale(uint32_t& w, uint32_t& h) const;
+        // as text, and back: for the programs that a game starts
+        std::string          text() const;
+        static Supersampling ofText(const std::string& text);
     };
     // off if the text isn't one of these (error: what was wrong)
     Supersampling parseSupersampling(const std::string& text, std::string* error = nullptr);

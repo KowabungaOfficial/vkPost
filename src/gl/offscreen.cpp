@@ -15,6 +15,7 @@
 #include "logger.hpp"
 #include "own_size.hpp"
 #include "real_function.hpp"
+#include "swap_interval.hpp"
 #include "wine_scale.hpp"
 #include "wine_wayland.hpp"
 #include "x11_screen.hpp"
@@ -355,7 +356,7 @@ namespace
                 return;
             target->failed = true;
         }
-        Logger::err(std::string("supersampling: not in this window: ") + why);
+        Logger::err(x11screen::setting() + ": not in this window: " + why);
         if (target->wine)
             wineWayland::giveUp(target->window);
         else
@@ -469,7 +470,7 @@ namespace
             target->own     = own;
         }
         destroyPicture(*target, old); // (goes when no thread has it current anymore)
-        Logger::debug("supersampling: the game draws into " + std::to_string(told.width) + "x" + std::to_string(told.height) + " of a picture of " + std::to_string(width)
+        Logger::debug(x11screen::setting() + ": the game draws into " + std::to_string(told.width) + "x" + std::to_string(told.height) + " of a picture of " + std::to_string(width)
                       + "x" + std::to_string(height));
         return picture;
     }
@@ -633,13 +634,15 @@ namespace
         }
     }
 
-    // A game that was told that its window is larger than it made it: whether it draws a larger picture. Its picture is current.
-    // True: this frame is as large as the game made the window
+    // A game that was told that its window is larger than it made it (smaller, with upscaling): whether it draws a larger picture.
+    // Its picture is current. True: this frame is as large as the game made the window
     bool drawnAtOwnSize(Target& target, const x11screen::Size& told, const x11screen::Size& own, offscreen::GetProcAddress get)
     {
         target.watch.begin(told.width, told.height);
         if (target.watch.answer() == OwnSizeWatch::Answer::Follows)
             return false;
+        const bool            smaller = told.width < own.width || told.height < own.height;
+        const x11screen::Size all     = smaller ? own : told; // where there may be something
 #define VKPOST_GL(result, name, parameters) auto name = as<result(*) parameters>(get(#name))
         VKPOST_GL(void, glGetIntegerv, (unsigned, int*));
         VKPOST_GL(const char*, glGetString, (unsigned));
@@ -648,8 +651,19 @@ namespace
         VKPOST_GL(void, glReadBuffer, (unsigned));
         VKPOST_GL(void, glBindFramebuffer, (unsigned, unsigned));
         VKPOST_GL(void, glBindBuffer, (unsigned, unsigned));
+        VKPOST_GL(unsigned char, glIsEnabled, (unsigned));
+        VKPOST_GL(void, glEnable, (unsigned));
+        VKPOST_GL(void, glDisable, (unsigned));
+        VKPOST_GL(void, glScissor, (int, int, int, int));
+        VKPOST_GL(void, glGetBooleanv, (unsigned, unsigned char*));
+        VKPOST_GL(void, glGetFloatv, (unsigned, float*));
+        VKPOST_GL(void, glColorMask, (unsigned char, unsigned char, unsigned char, unsigned char));
+        VKPOST_GL(void, glClearColor, (float, float, float, float));
+        VKPOST_GL(void, glClear, (unsigned));
 #undef VKPOST_GL
         if (!glGetIntegerv || !glGetString || !glReadPixels || !glPixelStorei || !glReadBuffer || !glBindFramebuffer || !glBindBuffer)
+            return false;
+        if (smaller && (!glIsEnabled || !glEnable || !glDisable || !glScissor || !glGetBooleanv || !glGetFloatv || !glColorMask || !glClearColor || !glClear))
             return false;
         int viewport[4] = {};
         glGetIntegerv(GL_VIEWPORT, viewport);
@@ -658,7 +672,7 @@ namespace
         {
             constexpr int        count = 16;
             std::vector<int>     heights(count);
-            std::vector<uint8_t> lines(size_t(count) * size_t(told.width) * 4);
+            std::vector<uint8_t> lines(size_t(count) * size_t(all.width) * 4);
 
             const char* version     = glGetString(GL_VERSION);
             const bool  es          = version && std::strstr(version, "OpenGL ES");
@@ -682,8 +696,8 @@ namespace
             }
             for (int i = 0; i < count; i++)
             {
-                heights[size_t(i)] = (2 * i + 1) * told.height / (2 * count);
-                glReadPixels(0, heights[size_t(i)], told.width, 1, 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, &lines[size_t(i) * size_t(told.width) * 4]);
+                heights[size_t(i)] = (2 * i + 1) * all.height / (2 * count);
+                glReadPixels(0, heights[size_t(i)], all.width, 1, 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, &lines[size_t(i) * size_t(all.width) * 4]);
             }
             for (int i = 0; i < storeCount; i++)
                 glPixelStorei(stores[i], kept[i]);
@@ -693,13 +707,44 @@ namespace
             glBindFramebuffer(GL_READ_FRAMEBUFFER, unsigned(framebuffer));
 
             const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-            if (target.watch.see(whereDrawn(lines, heights, told.width, told.height, own.width, own.height), ownViewport, now) == OwnSizeWatch::Answer::OwnSize)
+            const auto answer = smaller ? target.watch.seeSmaller(whereDrawn(lines, heights, own.width, own.height, told.width, told.height))
+                                        : target.watch.see(whereDrawn(lines, heights, told.width, told.height, own.width, own.height), ownViewport, now);
+            if (answer == OwnSizeWatch::Answer::OwnSize)
             {
                 x11screen::drawsAtItsOwnSize(target.window);
                 return true;
             }
         }
-        return ownViewport && target.watch.likely();
+        if (!smaller)
+            return ownViewport && target.watch.likely();
+        if (target.watch.likely())
+            return true;
+        // What is outside of what the game was told can be from before, when it didn't know yet. Empty now: what is there with
+        // the next frame is of that one
+        int           framebuffer = 0, box[4] = {};
+        unsigned char mask[4]  = {};
+        float         color[4] = {};
+        constexpr unsigned scissorBox = 0x0C10, colorMask = 0x0C23, clearColor = 0x0C22;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
+        glGetIntegerv(scissorBox, box);
+        glGetBooleanv(colorMask, mask);
+        glGetFloatv(clearColor, color);
+        const bool scissor = glIsEnabled(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        glEnable(GL_SCISSOR_TEST);
+        glColorMask(1, 1, 1, 1);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glScissor(told.width, 0, target.width, target.height);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glScissor(0, told.height, target.width, target.height);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glClearColor(color[0], color[1], color[2], color[3]);
+        glColorMask(mask[0], mask[1], mask[2], mask[3]);
+        glScissor(box[0], box[1], box[2], box[3]);
+        if (!scissor)
+            glDisable(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, unsigned(framebuffer));
+        return false;
     }
     bool watchOwnSize(Target& target, const x11screen::Size& told, const x11screen::Size& own, offscreen::GetProcAddress get)
     {
@@ -743,7 +788,7 @@ namespace vkPost::gl::offscreen
         x11screen::Size told, screen, own;
         const bool      isLarger = larger(*target, told, screen, &own);
         const auto      lookAt   = [&]() {
-            if (isLarger && own.width && own.height && told.width <= target->width && told.height <= target->height
+            if (isLarger && own.width && own.height && std::max(told.width, own.width) <= target->width && std::max(told.height, own.height) <= target->height
                 && watchOwnSize(*target, told, own, egl ? eglFunction : glxFunction))
                 told = own;
         };
@@ -874,7 +919,7 @@ namespace vkPost::gl::offscreen
         }
         const unsigned long source = read == drawable ? picture : read;
         if (egl ? makeEglCurrent(display, (EGLSurface) picture, (EGLSurface) source, context) != 0 : makeGlxCurrent(static_cast<Display*>(display), picture, source, context))
-            Logger::debug("supersampling: the window was current itself, the game draws into the larger picture now");
+            Logger::debug(x11screen::setting() + ": the window was current itself, the game draws into the picture now");
         else
             fail(target, "the picture can't be made current");
     }
@@ -1108,6 +1153,8 @@ VKPOST_EXPORT void glXDestroyWindow(Display* display, GLXDrawable window)
 
 VKPOST_EXPORT void glXSwapIntervalEXT(Display* display, GLXDrawable drawable, int interval)
 {
+    if (swapInterval::asked(interval))
+        return;
     if (auto real = as<void (*)(Display*, GLXDrawable, int)>(real_glXSwapIntervalEXT.get()))
         real(display, shownFor(display, drawable), interval);
 }
@@ -1140,6 +1187,8 @@ namespace
 
 VKPOST_EXPORT int glXSwapIntervalMESA(unsigned interval)
 {
+    if (swapInterval::asked(int(interval)))
+        return 0;
     auto real = as<int (*)(unsigned)>(real_glXSwapIntervalMESA.get());
     if (real && intervalLater(int(interval), real_glXSwapIntervalMESA.get(), false))
         return 0;
@@ -1148,6 +1197,8 @@ VKPOST_EXPORT int glXSwapIntervalMESA(unsigned interval)
 
 VKPOST_EXPORT int glXSwapIntervalSGI(int interval)
 {
+    if (interval > 0 && swapInterval::asked(interval))
+        return 0;
     auto real = as<int (*)(int)>(real_glXSwapIntervalSGI.get());
     if (real && interval > 0 && intervalLater(interval, real_glXSwapIntervalSGI.get(), false))
         return 0;
@@ -1285,6 +1336,8 @@ VKPOST_EXPORT EGLSurface eglGetCurrentSurface(EGLint which)
 
 VKPOST_EXPORT EGLBoolean eglSwapInterval(EGLDisplay display, EGLint interval)
 {
+    if (swapInterval::asked(interval))
+        return 1;
     auto real = as<EGLBoolean (*)(EGLDisplay, EGLint)>(real_eglSwapInterval.get());
     if (real && intervalLater(interval, real_eglSwapInterval.get(), true))
         return 1;

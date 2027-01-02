@@ -62,6 +62,22 @@ namespace vkPost
         height = std::clamp<uint32_t>(h, 1, std::max(1u, height));
     }
 
+    Supersampling upscaledScreen(Config* config)
+    {
+        Supersampling     screen;
+        const UpscaleMode mode = parseUpscaleMode(config->getOption<std::string>("upscale", "off"));
+        if (mode == UpscaleMode::Off)
+            return screen;
+        if (!configuredRenderResolution(config, screen.width, screen.height))
+        {
+            uint32_t width = 10000, height = 10000;
+            upscaleRenderSize(config, mode, width, height);
+            screen.factor = width / 10000.0;
+        }
+        screen.smaller = screen.width || screen.factor < 1.0;
+        return screen;
+    }
+
     // ffxFsrPopulateEasuConstants for the whole image
     SpecConstants easuConstants(const ScaledSize& size)
     {

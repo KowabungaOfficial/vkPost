@@ -141,7 +141,7 @@ if get_option('opengl') and gl_dep.found() and egl_dep.found()
         install : false)
     shared_library('vkpost-gl-overlay',
         'gl/overlay.c',
-        dependencies : [dependency('dl')],
+        dependencies : [dependency('dl'), x11_dep.partial_dependency(compile_args : true, includes : true)],
         install : false)
     shared_library('vkpost-gl-between',
         'gl/between.c',

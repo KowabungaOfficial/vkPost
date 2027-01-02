@@ -34,6 +34,7 @@
 #include "run_record.hpp"
 #include "runtime_control.hpp"
 #include "supersampling.hpp"
+#include "upscaling.hpp"
 #include "x11_client.hpp"
 #include "x11_types.hpp"
 
@@ -349,14 +350,7 @@ namespace
         return "";
     }
 
-    // `supersampling` as it's written in the config
-    std::string& configuredText()
-    {
-        static std::string* const text = new std::string();
-        return *text;
-    }
-
-    // the config of this program, read once: supersampling, and nothing else that stands in its way
+    // the config of this program, read once: supersampling or upscaling, and nothing else that stands in its way
     const Supersampling& configured()
     {
         static const Supersampling* const result = [] {
@@ -365,15 +359,22 @@ namespace
                 return supersampling; // the game gets a larger resolution there, see supersampled_modes.hpp
             Config                config(true);
             std::string           error;
-            configuredText()             = config.getOption<std::string>("supersampling", "off");
-            const Supersampling   wanted = parseSupersampling(configuredText(), &error);
+            Supersampling         wanted = parseSupersampling(config.getOption<std::string>("supersampling", "off"), &error);
             if (!error.empty())
                 Logger::err(error);
+            if (!wanted.on())
+                wanted = upscaledScreen(&config);
             if (wanted.on() && !isBypassed(&config))
                 *supersampling = wanted;
             return supersampling;
         }();
         return *result;
+    }
+
+    // the setting that it's for, for the log
+    std::string word()
+    {
+        return configured().smaller ? "upscale" : "supersampling";
     }
 
     // with the lock
@@ -534,9 +535,15 @@ namespace
         }
     }
 
-    bool staysOnScreen(const LargerScreen& screen, int width, int height)
+    bool staysOnScreen(const Connection& c, int width, int height)
     {
-        return screen.fits(width, height) && (width > 256 || height > 256);
+        if (width <= 256 && height <= 256)
+            return false;
+        // (with upscaling a window that is as large as the screen the game sees is meant to fill the screen)
+        if (c.screen.smaller())
+            return !(width == c.screen.width() && height == c.screen.height())
+                   && !(width == c.screen.largerWidth(c.rootWidth) && height == c.screen.largerHeight(c.rootHeight));
+        return c.screen.fits(width, height);
     }
 
     // How large a window of this size really is, with the lock. kept: it stays as large as the game made it, if there's room for
@@ -557,7 +564,7 @@ namespace
         const bool chosen = (info ? info->frames : c.frames) > 300;
         if (!chosen && c.windowSizes.find(width, height, real.width, real.height))
             return real;
-        kept = child ? parentKept : staysOnScreen(s, width, height);
+        kept = child ? parentKept : staysOnScreen(c, width, height);
         if (!kept)
             return real;
         if (chosen && c.windowSizes.remove(width, height))
@@ -851,7 +858,7 @@ namespace
     void connected(Display* display, const std::string& caller)
     {
         static const std::string  game  = nameOfProgram() == "xrandr" ? markOfGame() : "";
-        static const Supersampling games = parseSupersampling(game);
+        static const Supersampling games = Supersampling::ofText(game);
         if (!games.on())
         {
             if (!wantsLarger(caller))
@@ -859,7 +866,7 @@ namespace
             if (const std::string other = libraryInFront(); !other.empty())
             {
                 if (reason.exchange(nullptr)) // (once)
-                    Logger::warn("supersampling: not possible with " + other + " loaded before vkPost's library (start the game with vkpost, which loads its own first)");
+                    Logger::warn(word() + ": not possible with " + other + " loaded before vkPost's library (start the game with vkpost, which loads its own first)");
                 return;
             }
             if (const std::string file = sentToX11File(); !file.empty())
@@ -929,8 +936,8 @@ namespace
         std::call_once(once, [&]() {
             if (games.on()) // (the game reads what this program says)
                 return;
-            setMark(configuredText());
-            Logger::info("supersampling: the game sees a " + std::to_string(numbers.width()) + "x" + std::to_string(numbers.height()) + " screen, it is "
+            setMark(configured().text());
+            Logger::info(word() + ": the game sees a " + std::to_string(numbers.width()) + "x" + std::to_string(numbers.height()) + " screen, it is "
                          + std::to_string(width) + "x" + std::to_string(height));
         });
     }
@@ -981,7 +988,7 @@ namespace
         info.realHeight                    = place.height;
         info.kept                          = place.kept;
         info.child                         = place.child;
-        if (!place.kept && !place.child && staysOnScreen(c.screen, int(width), int(height)))
+        if (!place.kept && !place.child && staysOnScreen(c, int(width), int(height)))
         {
             // a size that it was told before: also where the game says that the window can't be resized, or asks for it again
             info.lastWidth      = int(width);
@@ -1144,7 +1151,7 @@ namespace vkPost::gl::x11screen
                 const char* drivers = std::getenv(variable);
                 if (drivers && *drivers && !std::strstr(drivers, "x11"))
                 {
-                    Logger::warn(std::string("supersampling: not in this game, ") + variable + " keeps it from using X11 (XWayland)");
+                    Logger::warn(word() + ": not in this game, " + variable + " keeps it from using X11 (XWayland)");
                     return false;
                 }
             }
@@ -1152,16 +1159,16 @@ namespace vkPost::gl::x11screen
                 return false; // (said when it connects to X11)
             if (!x11::available())
             {
-                Logger::warn("supersampling: OpenGL games need X11 for it, and there is no XWayland here");
+                Logger::warn(word() + ": OpenGL games need X11 for it, and there is no XWayland here");
                 return false;
             }
             file = sentToX11File();
             if (!file.empty() && access(file.c_str(), F_OK) == 0)
             {
-                Logger::warn("supersampling: not in this game, it didn't start with X11 (XWayland). To try it again, remove " + file);
+                Logger::warn(word() + ": not in this game, it didn't start with X11 (XWayland). To try it again, remove " + file);
                 return false;
             }
-            Logger::info("supersampling: the game uses X11 (XWayland) for it, not Wayland");
+            Logger::info(word() + ": the game uses X11 (XWayland) for it, not Wayland");
             decided = 1;
             reason  = "";
         }
@@ -1169,7 +1176,7 @@ namespace vkPost::gl::x11screen
         {
             std::error_code error;
             std::filesystem::create_directories(std::filesystem::path(file).parent_path(), error);
-            std::ofstream(file) << "vkPost sent this game to X11 for supersampling, and it hasn't connected to it yet\n";
+            std::ofstream(file) << "vkPost sent this game to X11 for supersampling or upscaling, and it hasn't connected to it yet\n";
         }
         return true;
     }
@@ -1179,6 +1186,11 @@ namespace vkPost::gl::x11screen
         return connectionOf(static_cast<Display*>(display)) != nullptr;
     }
 
+    std::string setting()
+    {
+        return word();
+    }
+
     const char* whyNot()
     {
         return reason.load();
@@ -1186,7 +1198,10 @@ namespace vkPost::gl::x11screen
 
     static void tellOwnSize(int width, int height)
     {
-        Logger::warn("supersampling: not in this window, the game draws it at " + std::to_string(width) + "x" + std::to_string(height)
+        const std::string size = std::to_string(width) + "x" + std::to_string(height);
+        if (configured().smaller)
+            return Logger::warn("upscale: not in this window, the game draws it at " + size + " whatever size it has. Choose a smaller resolution in the game's settings, or fullscreen");
+        Logger::warn("supersampling: not in this window, the game draws it at " + size
                      + " whatever size it has. It works in fullscreen, and in a window with a resolution that is larger than the screen's");
     }
 
@@ -1214,7 +1229,9 @@ namespace vkPost::gl::x11screen
                     return false;
                 info->drawn = true;
                 told        = {info->toldWidth, info->toldHeight};
-                screen      = {c->screen.width(), c->screen.height()};
+                // (with upscaling the picture has room for a game that draws at its own size)
+                screen      = c->screen.smaller() ? Size{c->screen.realWidth(c->screen.width()), c->screen.realHeight(c->screen.height())}
+                                                  : Size{c->screen.width(), c->screen.height()};
                 if (own) // (once per frame)
                 {
                     const bool others = told.width != info->askedWidth || told.height != info->askedHeight;
@@ -1227,9 +1244,9 @@ namespace vkPost::gl::x11screen
                         tellOwnSize(told.width, told.height);
                     }
                     // (the game asked for it, but it was vkPost's from before)
-                    const bool given  = others || (!info->kept && staysOnScreen(c->screen, told.width, told.height));
+                    const bool given  = others || (!info->kept && staysOnScreen(*c, told.width, told.height));
                     const bool window = given && !info->child && c->screen.fits(info->realWidth, info->realHeight)
-                                        && (info->realWidth < c->screen.realWidth(screen.width) || info->realHeight < c->screen.realHeight(screen.height));
+                                        && (info->realWidth < c->screen.realWidth(c->screen.width()) || info->realHeight < c->screen.realHeight(c->screen.height()));
                     if (window)
                     {
                         info->lastWidth      = told.width;
@@ -1389,7 +1406,7 @@ VKPOST_EXPORT Display* XOpenDisplay(const char* name)
         }
         catch (const std::exception& e)
         {
-            Logger::err(std::string("supersampling: ") + e.what());
+            Logger::err(word() + ": " + e.what());
         }
     }
     return display;
@@ -1868,7 +1885,7 @@ VKPOST_EXPORT void XSetEventQueueOwner(Display* display, int owner)
 {
     if (Connection* c = owner != 0 ? connectionOf(display) : nullptr)
     {
-        Logger::warn("supersampling: not in this game, it gets its events in a way vkPost can't follow (libxcb). gamescope can do it");
+        Logger::warn(word() + ": not in this game, it gets its events in a way vkPost can't follow (libxcb). gamescope can do it");
         makeReal(*c, 0);
     }
     if (auto real = as<void (*)(Display*, int)>(real_XSetEventQueueOwner.get()))

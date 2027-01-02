@@ -19,6 +19,7 @@
 #include "icc_profile.hpp"
 #include "logger.hpp"
 #include "program_end.hpp"
+#include "reshade_common.hpp"
 
 #include "AreaTex.h"
 #include "SearchTex.h"
@@ -26,8 +27,6 @@
 
 namespace vkPost::gl
 {
-    std::unique_ptr<Effect>
-    createReshadeEffect(Device& device, Config* config, const std::string& name, uint32_t width, uint32_t height, GLenum format);
     std::unique_ptr<Effect> createRetroArchEffect(Device& device, Config* config, const std::string& name, GLenum format);
 
     Image createImage(Device& device, GLenum format, uint32_t width, uint32_t height, uint32_t levels)
@@ -523,6 +522,42 @@ namespace vkPost::gl
             GLuint lutTexture = 0;
         };
 
+        // NVIDIA Image Scaling's upscaler: its filter banks in a texture (set 1, binding 0 in the shader: 8 here)
+        class NisScaleEffect : public SimpleEffect
+        {
+        public:
+            NisScaleEffect(Device& device, const SpecConstants& constants) : SimpleEffect(device, "nis upscaling", shaders::nisscale_frag, constants, false)
+            {
+                Functions&               gl     = *device;
+                const std::vector<float> texels = nisFilters();
+                gl.GenTextures(1, &filters);
+                gl.BindTexture(GL_TEXTURE_2D, filters);
+                gl.TexStorage2D(GL_TEXTURE_2D, 1, GL_R32F, nisFilterWidth, nisFilterHeight);
+                gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); // (floats can't be read smoothly in OpenGL ES)
+                gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                gl.BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+                gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+                gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, nisFilterWidth, nisFilterHeight, GL_RED, GL_FLOAT, texels.data());
+                gl.BindTexture(GL_TEXTURE_2D, 0);
+            }
+
+            void destroy(Device& device) override
+            {
+                device->DeleteTextures(1, &filters);
+                filters = 0;
+                SimpleEffect::destroy(device);
+            }
+
+        protected:
+            void bindExtraTextures(Device& device) override
+            {
+                bindTexture(*device, 8, GL_TEXTURE_2D, filters, 0);
+            }
+
+            GLuint filters = 0;
+        };
+
         // SMAA 1x: edge detection, blending weights, neighborhood blending, like the Vulkan layer
         class SmaaEffect : public Effect
         {
@@ -670,6 +705,73 @@ namespace vkPost::gl
         outputHeight = 0;
     }
 
+    void Upscaler::create(Device& device, Config* config, UpscaleMode newMode, const ScaledSize& newSize, GLenum newFormat, float newSharpness, bool newMask)
+    {
+        destroy(device);
+        const int  encoding = newFormat == GL_RGBA16F ? 1 : 0; // scRGB
+        const auto simple   = [&](const char* name, const char* shader, const SpecConstants& constants) {
+            passes.push_back(std::make_unique<SimpleEffect>(device, name, shader, constants, false));
+        };
+        switch (newMode)
+        {
+            case UpscaleMode::Fsr:
+                simple("fsr upscaling", shaders::easu_frag, easuConstants(newSize));
+                if (newSharpness > 0.0f)
+                {
+                    simple("fsr sharpening", shaders::rcas_frag, easuSharpenConstants(newSharpness, encoding));
+                    between = createImage(device, newFormat, newSize.shownWidth, newSize.shownHeight);
+                }
+                break;
+            case UpscaleMode::Nis: passes.push_back(std::make_unique<NisScaleEffect>(device, nisScaleConstants(newSharpness, encoding, newSize))); break;
+            case UpscaleMode::Temporal:
+                passes.push_back(createReshadeEffect(device,
+                                                     config,
+                                                     temporalUpscaleEffectName(newSize.width, newSize.height, int(std::lround(newSharpness * 100.0f)), newMask),
+                                                     newSize.shownWidth,
+                                                     newSize.shownHeight,
+                                                     newFormat));
+                break;
+            default: simple("upscaling", shaders::upscale_frag, plainUpscaleConstants(newMode, newSize)); break;
+        }
+        mode      = newMode;
+        size      = newSize;
+        format    = newFormat;
+        sharpness = newSharpness;
+        hudMask   = newMask;
+    }
+
+    void Upscaler::apply(Device& device, const Image& input, const Image& output)
+    {
+        if (passes.size() == 2)
+        {
+            passes[0]->apply(device, input, between);
+            passes[1]->apply(device, between, output);
+        }
+        else if (!passes.empty())
+        {
+            passes[0]->apply(device, input, output);
+        }
+    }
+
+    void Upscaler::destroy(Device& device)
+    {
+        for (auto& pass : passes)
+            pass->destroy(device);
+        passes.clear();
+        destroyImage(device, between);
+    }
+
+    std::unique_ptr<Effect> createBeamEffect(Device& device, uint32_t subframe, uint32_t subframes, float gamma, GLenum format)
+    {
+        SpecConstants constants;
+        constants.addInt(int32_t(subframe));
+        constants.addInt(int32_t(subframes));
+        constants.addFloat(gamma);
+        constants.addInt(format == GL_RGBA16F ? 1 : 0); // scRGB
+        constants.addBool(false);
+        return std::make_unique<SimpleEffect>(device, "crt beam", shaders::crtbeam_frag, constants, false);
+    }
+
     std::unique_ptr<Effect>
     createEffect(Device& device, Config* config, const std::string& effectName, uint32_t width, uint32_t height, GLenum format)
     {
@@ -716,6 +818,7 @@ namespace vkPost::gl
             return std::make_unique<SmaaEffect>(device, config, width, height, hdr);
         if (isRetroArchEffect(config, effectName))
             return createRetroArchEffect(device, config, effectName, format);
-        return createReshadeEffect(device, config, effectName, width, height, format);
+        // (hud writes where it is into the alpha channel: the runtime keeps that out of the window)
+        return createReshadeEffect(device, config, effectName, width, height, format, name == "hud");
     }
 } // namespace vkPost::gl
