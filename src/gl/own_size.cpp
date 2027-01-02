@@ -1,6 +1,7 @@
 #include "own_size.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 namespace vkPost::gl

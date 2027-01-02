@@ -1,5 +1,6 @@
 #include "vulkan_include.hpp"
 
+#include <cstdio>
 #include <mutex>
 #include <shared_mutex>
 #include <map>

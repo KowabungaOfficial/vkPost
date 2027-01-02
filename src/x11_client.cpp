@@ -6,6 +6,7 @@
 
 #include <dlfcn.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -16,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 // libxcb is loaded with dlopen: vkPost loads into every game, also on systems without X11. Its RandR and XInput
 // libraries are optional (no monitor names, no mouse wheel without them); their few requests are declared here, the
