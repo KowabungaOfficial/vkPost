@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <unordered_map>
 
@@ -22,6 +23,12 @@ namespace vkPost
         void setEarly(bool early);
         bool early() const;
 
+        // While the game is in the background: another limit, if it is lower (0 or less for none). inBackground is asked at
+        // most ten times a second, by the threads that wait, without a lock of the limiter.
+        void setBackground(double fps, std::function<bool()> inBackground);
+        // what it said last
+        bool background() const;
+
         // waits until the next frame of the window may be shown; call once per frame (with the method's timing)
         void wait(uint64_t window = 0);
 
@@ -37,6 +44,13 @@ namespace vkPost
         uint64_t                               intervalNs = 0;
         std::unordered_map<uint64_t, uint64_t> nextNs; // per window: when its next frame may be shown
         bool                                   waitEarly = false;
+
+        uint64_t              backgroundNs = 0; // the other limit's interval
+        std::function<bool()> askBackground;
+        uint64_t              askedNs      = 0;
+        bool                  inBackground = false;
+
+        bool checkBackground();
     };
 
     // sleeps until a time of CLOCK_MONOTONIC in nanoseconds, precisely (the last fraction of a millisecond is waited actively)

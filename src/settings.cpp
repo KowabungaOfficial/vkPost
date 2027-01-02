@@ -108,6 +108,7 @@ namespace vkPost
             static const std::vector<BuiltinOption> options = {
                 {generalSettingsGroup, "fpsLimit", T::Float, 0, 0, 1000, 1, {}},
                 {generalSettingsGroup, "fpsLimitMethod", T::Choice, 0, 0, 1, 1, {"late", "early"}},
+                {generalSettingsGroup, "fpsLimitBackground", T::Float, 0, 0, 240, 1, {}},
                 {generalSettingsGroup, "maxFrameLatency", T::Int, 0, 0, 3, 1, {}},
                 {generalSettingsGroup, "performanceTarget", T::Float, 0, 0, 1000, 5, {}},
                 {generalSettingsGroup, "depthCapture", T::Bool, 0, 0, 1, 1, {}},

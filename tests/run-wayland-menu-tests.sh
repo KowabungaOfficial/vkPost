@@ -256,6 +256,24 @@ fi
 sed -i 's/vkPost err:   no presets/no presets/' "$WORK/$name.log"
 finish
 
+echo "== a lower frame rate while another window has the focus"
+# the next window takes the focus, and gives it back when it is closed
+for kind in vulkan opengl; do
+    [ "$kind" = opengl ] && [ "$SDL" = 0 ] && continue
+    if [ "$kind" = vulkan ]; then run=(vulkan); else run=(env SDL_VIDEODRIVER=wayland LD_PRELOAD="${SANITIZER_PRELOAD:+$SANITIZER_PRELOAD:}$BUILD_DIR/src/libvkpost-gl.so" "$SDL_APP" --input); fi
+    if start "background-$kind" "fpsLimitBackground=5" "${run[@]}"; then
+        sleep 1
+        says "in the background" 0 "before another window is there"
+        "$VULKAN_APP" >"$WORK/other.log" 2>&1 &
+        OTHER_PID=$!
+        says "in the background" 1 "with another window"
+        kill "$OTHER_PID"
+        wait "$OTHER_PID" 2>/dev/null
+        says "in the foreground" 1 "without the other window"
+    fi
+    finish
+done
+
 echo "== Vulkan programs in a native Wayland window: a table of functions for each object, or one function for all events"
 for dispatcher in 0 1; do
     kind="$([ "$dispatcher" = 1 ] && echo dispatcher || echo table)"

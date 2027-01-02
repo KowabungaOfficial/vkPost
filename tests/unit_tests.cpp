@@ -3416,6 +3416,51 @@ namespace
         for (uint64_t window = 100; window < 400; window++)
             limiter.wait(window);
 
+        // in the background: its own limit, also without the other one, and the game is back at once. Asked for now and then
+        std::atomic<bool> away{false};
+        std::atomic<int>  asked{0};
+        FrameLimiter      background;
+        auto              ask = [&] {
+            asked++;
+            return away.load();
+        };
+        background.setBackground(4.0, ask);
+        start = clock::now();
+        for (int i = 0; i < 1000; i++)
+            background.wait();
+        CHECK(elapsedMs(start) < 50.0 && asked <= 1 && !background.background());
+        away = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(110));
+        background.wait();
+        start = clock::now();
+        background.wait();
+        const double slowed = elapsedMs(start);
+        CHECK(background.background() && slowed > 245.0 && slowed < 300.0 && asked <= 6);
+        std::thread comesBack([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            away = false;
+        });
+        start = clock::now();
+        background.wait();
+        const double back = elapsedMs(start);
+        comesBack.join();
+        CHECK(!background.background() && back < 150.0);
+        // a background limit above the game's changes nothing, and none at all asks nobody
+        background.setLimit(100.0);
+        background.setBackground(500.0, ask);
+        away = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(110));
+        background.wait();
+        start = clock::now();
+        for (int i = 0; i < 5; i++)
+            background.wait();
+        CHECK(elapsedMs(start) > 49.0 && elapsedMs(start) < 80.0);
+        background.setBackground(0.0, ask);
+        asked = 0;
+        std::this_thread::sleep_for(std::chrono::milliseconds(110));
+        background.wait();
+        CHECK(asked == 0 && !background.background());
+
         Sandbox sandbox;
         sandbox.write("vkPost.conf", "effects = cas\nfpsLimit = 60\nfpsLimitMethod = early\n");
         Config         config;

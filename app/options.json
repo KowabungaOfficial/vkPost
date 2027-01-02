@@ -106,6 +106,7 @@
     {"title": "Speed", "options": [
       {"key": "fpsLimit", "type": "float", "title": "Frame rate limit", "min": 0, "max": 1000, "step": 1, "slider": 240, "default": 0, "zero": "No limit", "unit": "fps"},
       {"key": "fpsLimitMethod", "type": "choice", "title": "Limit by waiting", "choices": ["late", "early"], "names": ["After a frame (steadier)", "Before the game reads your input (faster)"], "default": "late"},
+      {"key": "fpsLimitBackground", "type": "float", "title": "Frame rate in the background", "min": 0, "max": 240, "step": 1, "slider": 60, "default": 0, "zero": "As in the foreground", "unit": "fps", "about": "While another window is active. Saves power and keeps the computer quiet"},
       {"key": "performanceTarget", "type": "float", "title": "Performance mode", "min": 0, "max": 1000, "step": 5, "slider": 240, "default": 0, "zero": "Off", "unit": "fps", "about": "Leaves out the most expensive effects while the game is below this frame rate"},
       {"key": "maxFrameLatency", "type": "int", "title": "Low latency", "min": 0, "max": 3, "step": 1, "default": 0, "zero": "Off", "unit": "frames", "about": "How far the game may be ahead of the GPU. 1 reacts fastest"}]},
     {"title": "Upscaling", "about": "For Vulkan and DirectX games. The game renders smaller and vkPost makes the picture as big as the window, for more frames.", "options": [

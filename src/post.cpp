@@ -3185,7 +3185,7 @@ namespace vkPost
             // adaptive frame generation: the game's own time for a frame (the time between its presents without what vkPost's
             // presents took, the fps limiter's waits count as the game's) against the screen's refresh rate, looked at every
             // second; another number of frames builds its passes again
-            if (extraMode.kind == PresentationMode::FrameGeneration && extraMode.adaptive)
+            if (extraMode.kind == PresentationMode::FrameGeneration && extraMode.adaptive && !control.limiter.background())
             {
                 if (pLogicalSwapchain->lastIntervalNs > 0.0)
                 {

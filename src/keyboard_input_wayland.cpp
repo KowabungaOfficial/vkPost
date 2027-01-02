@@ -235,6 +235,7 @@ namespace vkPost
             xkb_keymap*        keymap   = nullptr;
             std::string        keymapText; // what keymap was made of
             std::map<uint32_t, std::vector<uint32_t>> keyCodes; // of the symbols that were asked for (codesOfSymbol)
+            int                focused = -1;    // one of the game's surfaces has the focus; -1: none had it yet
             std::set<uint32_t> pressedKeyCodes; // evdev key codes of the keys that are down
             // keys pressed between the last two polls, so that a tap shorter than a frame still counts as one press, and
             // since the last one
@@ -364,7 +365,8 @@ namespace vkPost
 
         void keyboardEnter(void*, wl_keyboard*, uint32_t serial, wl_surface*, wl_array* keys)
         {
-            wayland.serial = serial;
+            wayland.serial  = serial;
+            wayland.focused = 1;
             wayland.pressedKeyCodes.clear();
             // wl_array_for_each doesn't compile as C++
             const uint32_t* pressed = static_cast<const uint32_t*>(keys->data);
@@ -376,6 +378,7 @@ namespace vkPost
 
         void keyboardLeave(void*, wl_keyboard*, uint32_t, wl_surface*)
         {
+            wayland.focused = 0;
             wayland.pressedKeyCodes.clear();
             wayland.tappedKeyCodes.clear();
             wayland.newTaps.clear();
@@ -1157,6 +1160,15 @@ namespace vkPost
     bool usesWaylandDisplay(wl_display* display)
     {
         return usedDisplay.load(std::memory_order_acquire) == display;
+    }
+
+    int waylandFocus()
+    {
+        std::lock_guard<std::mutex> lock(waylandMutex);
+        if (!wayland.display)
+            return -1;
+        readEvents();
+        return wayland.focused;
     }
 
     bool pollWaylandKeyboard()

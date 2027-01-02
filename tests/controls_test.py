@@ -435,6 +435,63 @@ def limits(runner, api, check):
 
 
 @control
+def background(runner, api, check):
+    """fpsLimitBackground: another limit while another program has the keyboard focus, none before the game had it"""
+    counts = os.path.join(runner.work, "background-frames")
+    other = None
+
+    def rate(seconds=2.0):
+        with open(counts, encoding="utf-8") as file:
+            first, begin = int(file.read() or 0), time.time()
+        time.sleep(seconds)
+        with open(counts, encoding="utf-8") as file:
+            return (int(file.read() or 0) - first) / (time.time() - begin)
+
+    def windows(but=()):
+        found = subprocess.run(["xdotool", "search", "--onlyvisible", "--maxdepth", "1", "--name", ""], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False)
+        return [w for w in found.stdout.split() if w not in but]
+    before = windows()
+
+    def said(game, text):
+        with open(os.path.join(game.home, "vkpost.log"), encoding="utf-8", errors="replace") as file:
+            return file.read().count(text)
+    with Game(runner, api, GRAY + ";fpsLimitBackground=5", environment={"VKPOST_TEST_FRAME_COUNT": counts}) as game:
+        mine = game.wait(lambda: windows(before))
+        check("the game's window is found", mine, "xdotool sees none")
+        other = subprocess.Popen([os.path.join(runner.build, "tests/vkpost-gl-test-app"), "--frames", "10000000", "--size", "100x100", "--wait-ms", "20"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            theirs = game.wait(lambda: windows(before + mine))
+            check("the other window is there", theirs, "xdotool sees none")
+            xdo("windowfocus", "--sync", theirs[0])
+            time.sleep(1)
+            check("no limit before the game had the focus", said(game, "in the background") == 0, "it is limited")
+            xdo("windowfocus", "--sync", mine[0])
+            time.sleep(0.5)
+            xdo("windowfocus", "--sync", theirs[0])
+            check("another window has the focus", game.wait(lambda: said(game, "in the background") == 1), "%d times" % said(game, "in the background"))
+            if api == "opengl":
+                found = rate()
+                check("fpsLimitBackground = 5", abs(found - 5) < 1.5, "%.1f" % found)
+            xdo("windowfocus", "--sync", mine[0])
+            check("the game has the focus again", game.wait(lambda: said(game, "in the foreground") == 1), "%d times" % said(game, "in the foreground"))
+            if api == "opengl":
+                found = rate()
+                check("no limit in the foreground", found > 25, "%.1f" % found)
+            game.vkpost("set", "fpsLimitBackground=0")
+            time.sleep(0.3)
+            xdo("windowfocus", "--sync", theirs[0])
+            time.sleep(1)
+            check("fpsLimitBackground = 0 (vkpost set)", said(game, "in the background") == 1, "%d times" % said(game, "in the background"))
+            if api == "opengl":
+                found = rate()
+                check("no limit in the background with fpsLimitBackground = 0", found > 25, "%.1f" % found)
+        finally:
+            other.terminate()
+            other.wait(timeout=30)
+
+
+@control
 def beam(runner, api, check):
     """the CRT beam's gamma: the gray of vkcube's background (0.2) in the part of the picture that is lit, half of it in each
     of two frames with twice the light: 0.2 * 2 ^ (1 / gamma)"""

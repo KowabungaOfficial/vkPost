@@ -32,9 +32,8 @@ namespace vkPost::gl
     void notify(const std::string& message);
 
     // fpsLimit: called right before the real swap (afterSwap = false) and right after it (true); waits there as the limit
-    // and fpsLimitMethod say
-    // fpsLimit, for the drawable (GLX) or surface (EGL) that is swapped
-    void limitFrame(bool afterSwap, uint64_t window);
+    // and fpsLimitMethod say, for the drawable (GLX) or surface (EGL) that is swapped. x11Drawable: GLX's again, else 0
+    void limitFrame(bool afterSwap, uint64_t window, uint32_t x11Drawable);
 
     // forgets a context the application destroyed (its objects went with it)
     void contextDestroyed(void* context);

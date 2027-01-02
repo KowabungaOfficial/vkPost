@@ -274,7 +274,7 @@ namespace
         offscreen::Frame frame;
         const bool       larger = offscreen::beginFrame(display, drawable, egl, frame);
         beforeSwap(display, drawable, egl, larger ? &frame : nullptr);
-        vkPost::gl::limitFrame(false, drawable);
+        vkPost::gl::limitFrame(false, drawable, egl ? 0 : uint32_t(drawable));
         if (larger)
             offscreen::beforeShow(frame, !ofOpenGL(function));
         show(larger ? frame.window : egl ? drawable : offscreen::shown(display, drawable));
@@ -282,7 +282,7 @@ namespace
             offscreen::endFrame(frame);
         else
             offscreen::adopt(display, drawable, egl);
-        vkPost::gl::limitFrame(true, drawable);
+        vkPost::gl::limitFrame(true, drawable, egl ? 0 : uint32_t(drawable));
     }
 } // namespace
 

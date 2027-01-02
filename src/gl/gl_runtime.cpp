@@ -1519,7 +1519,7 @@ void main()
         return drawn;
     }
 
-    void limitFrame(bool afterSwap, uint64_t window)
+    void limitFrame(bool afterSwap, uint64_t window, uint32_t x11Drawable)
     {
         if (afterSwap && swaps)
         {
@@ -1530,6 +1530,7 @@ void main()
         // the limiter has a lock of its own: the wait doesn't keep other contexts' threads waiting
         if (bypassed || control.limiter.early() != afterSwap)
             return;
+        control.focusWindow.store(x11Drawable, std::memory_order_relaxed);
         caught([&]() { control.limiter.wait(window); }, [](const std::string&) {});
     }
 

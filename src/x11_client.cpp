@@ -153,6 +153,10 @@ namespace vkPost::x11
             decltype(&xcb_get_atom_name_name_length)   get_atom_name_name_length   = nullptr;
             decltype(&xcb_intern_atom)                 intern_atom                 = nullptr;
             decltype(&xcb_intern_atom_reply)           intern_atom_reply           = nullptr;
+            decltype(&xcb_get_property)                get_property                = nullptr;
+            decltype(&xcb_get_property_reply)          get_property_reply          = nullptr;
+            decltype(&xcb_get_property_value)          get_property_value          = nullptr;
+            decltype(&xcb_get_property_value_length)   get_property_value_length   = nullptr;
             decltype(&xcb_create_window)               create_window               = nullptr;
             decltype(&xcb_destroy_window)              destroy_window              = nullptr;
             decltype(&xcb_change_window_attributes)    change_window_attributes    = nullptr;
@@ -244,6 +248,10 @@ namespace vkPost::x11
                 VKPOST_LOAD_XCB(get_atom_name_name_length);
                 VKPOST_LOAD_XCB(intern_atom);
                 VKPOST_LOAD_XCB(intern_atom_reply);
+                VKPOST_LOAD_XCB(get_property);
+                VKPOST_LOAD_XCB(get_property_reply);
+                VKPOST_LOAD_XCB(get_property_value);
+                VKPOST_LOAD_XCB(get_property_value_length);
                 VKPOST_LOAD_XCB(create_window);
                 VKPOST_LOAD_XCB(destroy_window);
                 VKPOST_LOAD_XCB(change_window_attributes);
@@ -676,6 +684,49 @@ namespace vkPost::x11
             }
         }
     } // namespace
+
+    int hasFocus(uint32_t window)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const Library*              x = mainConnection();
+        if (!x)
+            return -1;
+        xcb_get_input_focus_reply_t* reply = x->get_input_focus_reply(main.c, x->get_input_focus(main.c), nullptr);
+        if (!reply)
+            return -1;
+        const xcb_window_t focus = reply->focus;
+        std::free(reply);
+        if (focus == 1) // whatever is under the mouse: there is no window manager
+            return -1;
+        if (focus == 0 || focus == main.root)
+            return 0;
+        if (window)
+        {
+            // a window of the same connection has the same first bits
+            if (((window ^ focus) & ~x->get_setup(main.c)->resource_id_mask) == 0 || isWithin(x, window, focus) || isWithin(x, focus, window))
+                return 1;
+        }
+        // (Wine has more than one connection, and EGL's surfaces don't say which window is theirs)
+        static xcb_atom_t processId = 0;
+        if (!processId)
+        {
+            xcb_intern_atom_reply_t* atom = x->intern_atom_reply(main.c, x->intern_atom(main.c, 0, 11, "_NET_WM_PID"), nullptr);
+            processId                     = atom ? atom->atom : 0;
+            std::free(atom);
+        }
+        xcb_window_t at = focus;
+        for (int depth = 0; processId && at && at != main.root && depth < 32; depth++)
+        {
+            xcb_get_property_reply_t* property = x->get_property_reply(main.c, x->get_property(main.c, 0, at, processId, XCB_ATOM_CARDINAL, 0, 1), nullptr);
+            const bool                found    = property && property->format == 32 && x->get_property_value_length(property) >= 4;
+            const uint32_t            process  = found ? *static_cast<const uint32_t*>(x->get_property_value(property)) : 0;
+            std::free(property);
+            if (found)
+                return process == uint32_t(getpid()) ? 1 : 0;
+            at = parentOf(x, at);
+        }
+        return 0;
+    }
 
     void holdInput(uint32_t window, uint32_t width, uint32_t height, const std::vector<uint32_t>& keySyms)
     {

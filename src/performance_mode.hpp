@@ -30,6 +30,8 @@ namespace vkPost
         void setChain(const std::vector<std::string>& names, const std::vector<std::string>& kinds);
         // the GPU time of each effect in a frame, in milliseconds
         void addTimes(const std::vector<double>& ms);
+        // the next frame doesn't follow the last one: the game was held back in between
+        void pause();
         // Every frame of the game. True when paused() changed.
         bool frame(uint64_t nowNs);
 

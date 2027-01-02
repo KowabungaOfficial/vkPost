@@ -34,6 +34,11 @@ namespace vkPost
         // The same after a crash: no locks, no memory. The connection can't be used after it.
         void dropInput();
 
+        // Whether the game has the keyboard focus: 1, or 0 when another program or nobody has it, -1 if that isn't known.
+        // window: the game's X window, or another thing of the connection that it was made with (0: unknown, then it's the
+        // program that says it's this process).
+        int hasFocus(uint32_t window);
+
         // the name of the monitor (RandR, e.g. "DP-1") the middle of the window is on, "" if unknown
         std::string monitorOf(uint32_t window);
 

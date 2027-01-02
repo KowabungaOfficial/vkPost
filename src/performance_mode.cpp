@@ -47,6 +47,14 @@ namespace vkPost
         restart();
     }
 
+    void PerformanceMode::pause()
+    {
+        lastFrameNs = 0;
+        windowNs    = 0;
+        frames      = 0;
+        settle      = std::max(settle, 1);
+    }
+
     void PerformanceMode::restart()
     {
         left.assign(names.size(), false);
