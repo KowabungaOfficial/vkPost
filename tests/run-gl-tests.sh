@@ -775,12 +775,19 @@ if [ -x "$STRESS_APP" ]; then
         stress "stress-$profile-compute-timings" "effects=store:grain:rcas:vignette:deband;store=Store@$SHADERS/Compute.fx;showTimings=on" \
             "" --threads 4 --frames 60 --profile "$profile" --resize --context-churn
         # frames between the game's, upscaling and supersampling (each size of a window has its shaders compiled: few frames)
-        for extra in "frameGeneration=3" "frameGeneration=adaptive" "bfi=on;bfiFrames=2" "crtBeam=on"; do
+        # With the sanitizers only one API has all of them: everything is much slower there
+        extras=("frameGeneration=3" "frameGeneration=adaptive" "bfi=on;bfiFrames=2" "crtBeam=on")
+        extra_frames=40
+        if [ -n "${SANITIZER_PRELOAD:-}" ]; then
+            extra_frames=20
+            [ "$profile" = es ] && extras=("frameGeneration=3")
+        fi
+        for extra in "${extras[@]}"; do
             stress "stress-$profile-${extra%%[=;]*}-${extra##*=}" "effects=color;osd=off;$extra;upscale=fsr;renderScale=0.5" \
-                "" --threads 3 --frames 40 --profile "$profile" --resize --context-churn
+                "" --threads 3 --frames "$extra_frames" --profile "$profile" --resize --context-churn
         done
         stress "stress-$profile-generated-hud-supersampling" "effects=color:hud;osd=off;frameGeneration=on;supersampling=1.5" \
-            "" --threads 3 --frames 40 --profile "$profile" --resize --context-churn
+            "" --threads 3 --frames "$extra_frames" --profile "$profile" --resize --context-churn
     done
     # commands from outside to the threads' process while they draw: every command, also unknown presets and nonsense
     export XDG_CACHE_HOME="$WORK/stress-cache"
