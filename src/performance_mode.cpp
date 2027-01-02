@@ -19,7 +19,7 @@ namespace vkPost
 
     bool PerformanceMode::essential(const std::string& kind)
     {
-        for (const char* name : {"autohdr", "hdrtonemap", "screenprofile", "colorblind", "color", "lut", "hud"})
+        for (const char* name : {"autohdr", "hdrtonemap", "screenprofile", "colorblind", "color", "lut", "hud", "oled"})
             if (kind == name)
                 return true;
         return false;

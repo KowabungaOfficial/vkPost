@@ -1280,18 +1280,16 @@ namespace vkPost
         }
         // hud is for the effects before it: a new one goes there too, but corrections for the screen or the eyes don't
         const std::string builtin = builtinEffectName(config, name);
-        auto              at      = effects.end();
-        if (builtin != "colorblind" && builtin != "screenprofile" && builtin != "autohdr" && builtin != "hdrtonemap" && builtin != "hud")
+        const auto        atTheEnd = [](const std::string& kind) {
+            return kind == "colorblind" || kind == "screenprofile" || kind == "autohdr" || kind == "hdrtonemap" || kind == "oled";
+        };
+        auto at = effects.end();
+        if (!atTheEnd(builtin) && builtin != "hud")
             at = std::find_if(effects.begin(), effects.end(), [&](const std::string& e) { return builtinEffectName(config, e) == "hud"; });
         // and hud before those that are at the end
         else if (builtin == "hud")
-            while (at != effects.begin())
-            {
-                const std::string before = builtinEffectName(config, *std::prev(at));
-                if (before != "colorblind" && before != "screenprofile" && before != "autohdr" && before != "hdrtonemap")
-                    break;
+            while (at != effects.begin() && atTheEnd(builtinEffectName(config, *std::prev(at))))
                 --at;
-            }
         effects.insert(at, name);
         setChain(config, effects, tr("added %1", {name}));
     }

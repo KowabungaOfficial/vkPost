@@ -77,6 +77,11 @@
       {"key": "hudShow", "type": "bool", "title": "Show it in red", "default": false, "about": "Then mark areas in the game with two clicks, next to the settings menu"},
       {"key": "hudAreas", "type": "text", "title": "Always HUD", "default": "", "about": "x,y,width,height in percent, several with : between them"},
       {"key": "hudExceptAreas", "type": "text", "title": "Never HUD", "default": "", "about": "The same way"}]},
+    {"name": "oled", "title": "OLED protection", "about": "Against burn-in: parts of the picture that stand still for a while, like health bars and maps, are slowly dimmed. They are bright again as soon as they change.",
+     "options": [
+      {"key": "oledDimming", "type": "float", "title": "Dimming", "min": 0, "max": 0.9, "step": 0.05, "default": 0.4, "percent": true, "about": "How much less light they get"},
+      {"key": "oledDelay", "type": "float", "title": "After", "min": 5, "max": 600, "step": 5, "default": 60, "unit": "seconds", "about": "How long something has to stand still. A paused picture takes five times as long"},
+      {"key": "oledShow", "type": "bool", "title": "Show it in red", "default": false, "about": "To see what is dimmed"}]},
     {"name": "colorblind", "title": "Colorblind filter", "about": "Shifts colors that can't be told apart into ones that can.",
      "options": [
       {"key": "colorblindType", "type": "choice", "title": "Type", "choices": ["protanopia", "deuteranopia", "tritanopia", "achromatopsia"], "names": ["Protanopia (red)", "Deuteranopia (green)", "Tritanopia (blue)", "Achromatopsia (no color)"], "default": "deuteranopia"},

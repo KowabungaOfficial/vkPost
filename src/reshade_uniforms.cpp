@@ -25,11 +25,16 @@ namespace vkPost
         // shaders, whatever it really took; 0 otherwise
         float testFrameMs()
         {
-            static const float ms = [] {
+            auto read = [] {
                 const char* value = std::getenv("VKPOST_TEST_FRAME_MS");
                 return value ? std::max(0.0f, std::strtof(value, nullptr)) : 0.0f;
-            }();
+            };
+#if VKPOST_TESTS
+            return read(); // (the effect tests change it)
+#else
+            static const float ms = read();
             return ms;
+#endif
         }
 
         // the shaders' random numbers, one sequence for all of them (two uniforms of a shader have to differ). Not std::rand(),

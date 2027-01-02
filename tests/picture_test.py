@@ -115,6 +115,7 @@ BUILTIN = [
     ("colorblind-achromatopsia", "effects=colorblind;colorblindType=achromatopsia;colorblindMode=simulate", lambda a, b: saturation(b) < 1),
     ("hdrtonemap", "effects=hdrtonemap;hdrSaturation=2", None),
     ("hud", "effects=color:hud;colorSaturation=0;hudAreas=0,0,50,100", lambda a, b: numpy.array_equal(a[:, :220], b[:, :220]) and saturation(b[:, 260:]) < 1),
+    ("oled", "effects=oled;oledDelay=1;oledDimming=0.5", lambda a, b: 0.65 < luma(b).mean() / luma(a).mean() < 0.8),
     ("screenprofile", "effects=none;screenProfile=@invert.cube", lambda a, b: numpy.abs(255 - a.astype(int) - b).max() <= 3),
     ("chain", "effects=deband:cmaa2:cas:color:lut:vignette:grain:hud:colorblind;lutFile=@invert.cube;colorVibrance=0.5", None),
 ]
@@ -135,13 +136,15 @@ BUILTIN += [
     ("reshade-original", "effects=color:fx;colorSaturation=0;fx=%FX%/Original.fx", None),
 ]
 # chains of any of them in any order (always the same ones), with ReShade shaders between them
-CHAINED = ("cas", "rcas", "nis", "dls", "fxaa", "smaa", "cmaa2", "taa", "deband", "color", "lut", "grain", "vignette", "colorblind", "hdrtonemap", "hud",
+CHAINED = ("cas", "rcas", "nis", "dls", "fxaa", "smaa", "cmaa2", "taa", "deband", "color", "lut", "grain", "vignette", "colorblind", "hdrtonemap", "hud", "oled",
            "parts", "red", "textures", "mips")
 for number in range(20):
     chain = random.Random(number).sample(CHAINED, 3 + number % 5)
     BUILTIN.append(("chain-%d-%s" % (number, "-".join(chain)), "effects=" + ":".join(chain) + ";lutFile=@invert.cube;colorVibrance=0.5;casSharpness=0.8;"
                     "parts=%FX%/PartOfScreen.fx;red=%FX%/OnlyRed.fx;textures=%FX%/OnlyTextures.fx;mips=%FX%/ManyMips.fx", None))
 # (hdrtonemap is for HDR pictures, an SDR one it leaves as it is)
+# effects that do something after a while: how many frames, and how long one of them is for the shaders, in milliseconds
+TIMED = {"oled": (80, 250)}
 UNCHANGED = {"hdrtonemap", "reshade-only-textures", "reshade-original"}
 
 
@@ -166,13 +169,13 @@ class Runner:
             file.write("LUT_3D_SIZE 2\n" + "".join("%d %d %d\n" % (1 - r, 1 - g, 1 - b) for b in (0, 1) for g in (0, 1) for r in (0, 1)))
         open(os.path.join(work, "empty.conf"), "w", encoding="utf-8").close()
 
-    def run(self, api, name, config, frames=10):
+    def run(self, api, name, config, frames=10, frame_ms=16):
         """(the picture with the effects, or None; what vkPost said)"""
         shots = os.path.join(self.work, "shots", api, re.sub(r"[^A-Za-z0-9._-]", "_", name))
         shutil.rmtree(shots, ignore_errors=True)
         os.makedirs(shots)
         environment = dict(os.environ, VKPOST_CONFIG_FILE=os.path.join(self.work, "empty.conf"), VKPOST_LOG_LEVEL="warn",
-                           XDG_CONFIG_HOME=self.work, VKPOST_TEST_FRAME_MS="16", XDG_CACHE_HOME=os.path.join(self.work, "cache"),
+                           XDG_CONFIG_HOME=self.work, VKPOST_TEST_FRAME_MS=str(frame_ms), XDG_CACHE_HOME=os.path.join(self.work, "cache"),
                            VKPOST_CONFIG=config.replace("@", self.work + "/").replace("%FX%", os.path.join(HERE, "shaders/fx")) + ";osd=off;remoteControl=off;screenshotAtFrame=%d;screenshotDir=%s" % (frames, shots))
         environment.pop("ENABLE_VKPOST", None)
         if api == "vulkan":
@@ -230,7 +233,7 @@ def main():
         results = {}
         run = large if name.startswith("retroarch/") else runner
         for api in ("vulkan", "opengl"):
-            image, said = run.run(api, name, config)
+            image, said = run.run(api, name, config, *TIMED.get(name, ()))
             if said:
                 problems.append("%s: %s" % (api, said))
             if image is None or image.shape != run.original.shape:

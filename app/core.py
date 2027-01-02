@@ -143,7 +143,7 @@ def join_effects(names):
 
 
 # corrections for the screen or for eyes, which work on the HUD too and so come after hud
-AFTER_HUD = {"colorblind", "autohdr", "hdrtonemap", "screenprofile"}
+AFTER_HUD = {"colorblind", "autohdr", "hdrtonemap", "screenprofile", "oled"}
 
 
 def insert_effect(names, name):
