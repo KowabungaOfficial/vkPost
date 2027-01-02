@@ -655,6 +655,14 @@ static void printMonitors(void)
     RegCloseKey(kinds);
 }
 
+// where the screens are
+static BOOL CALLBACK printScreen(HMONITOR monitor, HDC dc, LPRECT at, LPARAM unused)
+{
+    (void) monitor, (void) dc, (void) unused;
+    printf(" %ldx%ld at %ld,%ld", at->right - at->left, at->bottom - at->top, at->left, at->top);
+    return TRUE;
+}
+
 int main(int argc, char** argv)
 {
     const char* api    = "d3d11";
@@ -781,6 +789,9 @@ int main(int argc, char** argv)
     GetClientRect(window, &client);
     ClientToScreen(window, &origin);
     printf("last: %ldx%ld at %ld,%ld, picture %dx%d\n", client.right, client.bottom, origin.x, origin.y, WIDTH, HEIGHT);
+    printf("screens:");
+    EnumDisplayMonitors(NULL, NULL, printScreen, 0);
+    printf("\n");
     DestroyWindow(window);
     printf("frames done\n");
     return 0;

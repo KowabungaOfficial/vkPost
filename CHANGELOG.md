@@ -18,6 +18,9 @@ OpenGL games get what only Vulkan and DirectX games had: upscaling, frame genera
 - `upscale`, `frameGeneration`, `bfi` and `crtBeam` in your config for all games now apply to OpenGL games too. Set them to `off` in a [per-game config](https://github.com/KowabungaOfficial/vkPost#per-game-configs) where you don't want them
 
 ### Fixed
+- Supersampling was still blurry in Proton's native Wayland mode with GE-Proton when MangoHud, OBS or another overlay was on ([#80](https://github.com/KowabungaOfficial/vkPost/issues/80)). Proton scales the picture to the screen there, and vkPost didn't recognise it because of what the overlay adds, so it scaled the picture down a second time. vkPost sees it in every case now, and corrects itself should another version of Proton do it in a new way
+- Supersampling with several screens: when a game changed its resolution, the other screens overlapped the game's for Windows. And with screens of different sizes vkPost could scale the picture by the wrong one's, with Protons that don't scale it themselves
+- Supersampling: Proton's log said "Failed to initialize registry display settings" with every start
 - OpenGL: a library that is loaded after vkPost's and hooks a function (some overlays and capture tools) could get its own function instead of the next one, and the game hung or crashed
 - Vulkan: programs without a window got device extensions that only ones with a window can have, which the specification forbids
 - A setting that works only from the next start of the game on says so in your language
@@ -27,6 +30,7 @@ OpenGL games get what only Vulkan and DirectX games had: upscaling, frame genera
 - `tests/gl_frames_test.py`: every picture that an OpenGL program shows with generated and black frames and the CRT beam, and which vsync a driver is asked for
 - `tests/run-texture-tests.sh`: which textures get sharper in Vulkan and OpenGL, and which stay as they are
 - The OpenGL stress tests with extra frames, upscaling and all of them changed while the program runs; GE-Proton with upscaled OpenGL games
+- Supersampling in GE-Proton with an overlay between the game and vkPost, and with a second screen of another size
 
 ### Packages
 - The Gentoo overlay has the ebuild of 1.6.2

@@ -27,6 +27,7 @@
         qsort;
         NtSetValueKey;
         vkPostAddsModes;
+        vkPostProtonScalingOff;
         vkPostWindowsMode;
         vkPostWindowsScreen;
         vkPostGlZinkUsesVulkanLayer;

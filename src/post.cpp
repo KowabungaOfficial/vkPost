@@ -144,12 +144,28 @@ namespace vkPost
         return found;
     }
 
-    // Whether Proton scales the game's picture to its size on the screen itself ("fullscreen hack"), into this swapchain: always
-    // on X11, and in Wine's Wayland driver with new versions of GE-Proton. Its compute shader writes into the pictures, which is
-    // the only thing it asks for; games and DXVK draw into them or copy to them.
+    // Proton has made its shader that scales the game's picture to its size on the screen, in Wine's Wayland driver
+    bool protonScalesOnWayland = false;
+
+    // Whether Proton scales the game's picture to its size on the screen itself ("fullscreen hack"), into this swapchain: in
+    // Wine's Wayland driver, where new versions of GE-Proton do it. (On X11 every Proton does.)
     bool scaledByProton(const VkSwapchainCreateInfoKHR& createInfo)
     {
-        return createInfo.imageUsage == VK_IMAGE_USAGE_STORAGE_BIT && inWine();
+        if (protonScalesOnWayland && (createInfo.imageUsage & VK_IMAGE_USAGE_STORAGE_BIT))
+            return true;
+        const char* disabled = std::getenv("WINE_DISABLE_VULKAN_FULLSCREEN_HACK");
+        if (!disabled)
+            disabled = std::getenv("WINE_DISABLE_FULLSCREEN_HACK");
+        // (the vkpost command's library says it to Wine, not to this one)
+        static const auto turnedOffHere = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "vkPostProtonScalingOff"));
+        if (turnedOffHere && turnedOffHere())
+            disabled = "1";
+        VkExtent2D screen = {0, 0};
+#if VKPOST_WAYLAND
+        if (!disabled)
+            waylandScreenSize(screen.width, screen.height);
+#endif
+        return inWine() && scaledByProton(createInfo, disabled, screen);
     }
 
     // Wine's Wayland driver: the size of the picture on the screen for a game that renders at renderResolution, {0, 0} if
@@ -4260,8 +4276,20 @@ namespace vkPost
                             Logger::info("supersampling: vkPost's filter scales the game's picture down, instead of Proton's");
                         told = true;
                         // Proton makes it right after the swapchain that it's for
-                        if (LogicalSwapchain* pLogicalSwapchain = findSwapchain(newestSwapchain))
+                        LogicalSwapchain* pLogicalSwapchain = findSwapchain(newestSwapchain);
+                        if (pLogicalSwapchain)
                             pLogicalSwapchain->protonSharpness = sharpness;
+                        // on Wayland not every version does it: this one does, and its swapchain must not be scaled again
+                        protonScalesOnWayland |= inWineWayland();
+                        if (pLogicalSwapchain && pLogicalSwapchain->supersampled && protonScalesOnWayland)
+                        {
+                            Logger::info("supersampling: Proton scales the picture to the screen here, so vkPost doesn't do it again");
+                            pLogicalSwapchain->wrongSize         = true;
+                            pLogicalSwapchain->recreateMessage   = "";
+                            pLogicalSwapchain->recreateRequested = true;
+                            pLogicalSwapchain->recreatePresents  = 0;
+                            pLogicalSwapchain->recreateAsked     = 0;
+                        }
                     }
                 }
             });

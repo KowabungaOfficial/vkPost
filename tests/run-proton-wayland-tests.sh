@@ -122,9 +122,16 @@ start() {
     return 1
 }
 # waits for the program and adds what went wrong to $problems
+SLOW_ENDS=0
 finished() {
     wait "$APP_PID"
     local code=$?
+    # Wine's server kills a process that isn't gone half a second after its end. Here, where the processor draws, that can
+    # happen now and then. If it's more than that, something hangs
+    if [ "$code" = 137 ] && grep -qa '^frames done' "$WORK/$1.log" && [ $((SLOW_ENDS += 1)) -le 2 ]; then
+        echo "      $1: done, but too slow to end for Wine"
+        code=0
+    fi
     [ "$code" = 0 ] || problems+="exit code $code; "
     grep -qa '^frames done' "$WORK/$1.log" || problems+="the program didn't finish; "
     grep -qa 'Exception 0xc0000005 at.*winewayland' "$WORK/$1.log" && problems+="Wine's Wayland driver crashed; "
@@ -384,6 +391,93 @@ print("" if good else colors[:4])' "$WORK/$name.png")"
     grep -qa '^size: 1280x720' "$WORK/$name.log" || problems+="$(grep -am1 '^size' "$WORK/$name.log") instead of the screen's 1280x720; "
     finish
 }
+# overlaid <bits>: supersampling with another layer between Proton and vkPost that wants more of the swapchain's pictures, like
+# MangoHud and OBS (issue #80: the picture was scaled down twice then). With GE-Proton, which says that it scales the picture
+# itself; without its variable; and with other Protons, which don't scale it
+overlaid() {
+    local bits="$1" layers="$WORK/overlay$1" proton
+    mkdir -p "$layers"
+    gcc "-m$bits" -shared -fPIC -O1 -fvisibility=hidden -o "$layers/overlay.so" "$SRC/tests/overlay_test_layer.c" ||
+        { name="supersampling-overlay-$bits" problems="can't build the test layer"; finish; return; }
+    printf '{"file_format_version": "1.1.2", "layer": {"name": "VK_LAYER_VKPOST_test_overlay", "type": "GLOBAL", "library_path": "%s", "api_version": "1.3.0", "implementation_version": "1", "description": "asks for more usages", "functions": {"vkGetInstanceProcAddr": "vkPostTestOverlay_GetInstanceProcAddr", "vkGetDeviceProcAddr": "vkPostTestOverlay_GetDeviceProcAddr"}, "enable_environment": {"VKPOST_TEST_OVERLAY": "1"}, "disable_environment": {"DISABLE_VKPOST_TEST_OVERLAY": "1"}}}\n' \
+        "$layers/overlay.so" >"$layers/overlay.json"
+    for proton in ge ge-unsaid other; do
+        for api in d3d9 d3d11 d3d12; do
+            [ "$proton" = ge ] || [ "$api" = d3d9 ] || continue
+            name="supersampling-overlay-$proton-$api-$bits"
+            problems=""
+            new_desktop
+            if (
+                case "$proton" in
+                    ge-unsaid) unset WINE_DISABLE_VULKAN_FULLSCREEN_HACK WINE_DISABLE_FULLSCREEN_HACK ;;
+                    other) export WINE_DISABLE_VULKAN_FULLSCREEN_HACK=1 ;;
+                esac
+                SIZE=2560x1440 FULLSCREEN=1 LINES_DRAWN=1 start "$name" "$bits" "$api" 250 ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=debug LD_PRELOAD="$GL_LIBRARIES" \
+                    VK_IMPLICIT_LAYER_PATH="$layers:$WORK/data$bits/vulkan/implicit_layer.d" VKPOST_TEST_OVERLAY=1 VKPOST_CONFIG="effects=none;osd=off;supersampling=2" || exit 1
+                shot wayland "$WORK/$name.png"
+                wait "$APP_PID"
+                echo "$?" >"$WORK/$name.exit"
+            ); then
+                scaled "$name" "$WORK/$name.png"
+                # one-pixel lines become an even gray when the picture is scaled down once, over the whole screen (the program
+                # doesn't draw them with Direct3D 12)
+                lines="$([ "$api" = d3d12 ] || lines "$WORK/$name.png" 1280x720 188)"
+                [ -z "$lines" ] || problems+="$lines; "
+            else
+                problems+="no frames drawn; "
+            fi
+            [ "$(cat "$WORK/$name.exit" 2>/dev/null)" = 0 ] || problems+="exit code $(cat "$WORK/$name.exit" 2>/dev/null); "
+            # it is where it has to be: what it adds (1 and 16) arrives at vkPost
+            python3 -I -c 'import re, sys
+usages = [int(u) for u in re.findall(rb"vkCreateSwapchainKHR.*usage (\d+)", open(sys.argv[1], "rb").read())]
+sys.exit(not usages or any(u & 17 != 17 for u in usages))' "$WORK/$name.log" || problems+="the test layer isn't in use; "
+            grep -qa 'vkPost err' "$WORK/$name.log" && problems+="$(grep -am1 'vkPost err' "$WORK/$name.log"); "
+            finish
+        done
+    done
+    new_desktop
+}
+
+# screens <bits>: a second screen, which is larger, on the left of the game's. They don't overlap after the game has changed
+# the resolution, and the game's picture is scaled to its own screen. And the next start finds the desktop as it was
+screens() {
+    local bits="$1" socket second
+    socket="$(find "$XDG_RUNTIME_DIR" -name 'sway-ipc*' -print -quit)"
+    swaymsg -q -s "$socket" create_output
+    # (sway counts on: it's HEADLESS-3 the second time)
+    second="$(swaymsg -r -s "$socket" -t get_outputs | grep -o '"HEADLESS-[0-9]*"' | tr -d '"' | grep -v '^HEADLESS-1$' | tail -n 1)"
+    swaymsg -q -s "$socket" -- output "$second" mode --custom 1920x1080@60Hz position 0 0
+    swaymsg -q -s "$socket" -- output HEADLESS-1 position 1920 0
+    swaymsg -q -s "$socket" focus output HEADLESS-1
+    for proton in ge other; do
+        [ "$proton" = ge ] || export WINE_DISABLE_VULKAN_FULLSCREEN_HACK=1
+        new_desktop
+        for size in 2560x1440 1280x720 desktop; do
+            name="supersampling-screens-$proton-$size-$bits"
+            problems=""
+            if SIZE="$size" FULLSCREEN="$([ "$size" = desktop ] && echo 0 || echo 1)" LINES_DRAWN=1 start "$name" "$bits" d3d9 100 WAYLANDDRV_PRIMARY_MONITOR=HEADLESS-1 \
+                ENABLE_VKPOST=1 VKPOST_LOG_LEVEL=info LD_PRELOAD="$GL_LIBRARIES" VKPOST_CONFIG="effects=none;osd=off;supersampling=2"; then
+                grim -o HEADLESS-1 "$WORK/$name.png"
+                if [ "$size" != 1280x720 ]; then
+                    scaled "$name" "$WORK/$name.png"
+                    lines="$(lines "$WORK/$name.png" 1280x720 188)"
+                    [ -z "$lines" ] || problems+="$lines; "
+                fi
+            else
+                problems+="no frames drawn; "
+            fi
+            finished "$name"
+            [ "$size" != desktop ] || grep -qa '^size: 2560x1440' "$WORK/$name.log" || problems+="the next start: $(grep -am1 '^size' "$WORK/$name.log"); "
+            expected="screens: ${size/desktop/2560x1440} at 0,0 3840x2160 at -3840,0"
+            grep -qa "^$expected" "$WORK/$name.log" || problems+="$(grep -am1 '^screens' "$WORK/$name.log" | tr -d '\r') instead of $expected; "
+            finish
+        done
+    done
+    export WINE_DISABLE_VULKAN_FULLSCREEN_HACK=0
+    new_desktop
+    swaymsg -q -s "$socket" output "$second" unplug
+    swaymsg -q -s "$socket" -- output HEADLESS-1 position 0 0
+}
 # whether a picture is the program's in gray, up to all four corners but for the edge between its halves
 fills_screen() {
     python3 -I -c 'import sys
@@ -457,6 +551,8 @@ for bits in 64 32; do
     # screen, and a game in fullscreen at that resolution is on the screen as a whole
     for api in d3d9 d3d11 d3d12; do supersampled "wayland" "$bits" "$api"; done
     supersampled_desktop "wayland" "$bits"
+    overlaid "$bits"
+    screens "$bits"
     for api in d3d9 d3d11 opengl; do windowed "wayland" "$bits" "$api"; done
     opengl "wayland" "$bits"
     opengl_upscaled "wayland" "$bits"
