@@ -875,6 +875,11 @@ problems="$(check_run launcher $? "$log")"
 color_near "$(awk '/^pixel top/ { print $3 }' "$log")" "$GRAY_TOP" || problems+="no effects; "
 if [ -z "$problems" ]; then pass launcher; else fail launcher "$problems"; fi
 
+# a library that is preloaded after vkPost's and hooks functions of its own: it gets the ones behind it (tests/gl/next_test.c)
+log="$WORK/next-function.log"
+VKPOST_CONFIG="$GRAY" LD_PRELOAD="$PRELOAD:$BUILD_DIR/tests/libvkpost-gl-next-test.so" NEXT_TEST=1 timeout 120 "$APP" --frames 1 >"$log" 2>&1
+if grep -q "^next test: ok" "$log"; then pass next-function; else fail next-function "$(grep -m1 "^next test:" "$log" || echo "nothing said")"; fi
+
 # another library that is preloaded and has the functions that show a frame (MangoHud, Steam's overlay; tests/gl/overlay.c):
 # before and after vkpost in the launch options, for programs that link OpenGL and that look it up, and the ways such a
 # library gets to the real function. It sees every frame once, with the effects

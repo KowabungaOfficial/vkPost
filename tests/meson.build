@@ -147,6 +147,10 @@ if get_option('opengl') and gl_dep.found() and egl_dep.found()
         'gl/between.c',
         dependencies : [dependency('dl')],
         install : false)
+    shared_library('vkpost-gl-next-test',
+        'gl/next_test.c',
+        dependencies : [dependency('dl')],
+        install : false)
     # the structures of X11's extension libraries that vkPost has copies of
     x11_extension_deps = []
     foreach library : ['xrandr', 'xi', 'xinerama', 'xxf86vm']

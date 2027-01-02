@@ -18,6 +18,11 @@ namespace vkPost::gl
     // glibc's dlsym; vkPost's replaces it for the application
     void* realDlsym(void* handle, const char* name);
 
+    // dlsym(RTLD_NEXT, name) from this address, with glibc's answer to vkPost's own call: that's the next one behind vkPost's
+    // library. If the one that asks was loaded after it (an overlay, preloaded too), then function becomes the next one behind
+    // that one (nullptr: there is none), and the result is true: vkPost's hook or its own function would only call it again
+    bool nextFor(const void* caller, const char* name, void*& function);
+
     // The library of a function that vkPost keeps isn't unloaded anymore: applications that end their window system and start it
     // again (SDL) close the OpenGL libraries, and get them at another place in memory the next time
     void keepLoaded(void* function);

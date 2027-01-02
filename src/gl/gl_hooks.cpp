@@ -783,6 +783,8 @@ VKPOST_EXPORT void vkPostGlZinkUsesVulkanLayer()
 VKPOST_EXPORT VKPOST_NO_SANITIZE void* dlsym(void* __restrict handle, const char* __restrict name) noexcept
 {
     void* function = realDlsym(handle, name);
+    if (handle == RTLD_NEXT && vkPost::gl::nextFor(__builtin_return_address(0), name, function))
+        return function;
     if (!function || (name[0] != 'g' && name[0] != 'e' && name[0] != 'w' && name[0] != 'X') || !hookDlsym())
         return function;
     if (void* hook = hookFor(name, function))

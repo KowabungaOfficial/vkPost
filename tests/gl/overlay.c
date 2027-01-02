@@ -13,6 +13,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <dlfcn.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,11 +63,12 @@ __attribute__((visibility("default"))) unsigned eglSwapBuffers(void* display, vo
     return result;
 }
 
-static void save(const XImage* image, int x, int y, unsigned width, unsigned height)
+static void save(const unsigned char* data, int line, int bits, int x, int y, unsigned width, unsigned height)
 {
     static int  number;
     const char* folder = getenv("OVERLAY_SAVE");
-    if (!folder || image->bits_per_pixel != 32 || width < 8 || height < 8)
+    // (not without end, whatever goes wrong: that would fill the disk)
+    if (!folder || !data || bits != 32 || width < 8 || height < 8 || number >= 400)
         return;
     char name[4096];
     snprintf(name, sizeof(name), "%s/%04d.ppm", folder, number++);
@@ -76,7 +78,7 @@ static void save(const XImage* image, int x, int y, unsigned width, unsigned hei
     fprintf(file, "P6 %u %u 255\n", width, height);
     for (unsigned row = 0; row < height; row++)
     {
-        const unsigned char* pixels = (const unsigned char*) image->data + (size_t) (y + (int) row) * (size_t) image->bytes_per_line + 4 * (size_t) x;
+        const unsigned char* pixels = data + (size_t) (y + (int) row) * (size_t) line + 4 * (size_t) x;
         for (unsigned i = 0; i < width; i++)
         {
             const unsigned char rgb[3] = {pixels[4 * i + 2], pixels[4 * i + 1], pixels[4 * i]};
@@ -88,7 +90,7 @@ static void save(const XImage* image, int x, int y, unsigned width, unsigned hei
 
 __attribute__((visibility("default"))) int XPutImage(Display* display, Drawable drawable, GC gc, XImage* image, int x, int y, int toX, int toY, unsigned width, unsigned height)
 {
-    save(image, x, y, width, height);
+    save((const unsigned char*) image->data, image->bytes_per_line, image->bits_per_pixel, x, y, width, height);
     int (*put)(Display*, Drawable, GC, XImage*, int, int, int, int, unsigned, unsigned) =
         (int (*)(Display*, Drawable, GC, XImage*, int, int, int, int, unsigned, unsigned)) dlsym(RTLD_NEXT, "XPutImage");
     return put ? put(display, drawable, gc, image, x, y, toX, toY, width, height) : 0;
@@ -97,8 +99,24 @@ __attribute__((visibility("default"))) int XPutImage(Display* display, Drawable 
 __attribute__((visibility("default"))) Bool XShmPutImage(Display* display, Drawable drawable, GC gc, XImage* image, int x, int y, int toX, int toY, unsigned width, unsigned height,
                                                          Bool event)
 {
-    save(image, x, y, width, height);
+    save((const unsigned char*) image->data, image->bytes_per_line, image->bits_per_pixel, x, y, width, height);
     Bool (*put)(Display*, Drawable, GC, XImage*, int, int, int, int, unsigned, unsigned, Bool) =
         (Bool (*)(Display*, Drawable, GC, XImage*, int, int, int, int, unsigned, unsigned, Bool)) dlsym(RTLD_NEXT, "XShmPutImage");
     return put ? put(display, drawable, gc, image, x, y, toX, toY, width, height, event) : 0;
+}
+
+// EGL uses libxcb, and this function on a screen without shared memory (Xvfb -extension MIT-SHM). (A cookie is one number, and
+// these types are numbers and pointers)
+typedef struct
+{
+    unsigned int sequence;
+} Cookie;
+
+__attribute__((visibility("default"))) Cookie xcb_put_image(void* c, uint8_t format, uint32_t drawable, uint32_t gc, uint16_t width, uint16_t height, int16_t x, int16_t y,
+                                                            uint8_t pad, uint8_t depth, uint32_t length, const uint8_t* data)
+{
+    if (length >= 4u * width * height)
+        save(data, 4 * width, 32, 0, 0, width, height);
+    return ((Cookie(*)(void*, uint8_t, uint32_t, uint32_t, uint16_t, uint16_t, int16_t, int16_t, uint8_t, uint8_t, uint32_t, const uint8_t*)) dlsym(RTLD_NEXT, "xcb_put_image"))(
+        c, format, drawable, gc, width, height, x, y, pad, depth, length, data);
 }

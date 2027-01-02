@@ -1,9 +1,14 @@
 #include "swap_interval.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 
 #include "real_function.hpp"
+
+#include <X11/Xlib.h> // last: its macros are in everybody's way
+#undef None
 
 namespace vkPost::gl::swapInterval
 {
@@ -16,7 +21,8 @@ namespace vkPost::gl::swapInterval
         int                        before = unknown;
 
         RealFunction real_ext{"glXSwapIntervalEXT", GLX}, real_mesa{"glXSwapIntervalMESA", GLX}, real_sgi{"glXSwapIntervalSGI", GLX}, real_getMesa{"glXGetSwapIntervalMESA", GLX},
-            real_query{"glXQueryDrawable", GLX}, real_egl{"eglSwapInterval", EGL}, real_getProc{"glXGetProcAddressARB", GLX};
+            real_query{"glXQueryDrawable", GLX}, real_egl{"eglSwapInterval", EGL}, real_getProc{"glXGetProcAddressARB", GLX},
+            real_extensions{"glXQueryExtensionsString", GLX};
 
         void* glx(RealFunction& function)
         {
@@ -29,25 +35,53 @@ namespace vkPost::gl::swapInterval
             return found;
         }
 
+        // what the driver has: it gives addresses also for functions that it can't do anything with, and some crash then
+        enum Way
+        {
+            None,
+            Mesa,
+            Ext,
+            Sgi,
+        };
+        Way way(void* display)
+        {
+            static std::atomic<int> known{-1};
+            if (const int found = known.load(std::memory_order_relaxed); found >= 0)
+                return Way(found);
+            const auto        query  = reinterpret_cast<const char* (*) (void*, int)>(real_extensions.get());
+            const char* const text   = query && display ? query(display, DefaultScreen(static_cast<Display*>(display))) : nullptr;
+            const auto        has    = [&](const char* name) {
+                const size_t length = std::strlen(name);
+                for (const char* at = text; at && (at = std::strstr(at, name)); at += length)
+                    if ((at == text || at[-1] == ' ') && (at[length] == ' ' || !at[length]))
+                        return true;
+                return false;
+            };
+            const Way found = has("GLX_MESA_swap_control") && glx(real_mesa) && glx(real_getMesa) ? Mesa
+                              : has("GLX_EXT_swap_control") && glx(real_ext)                     ? Ext
+                              : has("GLX_SGI_swap_control") && glx(real_sgi)                     ? Sgi
+                                                                                                 : None;
+            known.store(found, std::memory_order_relaxed);
+            return found;
+        }
+
         void set(void* display, unsigned long window, bool egl, int interval)
         {
             if (egl)
             {
                 if (const auto setEgl = reinterpret_cast<unsigned (*)(void*, int)>(real_egl.get()))
                     setEgl(display, interval);
+                return;
             }
-            // (Mesa gives an address for every name: its own extension first, which needs no answer from the X server)
-            else if (const auto mesa = reinterpret_cast<int (*)(unsigned)>(glx(real_mesa)); mesa && interval >= 0 && reinterpret_cast<int (*)()>(glx(real_getMesa)))
+            switch (way(display))
             {
-                mesa(unsigned(interval));
-            }
-            else if (const auto ext = reinterpret_cast<void (*)(void*, unsigned long, int)>(glx(real_ext)))
-            {
-                ext(display, window, interval);
-            }
-            else if (const auto sgi = reinterpret_cast<int (*)(int)>(glx(real_sgi)); sgi && interval > 0)
-            {
-                sgi(interval);
+                case Mesa: reinterpret_cast<int (*)(unsigned)>(glx(real_mesa))(unsigned(std::max(interval, 0))); break;
+                case Ext: reinterpret_cast<void (*)(void*, unsigned long, int)>(glx(real_ext))(display, window, interval); break;
+                case Sgi:
+                    if (interval > 0)
+                        reinterpret_cast<int (*)(int)>(glx(real_sgi))(interval);
+                    break;
+                default: break;
             }
         }
     } // namespace
@@ -64,11 +98,20 @@ namespace vkPost::gl::swapInterval
             return asked;
         if (egl)
             return 1;
-        constexpr int swapIntervalExt = 0x20F1;
-        unsigned      value           = 1;
-        if (const auto query = reinterpret_cast<int (*)(void*, unsigned long, int, unsigned*)>(real_query.get()); query && glx(real_ext))
-            query(display, window, swapIntervalExt, &value);
-        return int(value);
+        switch (way(display))
+        {
+            case Mesa: return reinterpret_cast<int (*)()>(glx(real_getMesa))();
+            case Ext:
+            {
+                constexpr int swapIntervalExt = 0x20F1;
+                unsigned      value           = 1;
+                if (const auto query = reinterpret_cast<int (*)(void*, unsigned long, int, unsigned*)>(real_query.get()))
+                    query(display, window, swapIntervalExt, &value);
+                return int(value);
+            }
+            case Sgi: return 1;
+            default: return 0; // (a driver that can't wait for the screen)
+        }
     }
 
     void hold(void* display, unsigned long window, bool egl)
